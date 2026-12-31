@@ -280,67 +280,139 @@ private theorem byteArray_append_eq_of_size_eq_mt {a1 b1 a2 b2 : ByteArray}
   exact ⟨hExt _ _ hAL, hExt _ _ hBL⟩
 
 private theorem serializeTxInputForTxid_size (inp : TxInput)
-    (hTx : inp.prevTxid.size = 32) (hSig : inp.scriptSig.size < 253) :
-    (serializeTxInputForTxid inp).size = 36 + 1 + inp.scriptSig.size + 4 := by
+    (hTx : inp.prevTxid.size = 32) (hSig : inp.scriptSig.size < 65536) :
+    (serializeTxInputForTxid inp).size =
+      36 + (if inp.scriptSig.size < 253 then 1 else 3) + inp.scriptSig.size + 4 := by
   unfold serializeTxInputForTxid serializeOutpoint encodeVarInt
-  rw [if_pos hSig]
-  simp only [ByteArray.size_append, hTx, encodeUInt32LE_size_mt]
-  rfl
+  by_cases h1 : inp.scriptSig.size < 253
+  · rw [if_pos h1, if_pos h1]
+    simp only [ByteArray.size_append, hTx, encodeUInt32LE_size_mt]; rfl
+  · rw [if_neg h1, if_pos (by omega : inp.scriptSig.size ≤ 65535), if_neg h1]
+    simp only [ByteArray.size_append, hTx, encodeUInt32LE_size_mt]; rfl
 
 private theorem ftWalkerSkipInput_at_inp (pfx sfx : ByteArray) (inp : TxInput) (inCount idx : Nat)
-    (hLt : idx < inCount) (hTx : inp.prevTxid.size = 32) (hSig : inp.scriptSig.size < 253) :
+    (hLt : idx < inCount) (hTx : inp.prevTxid.size = 32) (hSig : inp.scriptSig.size < 65536) :
     ftWalkerSkipInput (pfx ++ serializeTxInputForTxid inp ++ sfx) inCount idx pfx.size =
       some (pfx.size + (serializeTxInputForTxid inp).size) := by
-  have hInpSz := serializeTxInputForTxid_size inp hTx hSig
-  let b := UInt8.ofNat inp.scriptSig.size
-  have hSerEq : serializeTxInputForTxid inp =
-      serializeOutpoint inp ++ ByteArray.mk #[b] ++ (inp.scriptSig ++ encodeUInt32LE inp.sequence) := by
-    unfold serializeTxInputForTxid encodeVarInt
-    rw [if_pos hSig]
-    simp only [b, ByteArray.append_assoc]
   have hOpSz : (serializeOutpoint inp).size = 36 := by
     unfold serializeOutpoint; rw [ByteArray.size_append, hTx, encodeUInt32LE_size_mt]
-  have hTotSz : (pfx ++ serializeTxInputForTxid inp ++ sfx).size =
-      pfx.size + (36 + 1 + inp.scriptSig.size + 4) + sfx.size := by
-    simp only [ByteArray.size_append, hInpSz]
-  have hSlice : (pfx ++ serializeTxInputForTxid inp ++ sfx).extract (pfx.size + 36) (pfx.size + 37) =
-      ByteArray.mk #[b] := by
-    have hAssoc : pfx ++ serializeTxInputForTxid inp ++ sfx =
-        (pfx ++ serializeOutpoint inp) ++ ByteArray.mk #[b] ++ ((inp.scriptSig ++ encodeUInt32LE inp.sequence) ++ sfx) := by
-      rw [hSerEq]; simp only [ByteArray.append_assoc]
-    rw [hAssoc]
-    have hA : pfx.size + 36 = (pfx ++ serializeOutpoint inp).size := by rw [ByteArray.size_append, hOpSz]
-    have hB : pfx.size + 37 = (pfx ++ serializeOutpoint inp).size + (ByteArray.mk #[b]).size := by
-      rw [ByteArray.size_append, hOpSz]; rfl
-    rw [hA, hB]
-    exact byteArray_extract_mid_mt _ _ _
-  have hSlVal : decodeMinimalLE (ByteArray.mk #[b] ++ ByteArray.mk #[0x00]) = Int.ofNat inp.scriptSig.size := by
-    rw [decodeMinimalLE_byte_append_zero, uint8_ofNat_toNat_lt _ (by omega)]
-  unfold ftWalkerSkipInput
-  rw [if_pos hLt]
-  have hNotGt : ¬ (pfx.size + 37 > (pfx ++ serializeTxInputForTxid inp ++ sfx).size) := by omega
-  rw [if_neg hNotGt]
-  dsimp only
-  rw [hSlice, hSlVal]
-  have hCondF : (decide (Int.ofNat inp.scriptSig.size < 0) || decide (Int.ofNat inp.scriptSig.size ≥ 253)) = false := by
-    simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, Int.ofNat_eq_natCast]; omega
-  rw [hCondF]; simp only [Bool.false_eq_true, ↓reduceIte]
-  change some (pfx.size + 36 + 1 + inp.scriptSig.size + 4) = some (pfx.size + (serializeTxInputForTxid inp).size)
-  congr 1; omega
+  have hInpSz := serializeTxInputForTxid_size inp hTx hSig
+  by_cases h1 : inp.scriptSig.size < 253
+  · let b := UInt8.ofNat inp.scriptSig.size
+    have hSerEq : serializeTxInputForTxid inp =
+        serializeOutpoint inp ++ ByteArray.mk #[b] ++ (inp.scriptSig ++ encodeUInt32LE inp.sequence) := by
+      unfold serializeTxInputForTxid encodeVarInt
+      rw [if_pos h1]
+      simp only [b, ByteArray.append_assoc]
+    have hTotSz : (pfx ++ serializeTxInputForTxid inp ++ sfx).size =
+        pfx.size + (36 + 1 + inp.scriptSig.size + 4) + sfx.size := by
+      simp only [ByteArray.size_append, hInpSz, if_pos h1]
+    have hSlice : (pfx ++ serializeTxInputForTxid inp ++ sfx).extract (pfx.size + 36) (pfx.size + 37) =
+        ByteArray.mk #[b] := by
+      have hAssoc : pfx ++ serializeTxInputForTxid inp ++ sfx =
+          (pfx ++ serializeOutpoint inp) ++ ByteArray.mk #[b] ++ ((inp.scriptSig ++ encodeUInt32LE inp.sequence) ++ sfx) := by
+        rw [hSerEq]; simp only [ByteArray.append_assoc]
+      rw [hAssoc]
+      have hA : pfx.size + 36 = (pfx ++ serializeOutpoint inp).size := by rw [ByteArray.size_append, hOpSz]
+      have hB : pfx.size + 37 = (pfx ++ serializeOutpoint inp).size + (ByteArray.mk #[b]).size := by
+        rw [ByteArray.size_append, hOpSz]; rfl
+      rw [hA, hB]
+      exact byteArray_extract_mid_mt _ _ _
+    have hSlVal : decodeMinimalLE (ByteArray.mk #[b] ++ ByteArray.mk #[0x00]) = Int.ofNat inp.scriptSig.size := by
+      rw [decodeMinimalLE_byte_append_zero, uint8_ofNat_toNat_lt _ (by omega)]
+    unfold ftWalkerSkipInput
+    rw [if_pos hLt]
+    have hNotGt : ¬ (pfx.size + 37 > (pfx ++ serializeTxInputForTxid inp ++ sfx).size) := by omega
+    rw [if_neg hNotGt]
+    dsimp only
+    rw [hSlice, hSlVal]
+    have hCondF : (decide (Int.ofNat inp.scriptSig.size < 0) || decide (Int.ofNat inp.scriptSig.size > 253)) = false := by
+      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, Int.ofNat_eq_natCast]; omega
+    have hNe253 : (Int.ofNat inp.scriptSig.size == 253) = false := by
+      simp only [beq_eq_false_iff_ne, Int.ofNat_eq_natCast]; omega
+    rw [hCondF]; simp only [Bool.false_eq_true, ↓reduceIte, hNe253]
+    change some (pfx.size + 36 + 1 + inp.scriptSig.size + 4) = some (pfx.size + (serializeTxInputForTxid inp).size)
+    rw [hInpSz, if_pos h1]; congr 1; omega
+  · -- Case 2 (Wave 103 F-0229): 253 ≤ inp.scriptSig.size < 65536 (`0xfd` 3-byte uint16 LE varint)
+    let bLo := UInt8.ofNat (inp.scriptSig.size % 256)
+    let bHi := UInt8.ofNat ((inp.scriptSig.size / 256) % 256)
+    have hVarEq : encodeVarInt inp.scriptSig.size = ByteArray.mk #[0xfd] ++ ByteArray.mk #[bLo, bHi] := by
+      unfold encodeVarInt
+      rw [if_neg h1, if_pos (by omega : inp.scriptSig.size ≤ 65535)]
+      have h0 : (inp.scriptSig.size &&& 0xff).toUInt8 = bLo := by
+        simpa [bLo] using nat_shift_and_ff_toUInt8 inp.scriptSig.size 0
+      have h8 : ((inp.scriptSig.size >>> 8) &&& 0xff).toUInt8 = bHi := by
+        simpa [bHi] using nat_shift_and_ff_toUInt8 inp.scriptSig.size 8
+      change ByteArray.mk [0xfd, (inp.scriptSig.size &&& 0xff).toUInt8,
+        ((inp.scriptSig.size >>> 8) &&& 0xff).toUInt8].toArray = _
+      rw [h0, h8, byteArray_mk_cons]
+    have hSerEq : serializeTxInputForTxid inp =
+        serializeOutpoint inp ++ ByteArray.mk #[0xfd] ++ ByteArray.mk #[bLo, bHi] ++
+          (inp.scriptSig ++ encodeUInt32LE inp.sequence) := by
+      unfold serializeTxInputForTxid; rw [hVarEq]; simp only [ByteArray.append_assoc]
+    have hTotSz : (pfx ++ serializeTxInputForTxid inp ++ sfx).size =
+        pfx.size + (36 + 3 + inp.scriptSig.size + 4) + sfx.size := by
+      simp only [ByteArray.size_append, hInpSz, if_neg h1]
+    have hSlice0 : (pfx ++ serializeTxInputForTxid inp ++ sfx).extract (pfx.size + 36) (pfx.size + 37) =
+        ByteArray.mk #[0xfd] := by
+      have hAssoc : pfx ++ serializeTxInputForTxid inp ++ sfx =
+          (pfx ++ serializeOutpoint inp) ++ ByteArray.mk #[0xfd] ++
+            (ByteArray.mk #[bLo, bHi] ++ (inp.scriptSig ++ encodeUInt32LE inp.sequence) ++ sfx) := by
+        rw [hSerEq]; simp only [ByteArray.append_assoc]
+      rw [hAssoc]
+      have hA : pfx.size + 36 = (pfx ++ serializeOutpoint inp).size := by rw [ByteArray.size_append, hOpSz]
+      have hB : pfx.size + 37 = (pfx ++ serializeOutpoint inp).size + (ByteArray.mk #[0xfd]).size := by
+        rw [ByteArray.size_append, hOpSz]; rfl
+      rw [hA, hB]; exact byteArray_extract_mid_mt _ _ _
+    have hSlice12 : (pfx ++ serializeTxInputForTxid inp ++ sfx).extract (pfx.size + 37) (pfx.size + 39) =
+        ByteArray.mk #[bLo, bHi] := by
+      have hAssoc : pfx ++ serializeTxInputForTxid inp ++ sfx =
+          (pfx ++ serializeOutpoint inp ++ ByteArray.mk #[0xfd]) ++ ByteArray.mk #[bLo, bHi] ++
+            ((inp.scriptSig ++ encodeUInt32LE inp.sequence) ++ sfx) := by
+        rw [hSerEq]; simp only [ByteArray.append_assoc]
+      rw [hAssoc]
+      have hA : pfx.size + 37 = (pfx ++ serializeOutpoint inp ++ ByteArray.mk #[0xfd]).size := by
+        simp only [ByteArray.size_append, hOpSz]; rfl
+      have hB : pfx.size + 39 =
+          (pfx ++ serializeOutpoint inp ++ ByteArray.mk #[0xfd]).size + (ByteArray.mk #[bLo, bHi]).size := by
+        simp only [ByteArray.size_append, hOpSz]; rfl
+      rw [hA, hB]; exact byteArray_extract_mid_mt _ _ _
+    have hSl0Val : decodeMinimalLE (ByteArray.mk #[0xfd] ++ ByteArray.mk #[0x00]) = 253 := by
+      rw [decodeMinimalLE_byte_append_zero]; rfl
+    have hSl12Val : decodeMinimalLE (ByteArray.mk #[bLo, bHi] ++ ByteArray.mk #[0x00]) = Int.ofNat inp.scriptSig.size :=
+      decodeMinimalLE_natToFixedLE_2_append_zero inp.scriptSig.size hSig
+    unfold ftWalkerSkipInput
+    rw [if_pos hLt,
+        if_neg (by omega : ¬ (pfx.size + 37 > (pfx ++ serializeTxInputForTxid inp ++ sfx).size))]
+    dsimp only
+    rw [hSlice0, hSl0Val]
+    have hCondF : (decide ((253 : Int) < 0) || decide ((253 : Int) > 253)) = false := by decide
+    rw [hCondF]; simp only [Bool.false_eq_true, beq_self_eq_true, ↓reduceIte]
+    rw [if_neg (by omega : ¬ (pfx.size + 39 > (pfx ++ serializeTxInputForTxid inp ++ sfx).size))]
+    rw [hSlice12, hSl12Val]
+    have hNotLt253 : ¬ (Int.ofNat inp.scriptSig.size < 253) := by
+      simp only [Int.ofNat_eq_natCast]; omega
+    rw [if_neg hNotLt253]
+    change some (pfx.size + 2 + 36 + 1 + inp.scriptSig.size + 4) = some (pfx.size + (serializeTxInputForTxid inp).size)
+    rw [hInpSz, if_neg h1]; congr 1; omega
 
-/-- **Wave 69 Walker Inversion Theorem (`parseCompanionParentTxOutput0_serializeSpendingTx`):**
+/-- **Wave 69 + Wave 103 Universal Walker Inversion Theorem (`parseCompanionParentTxOutput_serializeSpendingTx`):**
 For ANY well-formed companion parent transaction `parentTx : SpendingTx` with `1 ≤ inputs ≤ 3`,
-32-byte `prevTxid`s, `scriptSig.size < 253`, non-empty outputs `out0 :: restOuts`, and
-`253 ≤ out0.lockingScript.size < 65536`, the `FungibleToken.merge` on-chain raw-tx walker
-(`parseCompanionParentTxOutput0`) recovers **exactly** `some out0.lockingScript`! -/
-theorem parseCompanionParentTxOutput0_serializeSpendingTx
-    (parentTx : SpendingTx) (out0 : TxOutput) (restOuts : List TxOutput)
+32-byte `prevTxid`s, **`scriptSig.size < 65536`** (both 1-byte `< 253` AND F-0229 3-byte `0xfd`
+uint16 LE `253..65535` — covering real ~6.8 KB stateful `send`/`transfer`/`merge` parent spends!),
+and ANY companion output index `vout ≤ 1` (`parentTx.outputs[vout]? = some targetOut`) where every
+output in `parentTx.outputs.take (vout + 1)` has `253 ≤ o.lockingScript.size < 65536`, the shipped
+`FungibleToken.merge` raw-tx walker (`parseCompanionParentTxOutput`) recovers **exactly**
+`some targetOut.lockingScript`! -/
+theorem parseCompanionParentTxOutput_serializeSpendingTx
+    (parentTx : SpendingTx) (vout : Nat) (targetOut : TxOutput)
+    (hVoutLe1 : vout ≤ 1)
     (hInGe1 : 1 ≤ parentTx.inputs.length) (hInLe3 : parentTx.inputs.length ≤ 3)
-    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 253)
-    (hOuts : parentTx.outputs = out0 :: restOuts)
+    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 65536)
+    (hOutTgt : parentTx.outputs[vout]? = some targetOut)
     (hOutLenLt : parentTx.outputs.length < 2 ^ 64)
-    (hScrGe : 253 ≤ out0.lockingScript.size) (hScrLt : out0.lockingScript.size < 65536) :
-    parseCompanionParentTxOutput0 (serializeSpendingTx parentTx) = some out0.lockingScript := by
+    (hScrsWF : ∀ o ∈ parentTx.outputs.take (vout + 1), 253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536) :
+    parseCompanionParentTxOutput (serializeSpendingTx parentTx) vout = some targetOut.lockingScript := by
   let raw := serializeSpendingTx parentTx
   let vBytes := encodeUInt32LE parentTx.version
   let inCntBytes := encodeVarInt parentTx.inputs.length
@@ -448,7 +520,11 @@ theorem parseCompanionParentTxOutput0_serializeSpendingTx
   have hPfx3Sz : (hdr ++ insBytes).size = off3 := by rw [ByteArray.size_append, hHdrSz]
   -- Step 2: `outCount` varint decoding at `off3` yields `some (Int.ofNat parentTx.outputs.length, outCntBytes.size)`.
   let nOut := parentTx.outputs.length
-  have hNOutGe1 : 1 ≤ nOut := by simp [nOut, hOuts]
+  have hNOutGt : vout < nOut := by
+    by_cases hLt : vout < nOut
+    · exact hLt
+    · have hNone : parentTx.outputs[vout]? = none := List.getElem?_eq_none (by omega)
+      rw [hNone] at hOutTgt; cases hOutTgt
   have hOutMarkerPair :
       let outMarker := decodeMinimalLE (raw.extract off3 (off3 + 1) ++ ByteArray.mk #[0x00])
       (if outMarker == 253 then
@@ -593,58 +669,133 @@ theorem parseCompanionParentTxOutput0_serializeSpendingTx
             rw [hRawSplit]; simp only [tailFromOutCnt, ByteArray.size_append, hHdrSz, hOCSz]; omega
           dsimp only; rw [hMk, hOCSz, if_neg (by decide), if_neg (by decide), if_pos (by decide), if_neg (by omega)]
           rw [hVal, if_neg (by simp only [Int.ofNat_eq_natCast]; omega)]
-  -- Step 3: Output 0 starts at `offOut = off3 + outCntBytes.size` with `satoshis (8) ++ 0xfd ++ u16LE(len) ++ lockingScript`.
-  let offOut := off3 + outCntBytes.size
-  let pfxOut := hdr ++ insBytes ++ outCntBytes
-  have hPfxOutSz : pfxOut.size = offOut := by simp only [pfxOut, ByteArray.size_append, hHdrSz, offOut, off3]
-  let satBytes := encodeUInt64LE out0.satoshis
-  let scrLenBody := ByteArray.mk #[UInt8.ofNat (out0.lockingScript.size % 256), UInt8.ofNat ((out0.lockingScript.size / 256) % 256)]
-  have hSatSz : satBytes.size = 8 := rfl
-  have hScrVarInt : encodeVarInt out0.lockingScript.size = ByteArray.mk #[0xfd] ++ scrLenBody := by
-    unfold encodeVarInt; rw [if_neg (by omega), if_pos (by omega)]
-    have hb0 : (out0.lockingScript.size &&& 0xff).toUInt8 = UInt8.ofNat (out0.lockingScript.size % 256) := by
-      have := nat_shift_and_ff_toUInt8 out0.lockingScript.size 0; simpa using this
-    have hb1 := nat_shift_and_ff_toUInt8 out0.lockingScript.size 8
-    change ByteArray.mk [0xfd, (out0.lockingScript.size &&& 0xff).toUInt8,
-      ((out0.lockingScript.size >>> 8) &&& 0xff).toUInt8].toArray = _
-    rw [hb0, hb1, byteArray_mk_cons]
-  have hOutsEq : outsBytes = satBytes ++ ByteArray.mk #[0xfd] ++ scrLenBody ++ out0.lockingScript ++ serializeOutputs restOuts := by
-    simp only [outsBytes, hOuts, serializeOutputs, serializeOutput, satBytes, hScrVarInt, ByteArray.append_assoc]
-  have hRawOut0 : raw = pfxOut ++ satBytes ++ ByteArray.mk #[0xfd] ++ scrLenBody ++ out0.lockingScript ++ (serializeOutputs restOuts ++ ltBytes) := by
-    rw [hRawSplit]; simp only [pfxOut, tailFromOutCnt, hOutsEq, ByteArray.append_assoc]
-  have hRawSizeGe : offOut + 11 + out0.lockingScript.size ≤ raw.size := by
-    rw [hRawOut0]
-    have hBSz : scrLenBody.size = 2 := rfl
+  -- Helper: parse a single `0xfd`-prefixed output at offset `pfx.size`.
+  have hFdOut : ∀ (pfx sfx : ByteArray) (o : TxOutput),
+      raw = pfx ++ serializeOutput o ++ sfx →
+      253 ≤ o.lockingScript.size → o.lockingScript.size < 65536 →
+      pfx.size + 11 + o.lockingScript.size ≤ raw.size ∧
+      (serializeOutput o).size = 11 + o.lockingScript.size ∧
+      decodeMinimalLE (raw.extract (pfx.size + 8) (pfx.size + 9) ++ ByteArray.mk #[0x00]) = 253 ∧
+      decodeMinimalLE (raw.extract (pfx.size + 9) (pfx.size + 11) ++ ByteArray.mk #[0x00]) = Int.ofNat o.lockingScript.size ∧
+      raw.extract (pfx.size + 11) (pfx.size + 11 + o.lockingScript.size) = o.lockingScript := by
+    intro pfx sfx o hRawO hGe hLt
+    let satB := encodeUInt64LE o.satoshis
+    let lenB := ByteArray.mk #[UInt8.ofNat (o.lockingScript.size % 256), UInt8.ofNat ((o.lockingScript.size / 256) % 256)]
+    have hSatSz : satB.size = 8 := rfl
+    have hLenSz : lenB.size = 2 := rfl
     have hFdSz : (ByteArray.mk #[0xfd]).size = 1 := rfl
-    simp only [ByteArray.size_append, hPfxOutSz, hSatSz, hFdSz, hBSz]; omega
-  have hMkSlice : raw.extract (offOut + 8) (offOut + 9) = ByteArray.mk #[0xfd] := by
-    have hR : raw = (pfxOut ++ satBytes) ++ ByteArray.mk #[0xfd] ++ (scrLenBody ++ out0.lockingScript ++ (serializeOutputs restOuts ++ ltBytes)) := by
-      rw [hRawOut0]; simp only [ByteArray.append_assoc]
-    have hA : offOut + 8 = (pfxOut ++ satBytes).size := by rw [ByteArray.size_append, hPfxOutSz, hSatSz]
-    have hB : offOut + 9 = (pfxOut ++ satBytes).size + (ByteArray.mk #[0xfd]).size := by
-      rw [ByteArray.size_append, hPfxOutSz, hSatSz]; rfl
-    rw [hR, hA, hB]; exact byteArray_extract_mid_mt _ _ _
-  have hMk253 : decodeMinimalLE (raw.extract (offOut + 8) (offOut + 9) ++ ByteArray.mk #[0x00]) = 253 := by
-    rw [hMkSlice, decodeMinimalLE_byte_append_zero]; rfl
-  have hLenSlice : raw.extract (offOut + 9) (offOut + 11) = scrLenBody := by
-    have hR : raw = (pfxOut ++ satBytes ++ ByteArray.mk #[0xfd]) ++ scrLenBody ++ (out0.lockingScript ++ (serializeOutputs restOuts ++ ltBytes)) := by
-      rw [hRawOut0]; simp only [ByteArray.append_assoc]
-    have hA : offOut + 9 = (pfxOut ++ satBytes ++ ByteArray.mk #[0xfd]).size := by
-      simp only [ByteArray.size_append, hPfxOutSz, hSatSz]; rfl
-    have hB : offOut + 11 = (pfxOut ++ satBytes ++ ByteArray.mk #[0xfd]).size + scrLenBody.size := by
-      simp only [ByteArray.size_append, hPfxOutSz, hSatSz]; rfl
-    rw [hR, hA, hB]; exact byteArray_extract_mid_mt _ _ _
-  have hLenVal : decodeMinimalLE (raw.extract (offOut + 9) (offOut + 11) ++ ByteArray.mk #[0x00]) = Int.ofNat out0.lockingScript.size := by
-    rw [hLenSlice]; exact decodeMinimalLE_natToFixedLE_2_append_zero out0.lockingScript.size hScrLt
-  have hScrSlice : raw.extract (offOut + 11) (offOut + 11 + out0.lockingScript.size) = out0.lockingScript := by
-    have hR : raw = (pfxOut ++ satBytes ++ ByteArray.mk #[0xfd] ++ scrLenBody) ++ out0.lockingScript ++ (serializeOutputs restOuts ++ ltBytes) := by
-      rw [hRawOut0]
-    have hA : offOut + 11 = (pfxOut ++ satBytes ++ ByteArray.mk #[0xfd] ++ scrLenBody).size := by
-      simp only [ByteArray.size_append, hPfxOutSz, hSatSz]; rfl
-    rw [hR, hA]; exact byteArray_extract_mid_mt _ _ _
-  -- Assemble `parseCompanionParentTxOutput0 raw = some out0.lockingScript`
-  change parseCompanionParentTxOutput0 raw = some out0.lockingScript
-  unfold parseCompanionParentTxOutput0
+    have hVar : encodeVarInt o.lockingScript.size = ByteArray.mk #[0xfd] ++ lenB := by
+      unfold encodeVarInt; rw [if_neg (by omega), if_pos (by omega)]
+      have hb0 : (o.lockingScript.size &&& 0xff).toUInt8 = UInt8.ofNat (o.lockingScript.size % 256) := by
+        have := nat_shift_and_ff_toUInt8 o.lockingScript.size 0; simpa using this
+      have hb1 := nat_shift_and_ff_toUInt8 o.lockingScript.size 8
+      change ByteArray.mk [0xfd, (o.lockingScript.size &&& 0xff).toUInt8,
+        ((o.lockingScript.size >>> 8) &&& 0xff).toUInt8].toArray = _
+      rw [hb0, hb1, byteArray_mk_cons]
+    have hSerO : serializeOutput o = satB ++ ByteArray.mk #[0xfd] ++ lenB ++ o.lockingScript := by
+      unfold serializeOutput; rw [hVar]; simp only [satB, ByteArray.append_assoc]
+    have hSerOSz : (serializeOutput o).size = 11 + o.lockingScript.size := by
+      rw [hSerO]; simp only [ByteArray.size_append, hSatSz, hFdSz, hLenSz]
+    have hRawExp : raw = pfx ++ satB ++ ByteArray.mk #[0xfd] ++ lenB ++ o.lockingScript ++ sfx := by
+      rw [hRawO, hSerO]; simp only [ByteArray.append_assoc]
+    have hSzGe : pfx.size + 11 + o.lockingScript.size ≤ raw.size := by
+      rw [hRawExp]; simp only [ByteArray.size_append, hSatSz, hFdSz, hLenSz]; omega
+    have hMkS : raw.extract (pfx.size + 8) (pfx.size + 9) = ByteArray.mk #[0xfd] := by
+      have hR : raw = (pfx ++ satB) ++ ByteArray.mk #[0xfd] ++ (lenB ++ o.lockingScript ++ sfx) := by
+        rw [hRawExp]; simp only [ByteArray.append_assoc]
+      have hA : pfx.size + 8 = (pfx ++ satB).size := by rw [ByteArray.size_append, hSatSz]
+      have hB : pfx.size + 9 = (pfx ++ satB).size + (ByteArray.mk #[0xfd]).size := by
+        rw [ByteArray.size_append, hSatSz]; rfl
+      rw [hR, hA, hB]; exact byteArray_extract_mid_mt _ _ _
+    have hLenS : raw.extract (pfx.size + 9) (pfx.size + 11) = lenB := by
+      have hR : raw = (pfx ++ satB ++ ByteArray.mk #[0xfd]) ++ lenB ++ (o.lockingScript ++ sfx) := by
+        rw [hRawExp]; simp only [ByteArray.append_assoc]
+      have hA : pfx.size + 9 = (pfx ++ satB ++ ByteArray.mk #[0xfd]).size := by
+        simp only [ByteArray.size_append, hSatSz]; rfl
+      have hB : pfx.size + 11 = (pfx ++ satB ++ ByteArray.mk #[0xfd]).size + lenB.size := by
+        simp only [ByteArray.size_append, hSatSz]; rfl
+      rw [hR, hA, hB]; exact byteArray_extract_mid_mt _ _ _
+    have hScrS : raw.extract (pfx.size + 11) (pfx.size + 11 + o.lockingScript.size) = o.lockingScript := by
+      have hA : pfx.size + 11 = (pfx ++ satB ++ ByteArray.mk #[0xfd] ++ lenB).size := by
+        simp only [ByteArray.size_append, hSatSz]; rfl
+      rw [hRawExp, hA]; exact byteArray_extract_mid_mt _ _ _
+    refine ⟨hSzGe, hSerOSz, ?_, ?_, hScrS⟩
+    · rw [hMkS, decodeMinimalLE_byte_append_zero]; rfl
+    · rw [hLenS]; exact decodeMinimalLE_natToFixedLE_2_append_zero o.lockingScript.size hLt
+  -- Step 3: Resolve target output offset for `vout = 0` vs `vout = 1`
+  let offOut0 := off3 + outCntBytes.size
+  let pfxOut0 := hdr ++ insBytes ++ outCntBytes
+  have hPfxOut0Sz : pfxOut0.size = offOut0 := by simp only [pfxOut0, ByteArray.size_append, hHdrSz, offOut0, off3]
+  have hOCPos : 1 ≤ outCntBytes.size := by
+    unfold outCntBytes encodeVarInt
+    split
+    · change 1 ≤ 1; omega
+    · split
+      · change 1 ≤ 3; omega
+      · split
+        · change 1 ≤ 5; omega
+        · change 1 ≤ 9; omega
+  have hOffTarget :
+      ∃ offOut : Nat,
+        (if vout == 1 then
+          if offOut0 + 9 > raw.size then none
+          else
+            let rMarker := decodeMinimalLE (raw.extract (offOut0 + 8) (offOut0 + 9) ++ ByteArray.mk #[0x00])
+            if rMarker != 253 then none
+            else if offOut0 + 11 > raw.size then none
+            else
+              let rLenI := decodeMinimalLE (raw.extract (offOut0 + 9) (offOut0 + 11) ++ ByteArray.mk #[0x00])
+              if rLenI < 0 then none
+              else some (offOut0 + 11 + rLenI.toNat)
+        else some offOut0) = some offOut ∧
+        offOut + 11 + targetOut.lockingScript.size ≤ raw.size ∧
+        253 ≤ targetOut.lockingScript.size ∧
+        decodeMinimalLE (raw.extract (offOut + 8) (offOut + 9) ++ ByteArray.mk #[0x00]) = 253 ∧
+        decodeMinimalLE (raw.extract (offOut + 9) (offOut + 11) ++ ByteArray.mk #[0x00]) = Int.ofNat targetOut.lockingScript.size ∧
+        raw.extract (offOut + 11) (offOut + 11 + targetOut.lockingScript.size) = targetOut.lockingScript := by
+    rcases (by omega : vout = 0 ∨ vout = 1) with rfl | rfl
+    · match hOuts : parentTx.outputs with
+      | [] => rw [hOuts] at hOutTgt; simp at hOutTgt
+      | o0 :: rest =>
+          rw [hOuts] at hOutTgt; simp at hOutTgt; subst hOutTgt
+          have ⟨hGe, hLt⟩ := hScrsWF o0 (by rw [hOuts]; simp)
+          have hRawO0 : raw = pfxOut0 ++ serializeOutput o0 ++ (serializeOutputs rest ++ ltBytes) := by
+            rw [hRawSplit]; simp only [pfxOut0, tailFromOutCnt, outsBytes, hOuts, serializeOutputs, ByteArray.append_assoc]
+          obtain ⟨hSzGe, _, hMk, hLen, hScr⟩ := hFdOut pfxOut0 (serializeOutputs rest ++ ltBytes) o0 hRawO0 hGe hLt
+          rw [hPfxOut0Sz] at hSzGe hMk hLen hScr
+          exact ⟨offOut0, rfl, hSzGe, hGe, hMk, hLen, hScr⟩
+    · match hOuts : parentTx.outputs with
+      | [] => rw [hOuts] at hOutTgt; simp at hOutTgt
+      | [_] => rw [hOuts] at hOutTgt; simp at hOutTgt
+      | o0 :: o1 :: rest =>
+          rw [hOuts] at hOutTgt; simp at hOutTgt; subst hOutTgt
+          have ⟨hGe0, hLt0⟩ := hScrsWF o0 (by rw [hOuts]; simp)
+          have ⟨hGe1, hLt1⟩ := hScrsWF o1 (by rw [hOuts]; simp)
+          have hRawO0 : raw = pfxOut0 ++ serializeOutput o0 ++ (serializeOutput o1 ++ serializeOutputs rest ++ ltBytes) := by
+            rw [hRawSplit]; simp only [pfxOut0, tailFromOutCnt, outsBytes, hOuts, serializeOutputs, ByteArray.append_assoc]
+          obtain ⟨hSzGe0, hO0Sz, hMk0, hLen0, _⟩ :=
+            hFdOut pfxOut0 (serializeOutput o1 ++ serializeOutputs rest ++ ltBytes) o0 hRawO0 hGe0 hLt0
+          rw [hPfxOut0Sz] at hSzGe0 hMk0 hLen0
+          let pfxOut1 := pfxOut0 ++ serializeOutput o0
+          have hPfxOut1Sz : pfxOut1.size = offOut0 + 11 + o0.lockingScript.size := by
+            simp only [pfxOut1, ByteArray.size_append, hPfxOut0Sz, hO0Sz]; omega
+          have hRawO1 : raw = pfxOut1 ++ serializeOutput o1 ++ (serializeOutputs rest ++ ltBytes) := by
+            rw [hRawO0]; simp only [pfxOut1, ByteArray.append_assoc]
+          obtain ⟨hSzGe1, _, hMk1, hLen1, hScr1⟩ :=
+            hFdOut pfxOut1 (serializeOutputs rest ++ ltBytes) o1 hRawO1 hGe1 hLt1
+          rw [hPfxOut1Sz] at hSzGe1 hMk1 hLen1 hScr1
+          refine ⟨offOut0 + 11 + o0.lockingScript.size, ?_, hSzGe1, hGe1, hMk1, hLen1, hScr1⟩
+          simp only [beq_self_eq_true, ↓reduceIte,
+            show ¬ (offOut0 + 9 > raw.size) by omega,
+            hMk0, show ((253 : Int) != 253) = false by decide, Bool.false_eq_true,
+            show ¬ (offOut0 + 11 > raw.size) by omega,
+            hLen0, show ¬ (Int.ofNat o0.lockingScript.size < 0) by simp only [Int.ofNat_eq_natCast]; omega]
+          rfl
+  obtain ⟨offOut, hOffTgt, hRawSizeGe, hTgtGe, hMk253, hLenVal, hScrSlice⟩ := hOffTarget
+  -- Assemble `parseCompanionParentTxOutput raw vout = some targetOut.lockingScript`
+  change parseCompanionParentTxOutput raw vout = some targetOut.lockingScript
+  unfold parseCompanionParentTxOutput
+  rw [if_neg (by omega : ¬ (vout > 1))]
   rw [if_neg (by omega : ¬ (5 > raw.size))]
   dsimp only
   rw [hInCntVal]
@@ -655,30 +806,58 @@ theorem parseCompanionParentTxOutput0_serializeSpendingTx
   rw [hToNatIn, hSk0]; dsimp only
   rw [hSk1]; dsimp only
   rw [hSk2]; dsimp only
-  have hOCPos : 1 ≤ outCntBytes.size := by
-    unfold outCntBytes encodeVarInt
-    split
-    · change 1 ≤ 1; omega
-    · split
-      · change 1 ≤ 3; omega
-      · split
-        · change 1 ≤ 5; omega
-        · change 1 ≤ 9; omega
+  have hOff3Le : off3 + 1 ≤ raw.size := by
+    rw [hRawSplit]; simp only [tailFromOutCnt, ByteArray.size_append, hHdrSz]; omega
   rw [if_neg (by omega : ¬ (off3 + 1 > raw.size))]
   rw [hOutMarkerPair]; dsimp only
-  rw [if_neg (by simp only [Int.ofNat_eq_natCast]; omega : ¬ (Int.ofNat nOut < 1))]
+  rw [if_neg (by simp only [Int.ofNat_eq_natCast]; omega : ¬ (Int.ofNat nOut ≤ (vout : Int)))]
+  rw [hOffTgt]; dsimp only
   rw [if_neg (by omega : ¬ (offOut + 9 > raw.size))]
   rw [hMk253]
   have hMkF : ((253 : Int) != 253) = false := by decide
   rw [hMkF]; simp only [Bool.false_eq_true, ↓reduceIte]
   rw [if_neg (by omega : ¬ (offOut + 11 > raw.size))]
   rw [hLenVal]
-  rw [if_neg (by simp only [Int.ofNat_eq_natCast]; omega : ¬ (Int.ofNat out0.lockingScript.size < 0))]
-  have hToNatScr : (Int.ofNat out0.lockingScript.size).toNat = out0.lockingScript.size := rfl
+  rw [if_neg (by simp only [Int.ofNat_eq_natCast]; omega : ¬ (Int.ofNat targetOut.lockingScript.size < 0))]
+  have hToNatScr : (Int.ofNat targetOut.lockingScript.size).toNat = targetOut.lockingScript.size := rfl
   rw [hToNatScr]
-  rw [if_neg (by omega : ¬ (raw.size < offOut + 11 + out0.lockingScript.size))]
-  rw [if_neg (by omega : ¬ (out0.lockingScript.size ≤ 49))]
+  rw [if_neg (by omega : ¬ (raw.size < offOut + 11 + targetOut.lockingScript.size))]
+  rw [if_neg (by omega : ¬ (targetOut.lockingScript.size ≤ 49))]
   rw [hScrSlice]
+
+/-- **Wave 69 + Wave 103 Output-0 Walker Inversion Corollary (`parseCompanionParentTxOutput0_serializeSpendingTx`):**
+Now supports `scriptSig.size < 65536` (`0xfd` multi-byte varints) for companion output 0! -/
+theorem parseCompanionParentTxOutput0_serializeSpendingTx
+    (parentTx : SpendingTx) (out0 : TxOutput) (restOuts : List TxOutput)
+    (hInGe1 : 1 ≤ parentTx.inputs.length) (hInLe3 : parentTx.inputs.length ≤ 3)
+    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 65536)
+    (hOuts : parentTx.outputs = out0 :: restOuts)
+    (hOutLenLt : parentTx.outputs.length < 2 ^ 64)
+    (hScrGe : 253 ≤ out0.lockingScript.size) (hScrLt : out0.lockingScript.size < 65536) :
+    parseCompanionParentTxOutput0 (serializeSpendingTx parentTx) = some out0.lockingScript :=
+  parseCompanionParentTxOutput_serializeSpendingTx parentTx 0 out0 (by omega)
+    hInGe1 hInLe3 hInWF (by rw [hOuts]; rfl) hOutLenLt
+    (fun o ho => by rw [hOuts] at ho; simp at ho; subst ho; exact ⟨hScrGe, hScrLt⟩)
+
+/-- **Wave 103 Output-1 Walker Inversion Corollary (`parseCompanionParentTxOutput1_serializeSpendingTx`):**
+Recovers `out1.lockingScript` from a 2-output split-transfer companion parent transaction
+(`vout = 1`, `scriptSig.size < 65536`)! -/
+theorem parseCompanionParentTxOutput1_serializeSpendingTx
+    (parentTx : SpendingTx) (out0 out1 : TxOutput) (restOuts : List TxOutput)
+    (hInGe1 : 1 ≤ parentTx.inputs.length) (hInLe3 : parentTx.inputs.length ≤ 3)
+    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 65536)
+    (hOuts : parentTx.outputs = out0 :: out1 :: restOuts)
+    (hOutLenLt : parentTx.outputs.length < 2 ^ 64)
+    (hScr0Ge : 253 ≤ out0.lockingScript.size) (hScr0Lt : out0.lockingScript.size < 65536)
+    (hScr1Ge : 253 ≤ out1.lockingScript.size) (hScr1Lt : out1.lockingScript.size < 65536) :
+    parseCompanionParentTxOutput (serializeSpendingTx parentTx) 1 = some out1.lockingScript :=
+  parseCompanionParentTxOutput_serializeSpendingTx parentTx 1 out1 (by omega)
+    hInGe1 hInLe3 hInWF (by rw [hOuts]; rfl) hOutLenLt
+    (fun o ho => by
+      rw [hOuts] at ho; simp at ho
+      rcases ho with rfl | rfl
+      · exact ⟨hScr0Ge, hScr0Lt⟩
+      · exact ⟨hScr1Ge, hScr1Lt⟩)
 
 private theorem ftSer_unpack (tokenId owner2 stBytes2 : ByteArray) (bal2 mrg2 : Int)
     (hSer2 : ANF.Eval.serializeAddOutputValsChecked [.vBytes owner2, .vBigint bal2, .vBigint mrg2]
@@ -755,50 +934,52 @@ private theorem ftState_size_and_roundtrip_mt (tokenId owner stBytes : ByteArray
         [.vBytes owner, .vBigint bal, .vBigint mrg] stBytes rfl hM hSer
   exact ⟨hSz, hDec⟩
 
-/-- **Wave 69 Companion Balance Derivation Theorem (`companionParent_derives_otherBalance`):**
-Combines `CompanionParentOutput0Spec` (proved from `FungibleToken.merge`'s on-chain raw-tx walker)
-with `Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx)` and
-`parseCompanionParentTxOutput0_serializeSpendingTx` to **derive** `otherBalance = bal2 + mrg2`
-directly from `parentTx.outputs[0]` — zero hardcoded balance assumption! -/
-theorem companionParent_derives_otherBalance
+/-- **Wave 69 + Wave 103 Companion Balance Derivation Theorem (`companionParentOutput_derives_otherBalance`):**
+Combines `CompanionParentOutputSpec` (proved from shipped `FungibleToken.merge`'s F-0229 `0xfd`
+multi-byte varint & `vout ∈ {0, 1}` raw-tx walker) with `Hash256CollisionFreeAt otherParentTx
+(serializeSpendingTx parentTx)` and `parseCompanionParentTxOutput_serializeSpendingTx` to
+**derive** `otherBalance = bal2 + mrg2` directly from `parentTx.outputs[vout]` (`vout ∈ {0, 1}`,
+`scriptSig.size < 65536`) — zero hardcoded balance assumption! -/
+theorem companionParentOutput_derives_otherBalance
     (tokenId codePart pre otherParentTx owner2 stBytes2 : ByteArray)
-    (otherBalance bal2 mrg2 : Int)
-    (parentTx : SpendingTx) (out0 : TxOutput) (restOuts : List TxOutput)
-    (hCompSpec : CompanionParentOutput0Spec pre otherParentTx otherBalance)
+    (vout : Nat) (otherBalance bal2 mrg2 : Int)
+    (parentTx : SpendingTx) (targetOut : TxOutput)
+    (hVoutLe1 : vout ≤ 1)
+    (hCompSpec : CompanionParentOutputSpec pre otherParentTx vout otherBalance)
     (hHash : Crypto.hash256 otherParentTx = txidOf parentTx)
     (hCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx))
     (hInGe1 : 1 ≤ parentTx.inputs.length) (hInLe3 : parentTx.inputs.length ≤ 3)
-    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 253)
-    (hOuts : parentTx.outputs = out0 :: restOuts)
+    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 65536)
+    (hOutTgt : parentTx.outputs[vout]? = some targetOut)
     (hOutLenLt : parentTx.outputs.length < 2 ^ 64)
-    (hScrGe : 253 ≤ out0.lockingScript.size) (hScrLt : out0.lockingScript.size < 65536)
-    (hOutScr : out0.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ stBytes2)
+    (hScrsWF : ∀ o ∈ parentTx.outputs.take (vout + 1), 253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536)
+    (hOutScr : targetOut.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ stBytes2)
     (hSer2 : ANF.Eval.serializeAddOutputValsChecked [.vBytes owner2, .vBigint bal2, .vBigint mrg2]
       ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok stBytes2)
     (hBal0 : 0 ≤ bal2) (hBalLt : bal2 < (2 ^ 63 : Nat))
     (hMrg0 : 0 ≤ mrg2) (hMrgLt : mrg2 < (2 ^ 63 : Nat)) :
     otherBalance = bal2 + mrg2 := by
   have hTxEq : otherParentTx = serializeSpendingTx parentTx := hCF hHash
-  obtain ⟨compScr, hParse, _, _, _, _, _, hSumEq⟩ := hCompSpec
-  rw [hTxEq, parseCompanionParentTxOutput0_serializeSpendingTx parentTx out0 restOuts
-    hInGe1 hInLe3 hInWF hOuts hOutLenLt hScrGe hScrLt] at hParse
-  have hCsEq : out0.lockingScript = compScr := Option.some.inj hParse
+  obtain ⟨compScr, hParse, _, _, _, _, _, _, hSumEq⟩ := hCompSpec
+  rw [hTxEq, parseCompanionParentTxOutput_serializeSpendingTx parentTx vout targetOut
+    hVoutLe1 hInGe1 hInLe3 hInWF hOutTgt hOutLenLt hScrsWF] at hParse
+  have hCsEq : targetOut.lockingScript = compScr := Option.some.inj hParse
   subst hCsEq
   obtain ⟨_, b1, b2, hB1, hB2, hStEq'⟩ := ftSer_unpack tokenId owner2 stBytes2 bal2 mrg2 hSer2
   have hB1Sz : b1.size = 8 := (StatefulOutputCapstones.decodeMinimalLE_num2binEncode? bal2 8 b1 hB1).1
   have hB2Sz : b2.size = 8 := (StatefulOutputCapstones.decodeMinimalLE_num2binEncode? mrg2 8 b2 hB2).1
   let pfx := codePart ++ ByteArray.mk #[0x6a] ++ owner2
-  have hScrDecomp : out0.lockingScript = pfx ++ b1 ++ b2 := by
+  have hScrDecomp : targetOut.lockingScript = pfx ++ b1 ++ b2 := by
     rw [hOutScr, hStEq']; simp only [pfx, ByteArray.append_assoc]
-  have hScrSz : out0.lockingScript.size = pfx.size + 16 := by
+  have hScrSz : targetOut.lockingScript.size = pfx.size + 16 := by
     rw [hScrDecomp]; simp only [ByteArray.size_append, hB1Sz, hB2Sz]
-  have hEx1 : out0.lockingScript.extract (out0.lockingScript.size - 16) (out0.lockingScript.size - 8) = b1 := by
+  have hEx1 : targetOut.lockingScript.extract (targetOut.lockingScript.size - 16) (targetOut.lockingScript.size - 8) = b1 := by
     rw [hScrDecomp]
     have hA : (pfx ++ b1 ++ b2).size - 16 = pfx.size := by rw [← hScrDecomp, hScrSz]; omega
     have hB : (pfx ++ b1 ++ b2).size - 8 = pfx.size + b1.size := by rw [← hScrDecomp, hScrSz, hB1Sz]; omega
     rw [hA, hB]; exact byteArray_extract_mid_mt pfx b1 b2
-  have hEx2 : out0.lockingScript.extract (out0.lockingScript.size - 8) out0.lockingScript.size = b2 := by
-    have hR : out0.lockingScript = (pfx ++ b1) ++ b2 ++ ByteArray.empty := by
+  have hEx2 : targetOut.lockingScript.extract (targetOut.lockingScript.size - 8) targetOut.lockingScript.size = b2 := by
+    have hR : targetOut.lockingScript = (pfx ++ b1) ++ b2 ++ ByteArray.empty := by
       rw [hScrDecomp, byteArray_append_empty_mt]
     have hPfxB1Sz : (pfx ++ b1).size = pfx.size + 8 := by rw [ByteArray.size_append, hB1Sz]
     rw [hR]
@@ -811,6 +992,32 @@ theorem companionParent_derives_otherBalance
   rw [decodeMinimalLE_num2bin8_append_zero bal2 hBal0 hBalLt b1 hB1,
       decodeMinimalLE_num2bin8_append_zero mrg2 hMrg0 hMrgLt b2 hB2] at hSumEq
   exact hSumEq.symm
+
+/-- Output-0 specialization of `companionParentOutput_derives_otherBalance` (now with
+`inp.scriptSig.size < 65536`!). -/
+theorem companionParent_derives_otherBalance
+    (tokenId codePart pre otherParentTx owner2 stBytes2 : ByteArray)
+    (otherBalance bal2 mrg2 : Int)
+    (parentTx : SpendingTx) (out0 : TxOutput) (restOuts : List TxOutput)
+    (hCompSpec : CompanionParentOutput0Spec pre otherParentTx otherBalance)
+    (hHash : Crypto.hash256 otherParentTx = txidOf parentTx)
+    (hCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx))
+    (hInGe1 : 1 ≤ parentTx.inputs.length) (hInLe3 : parentTx.inputs.length ≤ 3)
+    (hInWF : ∀ inp ∈ parentTx.inputs, inp.prevTxid.size = 32 ∧ inp.scriptSig.size < 65536)
+    (hOuts : parentTx.outputs = out0 :: restOuts)
+    (hOutLenLt : parentTx.outputs.length < 2 ^ 64)
+    (hScrGe : 253 ≤ out0.lockingScript.size) (hScrLt : out0.lockingScript.size < 65536)
+    (hOutScr : out0.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ stBytes2)
+    (hSer2 : ANF.Eval.serializeAddOutputValsChecked [.vBytes owner2, .vBigint bal2, .vBigint mrg2]
+      ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok stBytes2)
+    (hBal0 : 0 ≤ bal2) (hBalLt : bal2 < (2 ^ 63 : Nat))
+    (hMrg0 : 0 ≤ mrg2) (hMrgLt : mrg2 < (2 ^ 63 : Nat)) :
+    otherBalance = bal2 + mrg2 :=
+  companionParentOutput_derives_otherBalance tokenId codePart pre otherParentTx owner2 stBytes2 0
+    otherBalance bal2 mrg2 parentTx out0 (by omega) hCompSpec hHash hCF hInGe1 hInLe3 hInWF
+    (by rw [hOuts]; rfl) hOutLenLt
+    (fun o ho => by rw [hOuts] at ho; simp at ho; subst ho; exact ⟨hScrGe, hScrLt⟩)
+    hOutScr hSer2 hBal0 hBalLt hMrg0 hMrgLt
 
 /-! ## Part 1: Outpoint-Linked `FungibleToken` Multi-UTXO Pool Supply Conservation -/
 
@@ -949,7 +1156,7 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
       (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (i0 i1 inp : TxInput) (ctx : TxContext)
       (sig allPrevouts otherParentTx changePkh stMerged : ByteArray)
       (otherBalance outputSatoshis changeAmount slot1 slot2 : Int)
-      (parentTx2 : SpendingTx) (out2_0 : TxOutput) (rest2 : List TxOutput) (st2 : ByteArray)
+      (parentTx2 : SpendingTx) (out2 : TxOutput) (st2 : ByteArray)
       (hInputs : tx.inputs = [i0, i1])
       (hInp : tx.inputs[inputIdx]? = some inp)
       (hTx0 : i0.prevTxid.size = 32) (hTx1 : i1.prevTxid.size = 32)
@@ -965,20 +1172,19 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
         (TxContext.buildPreimage ctx) =
         .ok [("owner", .vBytes u1.owner), ("balance", .vBigint u1.balance), ("mergeBalance", .vBigint u1.mergeBalance)])
       (hPrevCF : Hash256CollisionFreeAt allPrevouts (serializeAllPrevouts tx.inputs))
-      -- Companion parent transaction linkage (derives `otherBalance = u2.total` & `u2.outpoint.vout = 0`).
-      -- Audit F8 explicit protocol scope note: `FungibleTokenExample.merge` (`FungibleTokenExample.runar.ts:94-160`)
-      -- uses a 1-byte varint scriptSig length reader in its on-chain companion parent parser, restricting
-      -- mergeable companion UTXOs to those whose creating parent tx has 1..3 inputs each with `scriptSig.size < 253`
-      -- (e.g., mint/genesis/P2PKH-funded outputs; outputs created by ~6.5KB `send`/`transfer` spends cannot serve
-      -- as companion parents without upgrading the contract's parent parser to multi-byte Bitcoin varints).
+      -- Wave 103 (F-0229): Companion parent transaction linkage supports BOTH 1-byte AND 3-byte
+      -- `0xfd` multi-byte varint scriptSigs (`scriptSig.size < 65536`, covering ~6.8 KB stateful
+      -- `send`/`transfer`/`merge` parent spends) AND both `vout = 0` and `vout = 1` (covering
+      -- split-transfer remainder UTXOs!), deriving `otherBalance = u2.total` & `u2.outpoint.vout ≤ 1`!
       (hParentTxid : u2.outpoint.txid = txidOf parentTx2)
       (hParentCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx2))
       (hP2InGe1 : 1 ≤ parentTx2.inputs.length) (hP2InLe3 : parentTx2.inputs.length ≤ 3)
-      (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 253)
-      (hP2Outs : parentTx2.outputs = out2_0 :: rest2)
+      (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 65536)
+      (hP2OutTgt : parentTx2.outputs[u2.outpoint.vout.toNat]? = some out2)
       (hP2OutLenLt : parentTx2.outputs.length < 2 ^ 64)
-      (hP2ScrGe : 253 ≤ out2_0.lockingScript.size) (hP2ScrLt : out2_0.lockingScript.size < 65536)
-      (hP2Scr : out2_0.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
+      (hP2ScrsWF : ∀ o ∈ parentTx2.outputs.take (u2.outpoint.vout.toNat + 1),
+        253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536)
+      (hP2Scr : out2.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
       (hP2Ser : ANF.Eval.serializeAddOutputValsChecked [.vBytes u2.owner, .vBigint u2.balance, .vBigint u2.mergeBalance]
         ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok st2)
       (hU2Bal0 : 0 ≤ u2.balance) (hU2BalLt : u2.balance < (2 ^ 63 : Nat))
@@ -1000,10 +1206,10 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
         (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := u1.owner,
                   balance := slot1, mergeBalance := slot2, satoshis := outputSatoshis }] ++ pM ++ pR)
 
-/-- **Wave 69 Merge Derivation Lemma (`ftMergeSpec_derives_slots_and_otherBalance`):**
-From `ShippedFtMergeSpec`, the 2-input `SpendingTx`, companion `parentTx2`, and `tx.outputs[0]` alone,
-**derives**:
-1. `u2.outpoint.vout = 0`,
+/-- **Wave 69 + Wave 103 Merge Derivation Lemma (`ftMergeSpec_derives_slots_and_otherBalance`):**
+From `ShippedFtMergeSpec`, the 2-input `SpendingTx`, companion `parentTx2` (with arbitrary
+`scriptSig.size < 65536` and `vout ∈ {0, 1}`), and `tx.outputs[0]` alone, **derives**:
+1. `u2.outpoint.vout.toNat ≤ 1`,
 2. `otherBalance = u2.balance + u2.mergeBalance`, AND
 3. `(slot1 = u1.total ∧ slot2 = u2.total) ∨ (slot1 = u2.total ∧ slot2 = u1.total)`! -/
 theorem ftMergeSpec_derives_slots_and_otherBalance
@@ -1011,7 +1217,7 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (i0 i1 inp : TxInput) (ctx : TxContext)
     (sig allPrevouts otherParentTx changePkh stMerged : ByteArray)
     (otherBalance outputSatoshis changeAmount slot1 slot2 : Int)
-    (parentTx2 : SpendingTx) (out2_0 : TxOutput) (rest2 : List TxOutput) (st2 : ByteArray)
+    (parentTx2 : SpendingTx) (out2 : TxOutput) (st2 : ByteArray)
     (hInputs : tx.inputs = [i0, i1])
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTx0 : i0.prevTxid.size = 32) (hTx1 : i1.prevTxid.size = 32)
@@ -1030,11 +1236,12 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
     (hParentTxid : u2.outpoint.txid = txidOf parentTx2)
     (hParentCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx2))
     (hP2InGe1 : 1 ≤ parentTx2.inputs.length) (hP2InLe3 : parentTx2.inputs.length ≤ 3)
-    (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 253)
-    (hP2Outs : parentTx2.outputs = out2_0 :: rest2)
+    (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 65536)
+    (hP2OutTgt : parentTx2.outputs[u2.outpoint.vout.toNat]? = some out2)
     (hP2OutLenLt : parentTx2.outputs.length < 2 ^ 64)
-    (hP2ScrGe : 253 ≤ out2_0.lockingScript.size) (hP2ScrLt : out2_0.lockingScript.size < 65536)
-    (hP2Scr : out2_0.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
+    (hP2ScrsWF : ∀ o ∈ parentTx2.outputs.take (u2.outpoint.vout.toNat + 1),
+      253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536)
+    (hP2Scr : out2.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
     (hP2Ser : ANF.Eval.serializeAddOutputValsChecked [.vBytes u2.owner, .vBigint u2.balance, .vBigint u2.mergeBalance]
       ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok st2)
     (hU2Bal0 : 0 ≤ u2.balance) (hU2BalLt : u2.balance < (2 ^ 63 : Nat))
@@ -1050,7 +1257,7 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
     (hCodeLt : codePart.size + 50 < 2 ^ 63)
     (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
     (hOutCF : ∀ a, Hash256CollisionFreeAt a (serializeOutputs tx.outputs)) :
-    u2.outpoint.vout = 0 ∧
+    u2.outpoint.vout.toNat ≤ 1 ∧
     otherBalance = u2.balance + u2.mergeBalance ∧
     ((slot1 = u1.balance + u1.mergeBalance ∧ slot2 = u2.balance + u2.mergeBalance) ∨
      (slot1 = u2.balance + u2.mergeBalance ∧ slot2 = u1.balance + u1.mergeBalance)) := by
@@ -1074,7 +1281,7 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
     unfold txContextOfSpendingTx at hCtx; rw [hInp] at hCtx
     exact congrArg TxContext.outpoint (Option.some.inj hCtx).symm
   obtain ⟨_, _, _, hSatsGe, _, _, hHP, _, oldOwner, oldBal, oldMerge, spSlot1, spSlot2, stSpec, outSpec, chgBytes,
-    hDec, _, _, hVout0, hOtherHash, hCompSpec, hSlotBranch, _, hSerSpec, hCsoSpec, hChgSpec, hHashOut⟩ := hSpec
+    hDec, _, _, hVoutLe1, hOtherHash, hCompSpec, hSlotBranch, _, hSerSpec, hCsoSpec, hChgSpec, hHashOut⟩ := hSpec
   -- Match `oldOwner, oldBal, oldMerge` with `u1`
   rw [hMatchIn] at hDec
   simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq, Value.vBytes.injEq,
@@ -1084,7 +1291,7 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
   -- Recover `allPrevouts = serializeAllPrevouts [i0, i1]`
   rw [hExtPrev, hPrevHash] at hHP
   have hAllEq : allPrevouts = serializeAllPrevouts tx.inputs := hPrevCF hHP
-  rw [hAllEq, hInputs] at hVout0 hOtherHash hSlotBranch
+  rw [hAllEq, hInputs] at hVoutLe1 hOtherHash hCompSpec hSlotBranch
   obtain ⟨hEx0, hEx1⟩ := serializeAllPrevouts_extract_pair i0 i1 hTx0 hTx1
   -- Identify `companionOutpoint = serializeOutpointStruct u2.outpoint` in BOTH input orderings!
   have hCompOp : (if (TxContext.buildPreimage ctx).extract 68 104 = (serializeAllPrevouts [i0, i1]).extract 0 36
@@ -1099,19 +1306,19 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
         rw [h1, h0] at hOpEq; exact hDist hOpEq
       rw [if_neg hNe, serializeOutpoint_eq_struct, h0]
   have hCompOpExt := serializeOutpointStruct_extracts u2.outpoint hU2Tx32
-  -- 1. Derive `u2.outpoint.vout = 0`
-  have hVoutEq0 : u2.outpoint.vout = 0 := by
-    rw [hCompOp, hCompOpExt.2, decodeMinimalLE_encodeUInt32LE_append_zero] at hVout0
-    have hZ : u2.outpoint.vout.toNat = 0 := Int.ofNat.inj hVout0
-    have hU : UInt32.ofNat u2.outpoint.vout.toNat = u2.outpoint.vout := UInt32.ofNat_toNat
-    rw [← hU, hZ]; rfl
-  -- 2. Derive `otherBalance = u2.balance + u2.mergeBalance` via `companionParent_derives_otherBalance`!
+  -- 1. Derive `u2.outpoint.vout.toNat ≤ 1`
+  have hVoutNatLe1 : u2.outpoint.vout.toNat ≤ 1 := by
+    rw [hCompOp, hCompOpExt.2, decodeMinimalLE_encodeUInt32LE_append_zero] at hVoutLe1
+    simp only [Int.ofNat_eq_natCast] at hVoutLe1; omega
+  -- 2. Derive `otherBalance = u2.balance + u2.mergeBalance` via `companionParentOutput_derives_otherBalance`!
   rw [hCompOp, hCompOpExt.1, hParentTxid] at hOtherHash
+  rw [hCompOp, hCompOpExt.2, decodeMinimalLE_encodeUInt32LE_append_zero] at hCompSpec
+  have hCompSpec' : CompanionParentOutputSpec (TxContext.buildPreimage ctx) otherParentTx u2.outpoint.vout.toNat otherBalance := hCompSpec
   have hOtherBalEq : otherBalance = u2.balance + u2.mergeBalance :=
-    companionParent_derives_otherBalance tokenId codePart (TxContext.buildPreimage ctx) otherParentTx
-      u2.owner st2 otherBalance u2.balance u2.mergeBalance parentTx2 out2_0 rest2
-      hCompSpec hOtherHash hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-      hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+    companionParentOutput_derives_otherBalance tokenId codePart (TxContext.buildPreimage ctx) otherParentTx
+      u2.owner st2 u2.outpoint.vout.toNat otherBalance u2.balance u2.mergeBalance parentTx2 out2
+      hVoutNatLe1 hCompSpec' hOtherHash hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+      hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
   -- 3. Derive `stMerged = stSpec` and therefore `(slot1, slot2) = (spSlot1, spSlot2)` from `tx.outputs[0]`!
   rw [hExtOut, hOutHash] at hHashOut
   have hStSpecSizeAndDec := ftState_size_and_roundtrip_mt tokenId u1.owner stSpec spSlot1 spSlot2 hSerSpec
@@ -1164,7 +1371,7 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
     Value.vBigint.injEq, and_true, true_and] at hOutDec
   obtain ⟨hS1Eq, hS2Eq⟩ := hOutDec
   subst hS1Eq; subst hS2Eq
-  refine ⟨hVoutEq0, hOtherBalEq, ?_⟩
+  refine ⟨hVoutNatLe1, hOtherBalEq, ?_⟩
   rcases hSlotBranch with ⟨_, h1, h2⟩ | ⟨_, _, h1, h2⟩
   · left; exact ⟨h1, by rw [h2, hOtherBalEq]⟩
   · right; exact ⟨by rw [h1, hOtherBalEq], h2⟩
@@ -1185,17 +1392,17 @@ theorem ftPoolStep_supply_conserved
       simp only [poolTotalSupply_append, poolTotalSupply, FtUtxo.total]
       omega
   | merge pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp ctx sig allPrevouts otherParentTx changePkh stMerged
-      otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2_0 rest2 st2
+      otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
       hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
-      hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-      hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+      hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+      hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
       hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF =>
       have ⟨_, _, hSlots⟩ := ftMergeSpec_derives_slots_and_otherBalance tokenId codePart u1 u2
         tx inputIdx scriptCode i0 i1 inp ctx sig allPrevouts otherParentTx changePkh stMerged
-        otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2_0 rest2 st2
+        otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
         hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
-        hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-        hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+        hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+        hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
         hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
       simp only [poolTotalSupply_append, poolTotalSupply_singleton, FtUtxo.total]
       rcases hSlots with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> omega
@@ -1233,17 +1440,17 @@ theorem ftPoolStep_preserves_nonNeg
       · dsimp only; exact ⟨by omega, Int.le_refl 0⟩
       · exact hNN x (by simp [hR])
   | merge pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp ctx sig allPrevouts otherParentTx changePkh stMerged
-      otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2_0 rest2 st2
+      otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
       hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
-      hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-      hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+      hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+      hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
       hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF =>
       have ⟨_, _, hSlots⟩ := ftMergeSpec_derives_slots_and_otherBalance tokenId codePart u1 u2
         tx inputIdx scriptCode i0 i1 inp ctx sig allPrevouts otherParentTx changePkh stMerged
-        otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2_0 rest2 st2
+        otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
         hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
-        hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-        hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+        hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+        hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
         hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
       intro x hx
       have ⟨hu1B, hu1M⟩ := hNN u1 (by simp)
@@ -1522,8 +1729,10 @@ theorem ftPoolStep_transferSplit_of_compiled_accept
 
 /-- **Compiled-Script Constructor Helper 4 (`FtPoolStep.merge` via `compileHexSafe` + `scriptAcceptsClean`, Multi-Tx `AuthBackendTxBound`):**
 Directly lifts a clean-stack accepted `compileHexSafe` `FungibleToken.merge` spend (`sel = 2`) +
-2-input `SpendingTx` + companion `parentTx2` into an outpoint-linked, per-transaction `encodeTxAuthKey`-bound
-`FtPoolStep.merge` transition, **deriving** `slot1`, `slot2`, `otherBalance = u2.total`, and `u2.outpoint.vout = 0`! -/
+2-input `SpendingTx` + companion `parentTx2` (with arbitrary `scriptSig.size < 65536` and
+`vout ∈ {0, 1}`) into an outpoint-linked, per-transaction `encodeTxAuthKey`-bound
+`FtPoolStep.merge` transition, **deriving** `slot1`, `slot2`, `otherBalance = u2.total`, and
+`u2.outpoint.vout.toNat ≤ 1`! -/
 theorem ftPoolStep_merge_of_compileHexSafe_accept
     (tokenId codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
     (sig allPrevouts otherParentTx changePkh : ByteArray)
@@ -1532,7 +1741,7 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (i0 i1 inp : TxInput) (ctx : TxContext)
     (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (pL pM pR : List FtUtxo) (u1 u2 : FtUtxo)
-    (parentTx2 : SpendingTx) (out2_0 : TxOutput) (rest2 : List TxOutput) (st2 : ByteArray)
+    (parentTx2 : SpendingTx) (out2 : TxOutput) (st2 : ByteArray)
     (hInputs : tx.inputs = [i0, i1])
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTx0 : i0.prevTxid.size = 32) (hTx1 : i1.prevTxid.size = 32)
@@ -1591,11 +1800,12 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
     (hParentTxid : u2.outpoint.txid = txidOf parentTx2)
     (hParentCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx2))
     (hP2InGe1 : 1 ≤ parentTx2.inputs.length) (hP2InLe3 : parentTx2.inputs.length ≤ 3)
-    (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 253)
-    (hP2Outs : parentTx2.outputs = out2_0 :: rest2)
+    (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 65536)
+    (hP2OutTgt : parentTx2.outputs[u2.outpoint.vout.toNat]? = some out2)
     (hP2OutLenLt : parentTx2.outputs.length < 2 ^ 64)
-    (hP2ScrGe : 253 ≤ out2_0.lockingScript.size) (hP2ScrLt : out2_0.lockingScript.size < 65536)
-    (hP2Scr : out2_0.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
+    (hP2ScrsWF : ∀ o ∈ parentTx2.outputs.take (u2.outpoint.vout.toNat + 1),
+      253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536)
+    (hP2Scr : out2.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
     (hP2Ser : ANF.Eval.serializeAddOutputValsChecked [.vBytes u2.owner, .vBigint u2.balance, .vBigint u2.mergeBalance]
       ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok st2)
     (hU2Bal0 : 0 ≤ u2.balance) (hU2BalLt : u2.balance < (2 ^ 63 : Nat))
@@ -1611,7 +1821,7 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
         (Pipeline.Soundness.runParsedBytes bytes
           { initialStack with stack := .vBigint 2 :: initialStack.stack }) = true →
         ∃ slot1 slot2 : Int,
-          u2.outpoint.vout = 0 ∧
+          u2.outpoint.vout.toNat ≤ 1 ∧
           otherBalance = u2.balance + u2.mergeBalance ∧
           slot1 + slot2 = (u1.balance + u1.mergeBalance) + (u2.balance + u2.mergeBalance) ∧
           FtPoolStep tokenId codePart
@@ -1652,19 +1862,19 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
     by_cases hPos : changeAmount > 0
     · rw [if_pos hPos] at hOuts; rw [hOuts]; rfl
     · rw [if_neg hPos] at hOuts; rw [hOuts]; rfl
-  have ⟨hVout0, hOBEq, hSlots⟩ := ftMergeSpec_derives_slots_and_otherBalance tokenId codePart u1 u2
+  have ⟨hVoutLe1, hOBEq, hSlots⟩ := ftMergeSpec_derives_slots_and_otherBalance tokenId codePart u1 u2
     tx inputIdx scriptCode i0 i1 inp ctx sig allPrevouts otherParentTx changePkh stMerged
-    otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2_0 rest2 st2
+    otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
     hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
-    hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-    hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+    hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+    hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
     hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
-  refine ⟨slot1, slot2, hVout0, hOBEq, by rcases hSlots with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> omega, ?_⟩
+  refine ⟨slot1, slot2, hVoutLe1, hOBEq, by rcases hSlots with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> omega, ?_⟩
   exact FtPoolStep.merge pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp ctx
     sig allPrevouts otherParentTx changePkh stMerged otherBalance outputSatoshis changeAmount slot1 slot2
-    parentTx2 out2_0 rest2 st2 hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
-    hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2Outs hP2OutLenLt
-    hP2ScrGe hP2ScrLt hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+    parentTx2 out2 st2 hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+    hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+    hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
     hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
 
 /-! ## Part 2: Outpoint-Linked `Auction` Arbitrary `k`-Step Monotonic Bidding & Terminal `close` -/
@@ -1953,7 +2163,10 @@ theorem auctionLifecycle_close_at_zero_bids
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms decodeMinimalLE_append_zero_eq_leNat
+#audit_axioms parseCompanionParentTxOutput_serializeSpendingTx
 #audit_axioms parseCompanionParentTxOutput0_serializeSpendingTx
+#audit_axioms parseCompanionParentTxOutput1_serializeSpendingTx
+#audit_axioms companionParentOutput_derives_otherBalance
 #audit_axioms companionParent_derives_otherBalance
 #audit_axioms ftMergeSpec_derives_slots_and_otherBalance
 #audit_axioms ftPoolStep_supply_conserved
