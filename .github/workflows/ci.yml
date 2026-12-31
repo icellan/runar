@@ -1591,14 +1591,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   runar-verification-cross-tier:
-    # Wave 87: Live cross-tier bridges between the Lean verified compiler model
-    # and the real TS / Go compilers, BSV VMs (@bsv/sdk & go-sdk), and TS SDK
+    # Wave 87 + Wave 100: Live cross-tier bridges + fixed-seed PR-gate Lean
+    # differential fuzzers between the Lean verified compiler model and the real
+    # TS / Go / Zig 0.16 compilers, BSV VMs (@bsv/sdk & go-sdk), and SDKs
     # (`--verify-deployed`). Runs after `runar-verification` so it hits the exact
-    # `lake-full-` build cache with zero Lean recompilation (~2–3 min total).
+    # `lake-full-` build cache with zero Lean recompilation (~5–8 min total),
+    # replacing the duplicate cold-build `lean-verify-fuzz` PR run.
     name: Runar Verification — Cross-Tier Bridges (TS / Go / 3-Way VM / SDK)
     runs-on: ubuntu-latest
     needs: [runar-verification]
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -1612,6 +1614,9 @@ jobs:
           cache-dependency-path: |
             compilers/go/go.sum
             conformance/go.sum
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
       - name: Install elan
         run: bash .github/scripts/install-elan.sh
       - name: Restore elan toolchain cache
@@ -1636,6 +1641,7 @@ jobs:
             turbo-dist-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', 'package.json') }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
+      - run: cd conformance && npm ci
       - name: Ensure Lean cross-tier binaries are present
         working-directory: runar-verification
         run: |
@@ -1647,14 +1653,63 @@ jobs:
         run: ./scripts/verify-control-flow-suite.sh
       - name: Live 3-way adversarial VM differential (Lean vs @bsv/sdk vs go-sdk)
         working-directory: runar-verification
+        env:
+          RUNAR_REQUIRE_GO_VM_ORACLE: '1'
         run: ./scripts/verify-vm-differential.sh
+      - name: Live 3-way Lean vs @bsv/sdk vs go-sdk differential VM fuzzer (fixed seed, 1600 programs)
+        working-directory: runar-verification
+        env:
+          RUNAR_REQUIRE_GO_VM_ORACLE: '1'
+        run: ./scripts/fuzz-vm-differential.sh --num 1600 --seed 343434
+      - name: Live TS Pass-3 AST -> Lean Pass 4-6 bridge (stateless + stateful)
+        working-directory: runar-verification
+        run: ./scripts/verify-frontend-ast.sh
       - name: Live Go 9-language Pass 1-3 -> Lean Pass 4-6 AST bridge (strict pass3Ok)
         working-directory: runar-verification
         run: ./scripts/verify-go-frontend-ast.sh
-      - name: Live SDK --verify-deployed & derived-state tests (RUNAR_REQUIRE_LEAN_VERIFY=1)
+      - name: Live Lean Pass-3 AST -> Pass-6 differential fuzzer (fixed seed, 25 contracts)
+        working-directory: runar-verification
+        run: ./scripts/fuzz-ast-lean.sh --num 25 --seed 171717
+      - name: Live Lean ANF differential fuzzer (fixed seed, 40 programs)
+        working-directory: runar-verification
+        run: ./scripts/fuzz-verify-lean.sh --num 40 --seed 424242
+      - name: Live TS SDK --verify-deployed & derived-state tests (RUNAR_REQUIRE_LEAN_VERIFY=1)
         env:
           RUNAR_REQUIRE_LEAN_VERIFY: '1'
         run: pnpm --filter runar-sdk exec vitest run src/__tests__/lean-certificate.test.ts
+      - name: Live Zig 0.16 SDK --verify-deployed & Zig compiler --verify-lean bridge
+        run: |
+          set -euo pipefail
+          export RUNAR_VERIFY_BIN="$PWD/runar-verification/.lake/build/bin/runarVerify"
+          export RUNAR_REQUIRE_LEAN_VERIFY=1
+          (cd packages/runar-zig && zig build test)
+          (cd compilers/zig && zig build)
+          ZIG_BIN="$PWD/compilers/zig/zig-out/bin/runar-zig"
+          TMP_ZIG="$(mktemp -d -t runar-zig-lean.XXXXXX)"
+          trap 'rm -rf "$TMP_ZIG"' EXIT
+          for pair in \
+            "basic-p2pkh:examples/zig/p2pkh/P2PKH.runar.zig" \
+            "stateful-counter:examples/zig/stateful-counter/Counter.runar.zig" \
+            "escrow:examples/zig/escrow/Escrow.runar.zig" \
+            "post-quantum-wots-plus:examples/zig/post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.zig"; do
+            f="${pair%%:*}"; src="${pair##*:}"
+            out="$TMP_ZIG/${f}.json"
+            "$ZIG_BIN" --source "$src" --disable-constant-folding --verify-lean > "$out"
+            node -e '
+              const fs = require("fs");
+              const [f, artPath, expPath] = process.argv.slice(1);
+              const art = JSON.parse(fs.readFileSync(artPath, "utf8"));
+              const exp = fs.readFileSync(expPath, "utf8").trim().toLowerCase();
+              if ((art.script || "").toLowerCase() !== exp) {
+                console.error(`FAIL zig/${f}: script hex mismatch`); process.exit(1);
+              }
+              const c = art.leanCertificate;
+              if (!c || c.compilerAxioms !== 0 || c.nativeDecideInTCB !== false || (c.deployment !== "direct" && c.deployment !== "parametric-ctor")) {
+                console.error(`FAIL zig/${f}: bad cert ${JSON.stringify(c)}`); process.exit(1);
+              }
+              console.log(`  OK [zig/${f}] ${art.script.length/2}B deployment=${c.deployment} theorem=${c.theorem}`);
+            ' "$f" "$out" "conformance/tests/${f}/expected-script.hex"
+          done
 
   decompiler-roundtrip:
     # v0 decompiler (Bitcoin Script → Rúnar TS source). Gates on coverage
