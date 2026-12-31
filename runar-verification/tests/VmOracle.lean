@@ -104,8 +104,10 @@ def evalPairWithFlags (flags : BsvExecFlags) (name unlockHex lockHex : String) :
   | _, none =>
       { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:lock" }
   | some uBytes, some lBytes =>
-      -- Wave 95 (Audit F6): Enforce SCRIPT_VERIFY_SIGPUSHONLY on scriptSig (`CScript::IsPushOnly`).
-      if !checkSigPushOnlyBytes uBytes then
+      -- Wave 95/100 (Audit F6): Enforce SCRIPT_VERIFY_SIGPUSHONLY on scriptSig (`CScript::IsPushOnly`)
+      -- when v1 malleability flags are active (`flags.requireMinimalNum = true`); Chronicle nVersion >= 2
+      -- relaxes SIGPUSHONLY (matching @bsv/sdk, go-sdk, and bitcoin-sv v1.2.3 / bsvs).
+      if flags.requireMinimalNum && !checkSigPushOnlyBytes uBytes then
         { name, accepted := false, stackLen := 0, topHex := none,
           error := some "unlock:SIGPUSHONLY" }
       else

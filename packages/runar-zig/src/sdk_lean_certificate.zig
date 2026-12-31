@@ -263,6 +263,7 @@ pub fn verifyContractInstance(
 pub const BuildLeanDeployedVerifySpecOptions = struct {
     name: ?[]const u8 = null,
     deployed_hex: ?[]const u8 = null,
+    ir_json: ?[]const u8 = null,
 };
 
 fn unwrapFixedArrayLeafZig(ty: []const u8) []const u8 {
@@ -493,6 +494,14 @@ pub fn buildLeanDeployedVerifySpecJson(
         }
     }
 
+    if (options.ir_json) |ir_raw| {
+        const trimmed_ir = std.mem.trim(u8, ir_raw, " \t\r\n");
+        if (trimmed_ir.len > 0) {
+            try out.appendSlice(allocator, ",\"ir\":");
+            try out.appendSlice(allocator, trimmed_ir);
+        }
+    }
+
     try out.append(allocator, '}');
     return out.toOwnedSlice(allocator);
 }
@@ -597,4 +606,119 @@ test "buildLeanDeployedVerifySpecJson with FixedArray state (Wave 89)" {
     try std.testing.expectEqual(@as(usize, 2), grid_val.len);
     try std.testing.expectEqualStrings("1", grid_val[0].array.items[0].string);
     try std.testing.expectEqualStrings("4", grid_val[1].array.items[1].string);
+
+    // Wave 100: Live end-to-end check against Lean `runarVerify --verify-deployed` when RUNAR_VERIFY_BIN is set.
+    const require_lean = if (std.testing.environ.getPosix("RUNAR_REQUIRE_LEAN_VERIFY")) |v|
+        std.mem.eql(u8, v, "1")
+    else
+        false;
+    const bin_opt = std.testing.environ.getPosix("RUNAR_VERIFY_BIN");
+    if (require_lean and bin_opt == null) {
+        return error.MissingRunarVerifyBin;
+    }
+    if (bin_opt) |bin| {
+        const io = std.testing.io;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+
+        // 1. SampleGrid assembly-only verification
+        try tmp.dir.writeFile(io, .{ .sub_path = "sample-grid.json", .data = spec_json });
+        const spec_path = try tmp.dir.realPathFileAlloc(io, "sample-grid.json", allocator);
+        defer allocator.free(spec_path);
+
+        const grid_res = try std.process.run(allocator, io, .{
+            .argv = &.{ bin, "--allow-assembly-only", "--json", "--verify-deployed", spec_path },
+            .stderr_limit = .limited(4 * 1024 * 1024),
+            .stdout_limit = .limited(4 * 1024 * 1024),
+        });
+        defer allocator.free(grid_res.stdout);
+        defer allocator.free(grid_res.stderr);
+        const grid_ok = switch (grid_res.term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+        try std.testing.expect(grid_ok);
+        try std.testing.expect(std.mem.indexOf(u8, grid_res.stdout, "\"ok\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, grid_res.stdout, "\"deployedByteMatch\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, grid_res.stdout, "\"assemblyMatch\":true") != null);
+
+        // 2. Tampered deployedHex must fail
+        const raw_dep = obj.get("deployedHex").?.string;
+        const tampered_dep = try std.fmt.allocPrint(allocator, "{s}51", .{raw_dep});
+        defer allocator.free(tampered_dep);
+        const tampered_json = try buildLeanDeployedVerifySpecJson(allocator, &contract, &ctor_args, .{
+            .deployed_hex = tampered_dep,
+        });
+        defer allocator.free(tampered_json);
+        try tmp.dir.writeFile(io, .{ .sub_path = "sample-grid-tampered.json", .data = tampered_json });
+        const tampered_path = try tmp.dir.realPathFileAlloc(io, "sample-grid-tampered.json", allocator);
+        defer allocator.free(tampered_path);
+
+        const tamp_res = try std.process.run(allocator, io, .{
+            .argv = &.{ bin, "--allow-assembly-only", "--json", "--verify-deployed", tampered_path },
+            .stderr_limit = .limited(4 * 1024 * 1024),
+            .stdout_limit = .limited(4 * 1024 * 1024),
+        });
+        defer allocator.free(tamp_res.stdout);
+        defer allocator.free(tamp_res.stderr);
+        const tamp_exited_zero = switch (tamp_res.term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+        try std.testing.expect(!tamp_exited_zero);
+
+        // 3. Full IR + universal parametric-ctor + Wave 98 path-static BSV certification on basic-p2pkh
+        const ir_raw = try std.Io.Dir.cwd().readFileAlloc(
+            io,
+            "../../conformance/tests/basic-p2pkh/expected-ir.json",
+            allocator,
+            .limited(4 * 1024 * 1024),
+        );
+        defer allocator.free(ir_raw);
+        const hex_raw = try std.Io.Dir.cwd().readFileAlloc(
+            io,
+            "../../conformance/tests/basic-p2pkh/expected-script.hex",
+            allocator,
+            .limited(1024 * 1024),
+        );
+        defer allocator.free(hex_raw);
+        const tpl_hex = std.mem.trim(u8, hex_raw, " \t\r\n");
+        const p2pkh_art_json = try std.fmt.allocPrint(
+            allocator,
+            "{{\"version\":\"runar-v0.4.4\",\"contractName\":\"P2PKH\",\"script\":\"{s}\",\"abi\":{{\"constructor\":{{\"params\":[{{\"name\":\"pubKeyHash\",\"type\":\"Addr\"}}]}},\"methods\":[]}},\"constructorSlots\":[{{\"paramIndex\":0,\"byteOffset\":2}}]}}",
+            .{tpl_hex},
+        );
+        defer allocator.free(p2pkh_art_json);
+        var p2pkh_art = try RunarArtifact.fromJson(allocator, p2pkh_art_json);
+        defer p2pkh_art.deinit();
+
+        const pkh_args = [_]sdk_types.StateValue{.{ .bytes = "1111111111111111111111111111111111111111" }};
+        var p2pkh_contract = try RunarContract.init(allocator, &p2pkh_art, &pkh_args);
+        defer p2pkh_contract.deinit();
+
+        const p2pkh_spec_json = try buildLeanDeployedVerifySpecJson(allocator, &p2pkh_contract, &pkh_args, .{
+            .ir_json = ir_raw,
+        });
+        defer allocator.free(p2pkh_spec_json);
+        try tmp.dir.writeFile(io, .{ .sub_path = "p2pkh.json", .data = p2pkh_spec_json });
+        const p2pkh_path = try tmp.dir.realPathFileAlloc(io, "p2pkh.json", allocator);
+        defer allocator.free(p2pkh_path);
+
+        const p2pkh_res = try std.process.run(allocator, io, .{
+            .argv = &.{ bin, "--json", "--verify-deployed", p2pkh_path },
+            .stderr_limit = .limited(4 * 1024 * 1024),
+            .stdout_limit = .limited(4 * 1024 * 1024),
+        });
+        defer allocator.free(p2pkh_res.stdout);
+        defer allocator.free(p2pkh_res.stderr);
+        const p2pkh_ok = switch (p2pkh_res.term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+        try std.testing.expect(p2pkh_ok);
+        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"ok\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"templateVerified\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "parametricCtor_cf_splice_acceptAgrees") != null);
+        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"staticBsvAligned\":true") != null);
+    }
 }
