@@ -51,6 +51,13 @@ describe('oracle verdicts for a case a leg cannot run', () => {
     expect(r.divergences[0]!.reason).toMatch(/inconclusive/);
   });
 
+  it('an interpreter RangeError is a fault, not a rejection', () => {
+    const source = PLAIN.replace('assert(x === this.k)', 'assert((this.k << x) === 0n)');
+    const r = runTriModalExecution({ ...plain, source, args: [2n ** 70n] });
+    expect(r.agrees).toBe(false);
+    expect(r.inconclusive).toBeDefined();
+  });
+
   it('a failed assert on both legs is still agreement', () => {
     const r = runDifferentialExecution({ ...plain, args: [6n] });
     expect(r).toMatchObject({ interpreterAccepted: false, vmAccepted: false, agrees: true });

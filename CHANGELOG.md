@@ -172,7 +172,8 @@ keeps the script it was created with. This list is not complete.
 
 ### `runar-testing`: oracle and input checks (C15, C16)
 
-- The differential, tri-modal and fold oracles no longer count a case that a leg could not run as agreement. The
+- The differential, tri-modal and fold oracles no longer count a case that the interpreter leg could not run as
+  agreement (a fault inside the script engine still reads as a rejection). The
   result carries `inconclusive` and `agrees: false`, `runFoldEquivalence` reports it as a divergence and refuses an
   empty witness list, and `TestContract.call` results carry `notModelled` (F-0995).
 - `TestContract` and the Rabin, ECDSA and mock-preimage helpers refuse invalid hex. They used to read a bad pair as

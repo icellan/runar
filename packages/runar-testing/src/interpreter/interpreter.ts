@@ -553,8 +553,12 @@ export class RunarInterpreter {
       this._attempted = { props: this.props, outputs: this._outputs };
       this.props = propsBefore;
       this._outputs = outputsBefore;
-      // A TypeError or a ReferenceError is a defect in this interpreter.
-      if (e instanceof NotModelledError || e instanceof TypeError || e instanceof ReferenceError) {
+      // A TypeError or a ReferenceError is a defect in this interpreter, and a
+      // RangeError is a limit of this host (`1n << 2n ** 70n`).
+      if (
+        e instanceof NotModelledError || e instanceof TypeError || e instanceof ReferenceError ||
+        e instanceof RangeError
+      ) {
         return { success: false, error: e.message, notModelled: true };
       }
       if (e instanceof Error) {
