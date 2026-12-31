@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -20,7 +21,7 @@ import {
  *
  * Proves, for each listed source: the winner's signature alone settles
  * above, below and at the strike; the loser's alone does not; the oracle
- * attestation is bound to the submitted price;
+ * attestation is bound to the submitted price and to 0 <= padding < 65536;
  * cancel needs both signatures. Does not prove: anything about outputs (the
  * contract constrains none) or behaviour on a node.
  */
@@ -61,6 +62,29 @@ function priceMsg(price: bigint): Uint8Array {
 function attest(price: bigint): { rabinSig: bigint; padding: Uint8Array } {
   const { sig, padding } = rabinSign(priceMsg(price), RABIN_TEST_KEY);
   return { rabinSig: sig, padding: le(padding) };
+}
+
+function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
+  let r = 1n;
+  for (let b = base % mod, e = exp; e > 0n; e >>= 1n, b = (b * b) % mod) {
+    if (e & 1n) r = (r * b) % mod;
+  }
+  return r;
+}
+
+/** A genuine attestation of `price` whose padding is the first usable one >= `from`. */
+function attestWithPaddingFrom(price: bigint, from: bigint): { rabinSig: bigint; padding: bigint } {
+  const { p, q, n } = RABIN_TEST_KEY;
+  const digest = createHash('sha256').update(priceMsg(price)).digest();
+  const hash = BigInt('0x' + Buffer.from(digest).reverse().toString('hex')) % n;
+  for (let padding = from; padding < from + 1000n; padding++) {
+    const target = (((hash - padding) % n) + n) % n;
+    const rp = modPow(target, (p + 1n) / 4n, p);
+    const rq = modPow(target, (q + 1n) / 4n, q);
+    const sig = (rp * q * modPow(q, p - 2n, p) + rq * p * modPow(p, q - 2n, q)) % n;
+    if ((sig * sig + padding) % n === hash) return { rabinSig: sig, padding };
+  }
+  throw new Error('no padding found');
 }
 
 for (const rel of VARIANTS) {
@@ -111,6 +135,14 @@ for (const rel of VARIANTS) {
 
     it('rejects an attestation of a different price', () => {
       expect(settle(60000n, ALICE_SIGNS, BOB_SIGNS, attest(70000n))).toBe(false);
+    });
+
+    it('accepts a padding below 65536 and rejects a genuine one at or above it', () => {
+      const low = attestWithPaddingFrom(60000n, 0n);
+      expect(low.padding < 65536n).toBe(true);
+      expect(settle(60000n, ALICE_SIGNS, EMPTY, { rabinSig: low.rabinSig, padding: le(low.padding) })).toBe(true);
+      const high = attestWithPaddingFrom(60000n, 65536n);
+      expect(settle(60000n, ALICE_SIGNS, EMPTY, { rabinSig: high.rabinSig, padding: le(high.padding) })).toBe(false);
     });
 
     it('cancel needs both signatures', () => {
