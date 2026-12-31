@@ -10,8 +10,9 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
  *
  * Proves: each of the seven CLIs refuses each `REFUSED` statement with the
  * shared sentence for its kind, and compiles each `KEPT` contract to the
- * recorded script. The kept ones hold a return value, a call or a Zig discard
- * of a bare name.
+ * recorded script. The kept ones hold a return value, a call or a discard of a
+ * bare name. `REFUSED_HELPER` holds comparisons that a helper drops or returns
+ * to a call that drops them.
  * Does not prove: anything about a call whose result is dropped
  * (`within(a, 1n, 5n);`), which compiles.
  */
@@ -109,11 +110,12 @@ const REFUSED: Array<[ext: string, stmt: string]> = [
   ['ts', 'a === this.k;'], ['ts', 'a !== this.k;'], ['ts', 'a < this.k;'], ['ts', 'a <= this.k;'],
   ['ts', 'a > this.k;'], ['ts', 'a >= this.k;'], ['ts', '(a === this.k);'], ['ts', '!(a === this.k);'],
   ['ts', 'a > 1n && a === this.k;'], ['ts', 'a > 1n || a === this.k;'],
+  ['ts', 'a === this.k && true;'], ['ts', 'a === this.k || true;'], ['ts', 'a > 1n ? a === this.k : false;'],
   ['ts', 'if (a > 1n) { a === this.k; }'], ['ts', 'for (let i = 0n; i < 2n; i++) { a === this.k; }'],
   ['sol', 'a == k;'], ['sol', 'a != k;'],
-  ['move', 'a == contract.k;'], ['move', 'a < contract.k;'],
-  ['go', 'a == c.K'],
-  ['rs', 'a == self.k;'], ['rs', 'a >= self.k;'],
+  ['move', 'a == contract.k;'], ['move', 'a < contract.k;'], ['move', 'let _ = a == contract.k;'],
+  ['go', 'a == c.K'], ['go', '_ = a == c.K'], ['go', 'var _ = a == c.K'],
+  ['rs', 'a == self.k;'], ['rs', 'a >= self.k;'], ['rs', 'let _ = a == self.k;'],
   ['py', 'a == self.k'], ['py', 'not a == self.k'],
   ['zig', 'a == self.k;'], ['zig', '_ = a == self.k;'],
   ['rb', 'a == @k'], ['rb', 'a != @k'],
@@ -123,7 +125,7 @@ const REFUSED: Array<[ext: string, stmt: string]> = [
 /** Statements that hold no dropped comparison and still do nothing. */
 const REFUSED_VALUE: Array<[ext: string, stmt: string]> = [
   ['ts', 'a;'], ['ts', '(a);'], ['ts', 'this.k;'], ['ts', 'a + 1n;'], ['ts', '-a;'], ['ts', '1n;'], ['ts', 'true;'],
-  ['ts', '!within(a, 1n, 5n);'], ['ts', 'a > 1n && within(a, 1n, 5n);'], ['ts', 'a > 1n ? a : this.k;'],
+  ['ts', '!within(a, 1n, 5n);'], ['ts', 'within(a, 1n, 5n) && within(a, 2n, 5n);'], ['ts', 'a > 1n ? a : this.k;'],
   ['ts', 'if (a > 1n) { a; }'], ['ts', 'for (let i = 0n; i < 2n; i++) { i; }'],
   ['sol', 'a;'], ['sol', '!within(a, 1, 5);'], ['sol', 'a + 1;'],
   ['move', 'a;'], ['move', '!within(a, 1, 5);'], ['move', 'a + 1;'],
@@ -133,6 +135,51 @@ const REFUSED_VALUE: Array<[ext: string, stmt: string]> = [
   ['zig', 'a;'], ['zig', '!runar.within(a, 1, 5);'], ['zig', '_ = self.k + a;'], ['zig', '_ = self.k;'],
   ['rb', 'a'], ['rb', '!within(a, 1, 5)'], ['rb', 'a + 1'], ['rb', '-a'], ['rb', '42'], ['rb', 'true'],
   ['java', 'a;'], ['java', '!within(a, Bigint.of(1), Bigint.of(5));'], ['java', 'a.plus(this.k);'],
+];
+
+/** `contract` with `helper` appended to its class or module. */
+function withHelper(ext: string, stmt: string, helper: string): string {
+  const src = CONTRACT[ext]!(stmt);
+  if (ext === 'go' || ext === 'py') return src + helper;
+  return src.replace(ext === 'rb' ? /end\n$/ : /\}(;?)\n$/, (end) => helper + end);
+}
+
+const RB_HELPER = '  private\n  params x: Bigint\n  def same(x)\n    x == @k\n  end\n';
+const RETURNED = "comparison returned by 'same' has no effect; did you mean assert(same(...))?";
+
+/** A helper whose last comparison nothing reads. Without a return type it is a statement on .rs and .move. */
+const REFUSED_HELPER: Array<[want: string, name: string, src: string]> = [
+  [WANT, 'rs: at the end of a helper without a return type',
+    withHelper('rs', 'self.same(a);', '    fn same(&self, x: Bigint) { assert!(x > 0); x == self.k }\n')],
+  [WANT, 'rs: alone in a helper without a return type',
+    withHelper('rs', 'self.same(a);', '    fn same(&self, x: Bigint) { x == self.k }\n')],
+  [WANT, 'rs: in both arms at the end of a helper without a return type',
+    withHelper('rs', 'self.same(a);', '    fn same(&self, x: Bigint) { if x > 1 { x == self.k } else { x > 3 } }\n')],
+  [WANT, 'move: at the end of a helper without a return type',
+    withHelper('move', 'same(contract, a);', '    fun same(contract: &C, x: bigint) { assert!(x > 0, 0); x == contract.k }\n')],
+  [WANT, 'move: alone in a helper without a return type',
+    withHelper('move', 'same(contract, a);', '    fun same(contract: &C, x: bigint) { x == contract.k }\n')],
+  [WANT, 'move: in both arms at the end of a helper without a return type',
+    withHelper('move', 'same(contract, a);', '    fun same(contract: &C, x: bigint) { if (x > 1) { x == contract.k } else { x > 3 } }\n')],
+  [WANT_VALUE, 'rs: another value at the end of a helper without a return type',
+    withHelper('rs', 'self.same(a);', '    fn same(&self, x: Bigint) { assert!(x > 0); x }\n')],
+  [WANT_VALUE, 'move: another value at the end of a helper without a return type',
+    withHelper('move', 'same(contract, a);', '    fun same(contract: &C, x: bigint) { assert!(x > 0, 0); x }\n')],
+  [RETURNED, 'ts: this.same(a);', withHelper('ts', 'this.same(a);', '  private same(x: bigint): boolean { return x === this.k; }\n')],
+  [RETURNED, 'ts: this.same(a); returned from an if',
+    withHelper('ts', 'this.same(a);', '  private same(x: bigint): boolean { if (x > 3n) { return x === this.k; } else { return true; } }\n')],
+  [RETURNED, 'ts: this.same(a); returned through a second helper',
+    withHelper('ts', 'this.same(a);', '  private is(x: bigint): boolean { return x === this.k; }\n  private same(x: bigint): boolean { return this.is(x); }\n')],
+  [RETURNED, 'sol: same(a);', withHelper('sol', 'same(a);', '    function same(int x) private returns (bool) { return x == k; }\n')],
+  [RETURNED, 'move: same(contract, a);', withHelper('move', 'same(contract, a);', '    fun same(contract: &C, x: bigint): bool { x == contract.k }\n')],
+  [RETURNED, 'go: c.same(a)', withHelper('go', 'c.same(a)', 'func (c *C) same(x runar.Int) bool {\n\treturn x == c.K\n}\n')],
+  [RETURNED, 'go: _ = c.same(a)', withHelper('go', '_ = c.same(a)', 'func (c *C) same(x runar.Int) bool {\n\treturn x == c.K\n}\n')],
+  [RETURNED, 'rs: self.same(a);', withHelper('rs', 'self.same(a);', '    fn same(&self, x: Bigint) -> bool { x == self.k }\n')],
+  [RETURNED, 'rs: let _ = self.same(a);', withHelper('rs', 'let _ = self.same(a);', '    fn same(&self, x: Bigint) -> bool { x == self.k }\n')],
+  [RETURNED, 'py: self.same(a)', withHelper('py', 'self.same(a)', '\n    def same(self, x: Bigint) -> bool:\n        return x == self.k\n')],
+  [RETURNED, 'zig: _ = self.same(a);', withHelper('zig', '_ = self.same(a);', '    fn same(self: *const C, x: i64) bool { return x == self.k; }\n')],
+  [RETURNED, 'rb: same(a)', withHelper('rb', 'same(a)', RB_HELPER)],
+  [RETURNED, 'java: same(a);', withHelper('java', 'same(a);', '    boolean same(Bigint x) { return x.eq(this.k); }\n')],
 ];
 
 /** A loop variable whose declared type cannot hold its integer start. */
@@ -146,15 +193,29 @@ const LOOPS: Array<[ext: string, loop: string, bad: string, good: string]> = [
 
 /** A last expression is a return value; a call and `_ = name;` are statements. */
 const KEPT: Array<[name: string, ext: string, src: string, hex: string]> = [
-  ['rs helper ending in a comparison', 'rs', CONTRACT.rs!('assert!(self.same(a));')
-    .replace(/\}\n$/, '    fn same(&self, x: Bigint) -> bool { x == self.k }\n}\n'), '76009d00a0'],
-  ['move helper ending in a comparison', 'move', CONTRACT.move!('assert!(same(contract, a), 0);')
-    .replace(/\}\n$/, '    fun same(contract: &C, x: bigint): bool { x == contract.k }\n}\n'), '76009d00a0'],
-  ['rb helper ending in a comparison', 'rb', CONTRACT.rb!('assert same(a)')
-    .replace(/end\n$/, '  private\n  params x: Bigint\n  def same(x)\n    x == @k\n  end\nend\n'), '76009d00a0'],
+  ['rs helper ending in a comparison', 'rs', withHelper('rs', 'assert!(self.same(a));',
+    '    fn same(&self, x: Bigint) -> bool { x == self.k }\n'), '76009d00a0'],
+  ['rs helper ending in an if/else of comparisons', 'rs', withHelper('rs', 'assert!(self.same(a));',
+    '    fn same(&self, x: Bigint) -> bool { if x > 1 { x == self.k } else { x > 3 } }\n'), '767651a063009c6753a0686900a0'],
+  ['rs helper without a return type ending in a call', 'rs', withHelper('rs', 'self.same(a);',
+    '    fn gt(&self, x: Bigint) { assert!(x > 1); }\n    fn same(&self, x: Bigint) { self.gt(x) }\n'), '7651a06900a0'],
+  ['rs call at the end of an if in a public method', 'rs', withHelper('rs', 'if a > 3 { self.gt(a) }',
+    '    fn gt(&self, x: Bigint) { assert!(x > 1); }\n'), '7653a0637651a0696800a0'],
+  ['move helper ending in a comparison', 'move', withHelper('move', 'assert!(same(contract, a), 0);',
+    '    fun same(contract: &C, x: bigint): bool { x == contract.k }\n'), '76009d00a0'],
+  ['move helper ending in an if/else of comparisons', 'move', withHelper('move', 'assert!(same(contract, a), 0);',
+    '    fun same(contract: &C, x: bigint): bool { if (x > 1) { x == contract.k } else { x > 3 } }\n'), '767651a063009c6753a0686900a0'],
+  ['move helper without a return type ending in a call', 'move', withHelper('move', 'same(contract, a);',
+    '    fun gt(contract: &C, x: bigint) { assert!(x > 1, 0); }\n    fun same(contract: &C, x: bigint) { gt(contract, x) }\n'), '7651a06900a0'],
+  ['rb helper ending in a comparison', 'rb', withHelper('rb', 'assert same(a)', RB_HELPER), '76009d00a0'],
   ['zig discard of a bare name', 'zig', CONTRACT.zig!('_ = a;'), '00a0'],
-  ['ts helper call statement', 'ts', CONTRACT.ts!('this.check(a);')
-    .replace(/\}\n$/, '  private check(x: bigint) { assert(x === this.k); }\n}\n'), '76009d00a0'],
+  ['go discard of a bare name', 'go', CONTRACT.go!('_ = a'), '767c00a077'],
+  ['rs discard of a bare name', 'rs', CONTRACT.rs!('let _ = a;'), '767c00a077'],
+  ['ts local named _', 'ts', CONTRACT.ts!('const _ = a === this.k; assert(_);'), '76009d00a0'],
+  ['ts call of a helper that returns a number', 'ts', withHelper('ts', 'this.same(a);',
+    '  private same(x: bigint): bigint { assert(x > 1n); return x; }\n'), '767651a0697c00a077'],
+  ['ts helper call statement', 'ts', withHelper('ts', 'this.check(a);',
+    '  private check(x: bigint) { assert(x === this.k); }\n'), '76009d00a0'],
 ];
 
 const TIERS = buildSourceTiers();
@@ -180,6 +241,7 @@ describe('F-0717: an expression statement without an effect is refused', () => {
     [WANT, 'ts', 'k === 3n; in the constructor', inConstructor],
     ...REFUSED_VALUE.map(([ext, stmt]) => [WANT_VALUE, ext, stmt] as [string, string, string]),
     [WANT_VALUE, 'ts', 'k; in the constructor', inConstructor.replace('k === 3n;', 'k;')],
+    ...REFUSED_HELPER.map(([want, name, src]) => [want, name.split(':')[0]!, name, src] as [string, string, string, string]),
   ];
   for (const [want, ext, stmt, src] of refused) {
     it(`.runar.${ext}: ${stmt}`, () => {

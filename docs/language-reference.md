@@ -590,7 +590,7 @@ The message must be a string literal. The compiler refuses any other second argu
 
 `assert` compiles to `OP_VERIFY` (or the condition is left on the stack if it is the final statement).
 
-A comparison without `assert` checks nothing. The compiler refuses `a == b;` as a statement, in every format: `comparison has no effect; did you mean assert(a == b)?`. It refuses every other statement that only computes a value too, such as `!ok;` or `ok;`: `expression value has no effect; assert it or remove it`. A call is a statement, so `checkSig(sig, pk);` without `assert` compiles and checks nothing.
+A comparison without `assert` checks nothing. The compiler refuses `a == b;` as a statement, in every format: `comparison has no effect; did you mean assert(a == b)?`. It refuses every other statement that only computes a value too, such as `!ok;` or `ok;`: `expression value has no effect; assert it or remove it`. A call to a helper that returns a comparison is refused as a statement as well. Any other call is a statement, so `checkSig(sig, pk);` without `assert` compiles and checks nothing.
 
 ### Return (private methods only)
 

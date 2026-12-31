@@ -1180,12 +1180,58 @@ function validateAsmUsage(method: MethodNode, ctx: ValidationContext): void {
 const UNUSED_COMPARISON = 'comparison has no effect; did you mean assert(a == b)?';
 const UNUSED_VALUE = 'expression value has no effect; assert it or remove it';
 
-/** A comparison whose result is lost when `e` is a statement, also under `!` or at the end of `&&` / `||` (F-0717). */
-function dropsComparison(e: Expression): boolean {
-  if (e.kind === 'unary_expr') return e.op === '!' && dropsComparison(e.operand);
+/**
+ * A comparison whose result is lost when `e` is a statement, also under `!`, in
+ * `&&` / `||`, in a ternary arm or returned by a method that `e` calls (F-0717).
+ */
+function dropsComparison(e: Expression, contract: ContractNode, seen = new Set<string>()): boolean {
+  const drops = (x: Expression): boolean => dropsComparison(x, contract, seen);
+  if (e.kind === 'unary_expr') return e.op === '!' && drops(e.operand);
+  if (e.kind === 'ternary_expr') return drops(e.consequent) || drops(e.alternate);
+  if (e.kind === 'call_expr') {
+    const method = contract.methods.find((m) => m.name === calledName(e));
+    if (!method || seen.has(method.name)) return false;
+    seen.add(method.name);
+    return returnedValues(method.body).some(drops);
+  }
   if (e.kind !== 'binary_expr') return false;
-  if (e.op === '&&' || e.op === '||') return dropsComparison(e.right);
+  if (e.op === '&&' || e.op === '||') return drops(e.left) || drops(e.right);
   return ['===', '!==', '<', '<=', '>', '>='].includes(e.op);
+}
+
+/** The name in `this.m(...)` or `m(...)`, else null. */
+function calledName(e: Expression): string | null {
+  if (e.kind !== 'call_expr') return null;
+  const c = e.callee;
+  if (c.kind === 'property_access') return c.property;
+  if (c.kind === 'member_expr' && c.object.kind === 'identifier' && c.object.name === 'this') return c.property;
+  return c.kind === 'identifier' ? c.name : null;
+}
+
+function returnedValues(body: Statement[]): Expression[] {
+  return body.flatMap((s) => {
+    if (s.kind === 'return_statement') return s.value ? [s.value] : [];
+    if (s.kind === 'if_statement') return [...returnedValues(s.then), ...returnedValues(s.else ?? [])];
+    return s.kind === 'for_statement' ? returnedValues(s.body) : [];
+  });
+}
+
+/** Refuses a comparison that nothing reads: a statement, or `_ = ` / `let _ = ` (F-0717). */
+function checkDroppedComparison(e: Expression, loc: SourceLocation, ctx: ValidationContext): boolean {
+  if (!dropsComparison(e, ctx.contract)) return false;
+  const name = calledName(e);
+  if (name === null) {
+    ctx.errors.push(makeDiagnostic(UNUSED_COMPARISON, 'error', loc));
+  } else {
+    ctx.errors.push(makeDiagnostic(
+      `comparison returned by '${name}' has no effect; did you mean assert(${name}(...))?`, 'error', loc));
+  }
+  return true;
+}
+
+/** `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move parsers turn `_` into ''. */
+function isBlank(name: string, loc: SourceLocation): boolean {
+  return (name === '_' || name === '') && /\.runar\.(go|rs|move)$/i.test(loc.file);
 }
 
 /** Only a call, `++` or `--` does something as a statement (F-0717). */
@@ -1196,10 +1242,14 @@ function hasEffect(e: Expression): boolean {
 function validateStatement(stmt: Statement, ctx: ValidationContext): void {
   switch (stmt.kind) {
     case 'variable_decl':
+      if (isBlank(stmt.name, stmt.sourceLocation)) checkDroppedComparison(stmt.init, stmt.sourceLocation, ctx);
       validateVariableDecl(stmt, ctx);
       break;
 
     case 'assignment':
+      if (stmt.target.kind === 'identifier' && isBlank(stmt.target.name, stmt.sourceLocation)) {
+        checkDroppedComparison(stmt.value, stmt.sourceLocation, ctx);
+      }
       validateIndexAssignmentTarget(stmt, ctx);
       validateExpression(stmt.target, ctx);
       validateExpression(stmt.value, ctx);
@@ -1218,9 +1268,7 @@ function validateStatement(stmt: Statement, ctx: ValidationContext): void {
       break;
 
     case 'expression_statement':
-      if (dropsComparison(stmt.expression)) {
-        ctx.errors.push(makeDiagnostic(UNUSED_COMPARISON, 'error', stmt.sourceLocation));
-      } else if (!hasEffect(stmt.expression)) {
+      if (!checkDroppedComparison(stmt.expression, stmt.sourceLocation, ctx) && !hasEffect(stmt.expression)) {
         ctx.errors.push(makeDiagnostic(UNUSED_VALUE, 'error', stmt.sourceLocation));
       }
       validateExpression(stmt.expression, ctx);

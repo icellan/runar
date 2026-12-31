@@ -748,18 +748,86 @@ fn utf16Len(s: []const u8) usize {
     return n;
 }
 
-/// A comparison whose result is lost when `expr` is a statement, also under `!`
-/// or at the end of `&&` / `||` (F-0717).
-fn dropsComparison(expr: Expression) bool {
+/// A comparison whose result is lost when `expr` is a statement, also under
+/// `!`, in `&&` / `||`, in a ternary arm or returned by a method that `expr`
+/// calls (F-0717). `seen` holds the methods already looked at.
+fn dropsComparison(allocator: Allocator, contract: ContractNode, expr: Expression, seen: *StringSet) !bool {
     return switch (expr) {
         .binary_op => |b| switch (b.op) {
             .eq, .neq, .lt, .gt, .lte, .gte => true,
-            .and_op, .or_op => dropsComparison(b.right),
+            .and_op, .or_op => try dropsComparison(allocator, contract, b.left, seen) or
+                try dropsComparison(allocator, contract, b.right, seen),
             else => false,
         },
-        .unary_op => |u| u.op == .not and dropsComparison(u.operand),
+        .unary_op => |u| u.op == .not and try dropsComparison(allocator, contract, u.operand, seen),
+        .ternary => |t| try dropsComparison(allocator, contract, t.then_expr, seen) or
+            try dropsComparison(allocator, contract, t.else_expr, seen),
+        .call, .method_call => {
+            const name = calledName(expr) orelse return false;
+            if (seen.contains(name)) return false;
+            try seen.put(allocator, name, {});
+            for (contract.methods) |m| {
+                if (std.mem.eql(u8, m.name, name)) return returnsComparison(allocator, contract, m.body, seen);
+            }
+            return false;
+        },
         else => false,
     };
+}
+
+/// The name in `this.m(...)` or `m(...)`.
+fn calledName(expr: Expression) ?[]const u8 {
+    return switch (expr) {
+        .call => |c| c.callee,
+        .method_call => |mc| if (std.mem.eql(u8, mc.object, "this")) mc.method else null,
+        else => null,
+    };
+}
+
+fn returnsComparison(allocator: Allocator, contract: ContractNode, body: []const Statement, seen: *StringSet) error{OutOfMemory}!bool {
+    for (body) |stmt| {
+        const found = switch (stmt) {
+            .return_stmt => |r| if (r.value) |v| try dropsComparison(allocator, contract, v, seen) else false,
+            .if_stmt => |f| try returnsComparison(allocator, contract, f.then_body, seen) or
+                (if (f.else_body) |eb| try returnsComparison(allocator, contract, eb, seen) else false),
+            .for_stmt => |f| try returnsComparison(allocator, contract, f.body, seen),
+            else => false,
+        };
+        if (found) return true;
+    }
+    return false;
+}
+
+/// Refuses a comparison that nothing reads: a statement, or `_ = ` / `let _ = `
+/// (F-0717).
+fn checkDroppedComparison(
+    allocator: Allocator,
+    contract: ContractNode,
+    expr: Expression,
+    loc: ?types.SourceLocation,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !bool {
+    var seen: StringSet = .empty;
+    defer seen.deinit(allocator);
+    if (!try dropsComparison(allocator, contract, expr, &seen)) return false;
+    try errors.append(allocator, .{
+        .message = if (calledName(expr)) |name|
+            try std.fmt.allocPrint(allocator, "comparison returned by '{s}' has no effect; did you mean assert({s}(...))?", .{ name, name })
+        else
+            "comparison has no effect; did you mean assert(a == b)?",
+        .location = loc,
+        .severity = .@"error",
+    });
+    return true;
+}
+
+/// `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move parsers
+/// turn `_` into "".
+fn isBlank(name: []const u8, loc: ?types.SourceLocation) bool {
+    if (name.len != 0 and !std.mem.eql(u8, name, "_")) return false;
+    const file = (loc orelse return false).file;
+    return std.ascii.endsWithIgnoreCase(file, ".runar.go") or
+        std.ascii.endsWithIgnoreCase(file, ".runar.rs") or std.ascii.endsWithIgnoreCase(file, ".runar.move");
 }
 
 /// F-0717: refuses an expression statement that has no effect.
@@ -768,6 +836,7 @@ fn dropsComparison(expr: Expression) bool {
 /// their body literal is validated by `checkAsmCall` under its own messages.
 fn walkStatementForHex(
     allocator: Allocator,
+    contract: ContractNode,
     stmt: Statement,
     errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
 ) !void {
@@ -778,36 +847,39 @@ fn walkStatementForHex(
                 .call, .method_call, .increment, .decrement => true,
                 else => false,
             };
-            if (dropsComparison(e.expr)) try errors.append(allocator, .{
-                .message = "comparison has no effect; did you mean assert(a == b)?",
-                .location = e.source_loc,
-                .severity = .@"error",
-            }) else if (!has_effect) try errors.append(allocator, .{
+            if (!try checkDroppedComparison(allocator, contract, e.expr, e.source_loc, errors) and !has_effect) try errors.append(allocator, .{
                 .message = "expression value has no effect; assert it or remove it",
                 .location = e.source_loc,
                 .severity = .@"error",
             });
             try walkExprForHex(allocator, e.expr, errors);
         },
-        .const_decl => |cd| try walkExprForHex(allocator, cd.value, errors),
-        .let_decl => |ld| {
-            if (ld.value) |v| try walkExprForHex(allocator, v, errors);
+        .const_decl => |cd| {
+            if (isBlank(cd.name, cd.source_loc)) _ = try checkDroppedComparison(allocator, contract, cd.value, cd.source_loc, errors);
+            try walkExprForHex(allocator, cd.value, errors);
         },
-        .assign => |a| try walkExprForHex(allocator, a.value, errors),
+        .let_decl => |ld| if (ld.value) |v| {
+            if (isBlank(ld.name, ld.source_loc)) _ = try checkDroppedComparison(allocator, contract, v, ld.source_loc, errors);
+            try walkExprForHex(allocator, v, errors);
+        },
+        .assign => |a| {
+            if (isBlank(a.target, a.source_loc)) _ = try checkDroppedComparison(allocator, contract, a.value, a.source_loc, errors);
+            try walkExprForHex(allocator, a.value, errors);
+        },
         .if_stmt => |if_s| {
             try walkExprForHex(allocator, if_s.condition, errors);
-            for (if_s.then_body) |s| try walkStatementForHex(allocator, s, errors);
+            for (if_s.then_body) |s| try walkStatementForHex(allocator, contract, s, errors);
             if (if_s.else_body) |eb| {
-                for (eb) |s| try walkStatementForHex(allocator, s, errors);
+                for (eb) |s| try walkStatementForHex(allocator, contract, s, errors);
             }
         },
         .for_stmt => |fs| {
             // The loop rules judge the update clause itself.
             if (fs.update) |u| switch (u.*) {
                 .expr_stmt => |e| try walkExprForHex(allocator, e.expr, errors),
-                else => try walkStatementForHex(allocator, u.*, errors),
+                else => try walkStatementForHex(allocator, contract, u.*, errors),
             };
-            for (fs.body) |s| try walkStatementForHex(allocator, s, errors);
+            for (fs.body) |s| try walkStatementForHex(allocator, contract, s, errors);
         },
         .assert_stmt => |a| try walkExprForHex(allocator, a.condition, errors),
         .return_stmt => |opt_r| {
@@ -995,7 +1067,7 @@ fn validateConstructor(
     // cannot see a write in them.
     for (ctor.body) |stmt| {
         try validateStatement(allocator, contract, stmt, errors);
-        try walkStatementForHex(allocator, stmt, errors);
+        try walkStatementForHex(allocator, contract, stmt, errors);
     }
 
     try validateConstructorSlotBijection(allocator, contract, errors);
@@ -1370,7 +1442,7 @@ fn validateMethods(
         try validateAsmUsage(allocator, contract, method, errors);
 
         // N-429: ByteString literal hex format (TS `validateExpression`).
-        for (method.body) |stmt| try walkStatementForHex(allocator, stmt, errors);
+        for (method.body) |stmt| try walkStatementForHex(allocator, contract, stmt, errors);
 
         // readonly properties may only be assigned in the constructor.
         try checkReadonlyWrites(allocator, contract, method, errors);

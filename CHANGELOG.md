@@ -643,13 +643,20 @@ keeps the script it was created with. This list is not complete.
 
 - **BREAKING: a comparison used as a statement is a compile error in every format:** `a == b;`, `a < b;`, `!(a == b);`,
   `ok && a == b;`. The error is `comparison has no effect; did you mean assert(a == b)?`. The compilers dropped the
-  result, so a forgotten assertion compiled without the check. The last expression of a Rust, Move or Ruby helper is its
-  return value and still compiles.
+  result, so a forgotten assertion compiled without the check. The last expression of a Rust or Move helper with a declared
+  return type, and of a Ruby helper, is its return value and still compiles.
+- **BREAKING (`.runar.rs`, `.runar.move`): a value at the end of a helper with no declared return type is a statement,**
+  so it is refused, as rustc and Move refuse it. For `fn h(&self, x: Bigint) { ...; x == self.k }` write `-> bool`, or
+  assert the comparison.
+- **BREAKING: a dropped comparison is refused in two more places.** A call used as a statement to a helper that returns
+  a comparison: `comparison returned by 'h' has no effect; did you mean assert(h(...))?`. And an explicit discard:
+  `_ = a == b` in `.runar.go`, `let _ = a == b;` in `.runar.rs` and `.runar.move`. Any other discarded value still
+  compiles there.
 - **BREAKING: any other statement that only computes a value is a compile error in every format:** `!ok;`, `a && b;`,
   `ok;`, `a + 1;`, `c ? x : y;`. The error is `expression value has no effect; assert it or remove it`. Calls,
   assignments, `++` and `--` still compile as statements. A call whose result is dropped still compiles too, so
   `checkSig(sig, pk);` without `assert` checks nothing.
-- These two rules also refuse valid host code: `_ = a == b;` and `_ = a + 1;` in Zig and `a.eq(b);` in Java. Zig's
+- These rules also refuse valid host code: `_ = a == b;` and `_ = a + 1;` in Zig and `a.eq(b);` in Java. Zig's
   `_ = a;`, for an unused name, still compiles.
 - **BREAKING (Zig compiler): a loop variable whose type is not an integer is refused,** as in the six other compilers:
   `for (bool i = 0; ...)` in `.runar.sol`, and the same in `.runar.ts`, `.runar.java`, `.runar.zig` and `.runar.move`.

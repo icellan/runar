@@ -1838,21 +1838,81 @@ fn validate_index_assignment_target(
     }
 }
 
-/// A comparison whose result is lost when `e` is a statement, also under `!`
-/// or at the end of `&&` / `||` (F-0717).
-fn drops_comparison(e: &Expression) -> bool {
+/// A comparison whose result is lost when `e` is a statement, also under `!`,
+/// in `&&` / `||`, in a ternary arm or returned by a method that `e` calls
+/// (F-0717).
+fn drops_comparison(e: &Expression, contract: &ContractNode, seen: &mut HashSet<String>) -> bool {
     match e {
-        Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, right, .. } => drops_comparison(right),
+        Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, left, right, .. } => {
+            drops_comparison(left, contract, seen) || drops_comparison(right, contract, seen)
+        }
         Expression::BinaryExpr { op, .. } => matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe | BinaryOp::Lt
             | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge),
-        Expression::UnaryExpr { op: UnaryOp::Not, operand, .. } => drops_comparison(operand),
+        Expression::UnaryExpr { op: UnaryOp::Not, operand, .. } => drops_comparison(operand, contract, seen),
+        Expression::TernaryExpr { consequent, alternate, .. } => {
+            drops_comparison(consequent, contract, seen) || drops_comparison(alternate, contract, seen)
+        }
+        Expression::CallExpr { .. } => {
+            let Some(method) = contract.methods.iter().find(|m| Some(m.name.as_str()) == called_name(e)) else {
+                return false;
+            };
+            seen.insert(method.name.clone()) && returns_comparison(&method.body, contract, seen)
+        }
         _ => false,
     }
 }
 
+/// The name in `this.m(...)` or `m(...)`.
+fn called_name(e: &Expression) -> Option<&str> {
+    let Expression::CallExpr { callee, .. } = e else { return None };
+    match callee.as_ref() {
+        Expression::PropertyAccess { property, .. } => Some(property),
+        Expression::MemberExpr { object, property }
+            if matches!(object.as_ref(), Expression::Identifier { name, .. } if name == "this") => Some(property),
+        Expression::Identifier { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+fn returns_comparison(body: &[Statement], contract: &ContractNode, seen: &mut HashSet<String>) -> bool {
+    body.iter().any(|s| match s {
+        Statement::ReturnStatement { value: Some(v), .. } => drops_comparison(v, contract, seen),
+        Statement::IfStatement { then_branch, else_branch, .. } => {
+            returns_comparison(then_branch, contract, seen)
+                || else_branch.as_ref().is_some_and(|b| returns_comparison(b, contract, seen))
+        }
+        Statement::ForStatement { body, .. } => returns_comparison(body, contract, seen),
+        _ => false,
+    })
+}
+
+/// Refuses a comparison that nothing reads: a statement, or `_ = ` /
+/// `let _ = ` (F-0717).
+fn check_dropped_comparison(e: &Expression, loc: &SourceLocation, contract: &ContractNode, errors: &mut Vec<Diagnostic>) -> bool {
+    if !drops_comparison(e, contract, &mut HashSet::new()) {
+        return false;
+    }
+    let msg = match called_name(e) {
+        Some(name) => format!("comparison returned by '{name}' has no effect; did you mean assert({name}(...))?"),
+        None => "comparison has no effect; did you mean assert(a == b)?".to_string(),
+    };
+    errors.push(Diagnostic::error(msg, Some(loc.clone())));
+    true
+}
+
+/// `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move parsers
+/// turn `_` into "".
+fn is_blank(name: &str, loc: &SourceLocation) -> bool {
+    let file = loc.file.to_ascii_lowercase();
+    matches!(name, "_" | "") && [".runar.go", ".runar.rs", ".runar.move"].iter().any(|x| file.ends_with(x))
+}
+
 fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
     match stmt {
-        Statement::VariableDecl { name, var_type, init, .. } => {
+        Statement::VariableDecl { name, var_type, init, source_location, .. } => {
+            if is_blank(name, source_location) {
+                check_dropped_comparison(init, source_location, contract, errors);
+            }
             if let Some(TypeNode::FixedArray { .. }) = var_type {
                 errors.push(Diagnostic::error(
                     format!(
@@ -1865,6 +1925,9 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             validate_expression(init, errors);
         }
         Statement::Assignment { target, value, source_location } => {
+            if matches!(target, Expression::Identifier { name, .. } if is_blank(name, source_location)) {
+                check_dropped_comparison(value, source_location, contract, errors);
+            }
             validate_index_assignment_target(target, source_location, contract, errors);
             validate_expression(target, errors);
             validate_expression(value, errors);
@@ -1945,9 +2008,7 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             // F-0717: only a call, `++` or `--` does something as a statement.
             let has_effect = matches!(expression, Expression::CallExpr { .. }
                 | Expression::IncrementExpr { .. } | Expression::DecrementExpr { .. });
-            if drops_comparison(expression) {
-                errors.push(Diagnostic::error("comparison has no effect; did you mean assert(a == b)?", Some(source_location.clone())));
-            } else if !has_effect {
+            if !check_dropped_comparison(expression, source_location, contract, errors) && !has_effect {
                 errors.push(Diagnostic::error("expression value has no effect; assert it or remove it", Some(source_location.clone())));
             }
             validate_expression(expression, errors);

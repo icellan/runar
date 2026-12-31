@@ -29,6 +29,7 @@ const types = @import("../ir/types.zig");
 const loop_condition = @import("loop_condition.zig");
 const constructor_writes = @import("constructor_writes.zig");
 const operand_loc = @import("operand_loc.zig");
+const tail_return = @import("tail_return.zig");
 const identifier_collision = @import("identifier_collision.zig");
 
 const Allocator = std.mem.Allocator;
@@ -1400,7 +1401,8 @@ const Parser = struct {
         // Optional return type: -> Type
         var declared_return: ?types.RunarType = null;
         var declared_return_name: []const u8 = "";
-        if (self.current.kind == .arrow) {
+        const has_return_type = self.current.kind == .arrow;
+        if (has_return_type) {
             _ = self.bump();
             // N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
             const rt = self.parseRustType();
@@ -1425,6 +1427,9 @@ const Parser = struct {
             if (self.parseStatement()) |s| body.append(self.allocator, s) catch {};
         }
         _ = self.expect(.rbrace);
+        // N-511: as on .runar.move, only a declared return type makes the last
+        // expression the return value.
+        if (has_return_type) tail_return.promoteTailReturns(body.items, true);
 
         return .{ .name = name, .is_public = is_public, .params = params.items, .body = body.items, .source_loc = method_loc, .return_type = declared_return, .return_type_name = declared_return_name };
     }
@@ -1794,12 +1799,7 @@ const Parser = struct {
             return self.buildAssignment(expr, compound_rhs, loc);
         }
 
-        const had_semi = self.match(.semicolon);
-        // Implicit return: expression without semicolon right before }
-        if (!had_semi and self.current.kind == .rbrace) {
-            return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
-        }
-
+        _ = self.match(.semicolon);
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 

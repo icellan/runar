@@ -1445,20 +1445,93 @@ func isAssertCall(expr Expression) bool {
 // ---------------------------------------------------------------------------
 
 // dropsComparison reports a comparison whose result is lost when e is a
-// statement, also under `!` or at the end of `&&` / `||` (F-0717).
-func dropsComparison(e Expression) bool {
+// statement, also under `!`, in `&&` / `||`, in a ternary arm or returned by a
+// method that e calls (F-0717).
+func (ctx *validationContext) dropsComparison(e Expression, seen map[string]bool) bool {
 	switch x := e.(type) {
 	case BinaryExpr:
 		switch x.Op {
 		case "===", "!==", "<", "<=", ">", ">=":
 			return true
 		case "&&", "||":
-			return dropsComparison(x.Right)
+			return ctx.dropsComparison(x.Left, seen) || ctx.dropsComparison(x.Right, seen)
 		}
 	case UnaryExpr:
-		return x.Op == "!" && dropsComparison(x.Operand)
+		return x.Op == "!" && ctx.dropsComparison(x.Operand, seen)
+	case TernaryExpr:
+		return ctx.dropsComparison(x.Consequent, seen) || ctx.dropsComparison(x.Alternate, seen)
+	case CallExpr:
+		name := calledName(x)
+		if name == "" || seen[name] {
+			return false
+		}
+		seen[name] = true
+		for _, m := range ctx.contract.Methods {
+			if m.Name == name {
+				return ctx.returnsComparison(m.Body, seen)
+			}
+		}
 	}
 	return false
+}
+
+// calledName is the name in `this.m(...)` or `m(...)`, else "".
+func calledName(e Expression) string {
+	call, ok := e.(CallExpr)
+	if !ok {
+		return ""
+	}
+	switch c := call.Callee.(type) {
+	case PropertyAccessExpr:
+		return c.Property
+	case MemberExpr:
+		if id, ok := c.Object.(Identifier); ok && id.Name == "this" {
+			return c.Property
+		}
+	case Identifier:
+		return c.Name
+	}
+	return ""
+}
+
+func (ctx *validationContext) returnsComparison(body []Statement, seen map[string]bool) bool {
+	for _, stmt := range body {
+		found := false
+		switch s := stmt.(type) {
+		case ReturnStmt:
+			found = s.Value != nil && ctx.dropsComparison(s.Value, seen)
+		case IfStmt:
+			found = ctx.returnsComparison(s.Then, seen) || ctx.returnsComparison(s.Else, seen)
+		case ForStmt:
+			found = ctx.returnsComparison(s.Body, seen)
+		}
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// checkDroppedComparison refuses a comparison that nothing reads: a statement,
+// or `_ = ` / `let _ = ` (F-0717).
+func (ctx *validationContext) checkDroppedComparison(e Expression, loc *SourceLocation) bool {
+	if !ctx.dropsComparison(e, map[string]bool{}) {
+		return false
+	}
+	msg := "comparison has no effect; did you mean assert(a == b)?"
+	if name := calledName(e); name != "" {
+		msg = fmt.Sprintf("comparison returned by '%s' has no effect; did you mean assert(%s(...))?", name, name)
+	}
+	ctx.addErrorWithLoc(msg, loc)
+	return true
+}
+
+// isBlank reports `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and
+// .move parsers turn `_` into "".
+func isBlank(name string, loc SourceLocation) bool {
+	file := strings.ToLower(loc.File)
+	return (name == "_" || name == "") &&
+		(strings.HasSuffix(file, ".runar.go") || strings.HasSuffix(file, ".runar.rs") || strings.HasSuffix(file, ".runar.move"))
 }
 
 // hasEffect: only a call, `++` or `--` does something as a statement (F-0717).
@@ -1481,8 +1554,14 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 				)
 			}
 		}
+		if isBlank(s.Name, s.SourceLocation) {
+			ctx.checkDroppedComparison(s.Init, &s.SourceLocation)
+		}
 		ctx.validateExpression(s.Init)
 	case AssignmentStmt:
+		if id, ok := s.Target.(Identifier); ok && isBlank(id.Name, s.SourceLocation) {
+			ctx.checkDroppedComparison(s.Value, &s.SourceLocation)
+		}
 		ctx.validateIndexAssignmentTarget(s)
 		ctx.validateExpression(s.Target)
 		ctx.validateExpression(s.Value)
@@ -1497,9 +1576,7 @@ func (ctx *validationContext) validateStatement(stmt Statement) {
 	case ForStmt:
 		ctx.validateForStatement(s)
 	case ExpressionStmt:
-		if dropsComparison(s.Expr) {
-			ctx.addErrorWithLoc("comparison has no effect; did you mean assert(a == b)?", &s.SourceLocation)
-		} else if !hasEffect(s.Expr) {
+		if !ctx.checkDroppedComparison(s.Expr, &s.SourceLocation) && !hasEffect(s.Expr) {
 			ctx.addErrorWithLoc("expression value has no effect; assert it or remove it", &s.SourceLocation)
 		}
 		ctx.validateExpression(s.Expr)

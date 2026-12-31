@@ -34,6 +34,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
+use super::tail_return::promote_tail_returns;
 use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_NO_VECTOR, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -1186,17 +1187,7 @@ impl<'a> MoveParser<'a> {
         // statement into an explicit return statement so the type checker
         // can infer the method's return type.
         if has_return_type {
-            if let Some(last) = body.pop() {
-                match last {
-                    Statement::ExpressionStatement { expression, source_location } => {
-                        body.push(Statement::ReturnStatement {
-                            value: Some(expression),
-                            source_location,
-                        });
-                    }
-                    other => body.push(other),
-                }
-            }
+            promote_tail_returns(&mut body);
         }
 
         // N-093: `#[sighash(FLAGS)]` on the function; `#[embed_always]` here
@@ -1415,23 +1406,13 @@ impl<'a> MoveParser<'a> {
                         })
                     }
                     _ => {
-                        let had_semi = *self.peek() == Token::Semicolon;
-                        if had_semi {
+                        if *self.peek() == Token::Semicolon {
                             self.advance(); // consume optional semicolon
                         }
-                        let expr = self.convert_self_to_this(expr);
-                        // If no semicolon and next token is `}`, treat as implicit return
-                        if !had_semi && *self.peek() == Token::RBrace {
-                            Some(Statement::ReturnStatement {
-                                value: Some(expr),
-                                source_location: self.loc(),
-                            })
-                        } else {
-                            Some(Statement::ExpressionStatement {
-                                expression: expr,
-                                source_location: self.loc(),
-                            })
-                        }
+                        Some(Statement::ExpressionStatement {
+                            expression: self.convert_self_to_this(expr),
+                            source_location: self.loc(),
+                        })
                     }
                 }
             }

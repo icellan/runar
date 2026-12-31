@@ -1535,14 +1535,69 @@ module RunarCompiler
       # Statement validation (private)
       # -------------------------------------------------------------------
 
-      # A comparison whose result is lost when `e` is a statement, also under `!`
-      # or at the end of `&&` / `||` (F-0717).
-      def drops_comparison?(e)
-        return e.op == "!" && drops_comparison?(e.operand) if e.is_a?(UnaryExpr)
-        return false unless e.is_a?(BinaryExpr)
-        return drops_comparison?(e.right) if %w[&& ||].include?(e.op)
+      # A comparison whose result is lost when `e` is a statement, also under
+      # `!`, in `&&` / `||`, in a ternary arm or returned by a method that `e`
+      # calls (F-0717).
+      def drops_comparison?(e, seen = [])
+        case e
+        when UnaryExpr
+          e.op == "!" && drops_comparison?(e.operand, seen)
+        when TernaryExpr
+          drops_comparison?(e.consequent, seen) || drops_comparison?(e.alternate, seen)
+        when CallExpr
+          method = @contract.methods.find { |m| m.name == called_name(e) }
+          return false if method.nil? || seen.include?(method.name)
 
-        %w[=== !== < <= > >=].include?(e.op)
+          seen << method.name
+          returned_values(method.body).any? { |v| drops_comparison?(v, seen) }
+        when BinaryExpr
+          return drops_comparison?(e.left, seen) || drops_comparison?(e.right, seen) if %w[&& ||].include?(e.op)
+
+          %w[=== !== < <= > >=].include?(e.op)
+        else
+          false
+        end
+      end
+
+      # The name in `this.m(...)` or `m(...)`, else nil.
+      def called_name(e)
+        return unless e.is_a?(CallExpr)
+
+        c = e.callee
+        return c.property if c.is_a?(PropertyAccessExpr)
+        return c.property if c.is_a?(MemberExpr) && c.object.is_a?(Identifier) && c.object.name == "this"
+
+        c.name if c.is_a?(Identifier)
+      end
+
+      def returned_values(body)
+        (body || []).flat_map do |s|
+          case s
+          when ReturnStmt then [s.value].compact
+          when IfStmt then returned_values(s.then) + returned_values(s.else_)
+          when ForStmt then returned_values(s.body)
+          else []
+          end
+        end
+      end
+
+      # Refuses a comparison that nothing reads: a statement, or `_ = ` /
+      # `let _ = ` (F-0717).
+      def check_dropped_comparison(e, loc)
+        return false unless drops_comparison?(e)
+
+        name = called_name(e)
+        add_error(
+          name ? "comparison returned by '#{name}' has no effect; did you mean assert(#{name}(...))?" : "comparison has no effect; did you mean assert(a == b)?",
+          loc: loc
+        )
+        true
+      end
+
+      # `_ = e` on .go and `let _ = e` on .rs and .move; the .rs and .move
+      # parsers turn `_` into "".
+      def blank?(name, loc)
+        ["_", ""].include?(name) && loc.file.downcase.end_with?(".runar.go", ".runar.rs", ".runar.move")
       end
 
       def validate_statement(stmt)
@@ -1554,8 +1609,12 @@ module RunarCompiler
               loc: stmt.source_location
             )
           end
+          check_dropped_comparison(stmt.init, stmt.source_location) if blank?(stmt.name, stmt.source_location)
           validate_expression(stmt.init)
         when AssignmentStmt
+          if stmt.target.is_a?(Identifier) && blank?(stmt.target.name, stmt.source_location)
+            check_dropped_comparison(stmt.value, stmt.source_location)
+          end
           validate_index_assignment_target(stmt)
           validate_expression(stmt.target)
           validate_expression(stmt.value)
@@ -1567,9 +1626,8 @@ module RunarCompiler
           validate_for_statement(stmt)
         when ExpressionStmt
           # F-0717: only a call, `++` or `--` does something as a statement.
-          if drops_comparison?(stmt.expr)
-            add_error("comparison has no effect; did you mean assert(a == b)?", loc: stmt.source_location)
-          elsif [CallExpr, MethodCallExpr, IncrementExpr, DecrementExpr].none? { |k| stmt.expr.is_a?(k) }
+          if !check_dropped_comparison(stmt.expr, stmt.source_location) &&
+             [CallExpr, MethodCallExpr, IncrementExpr, DecrementExpr].none? { |k| stmt.expr.is_a?(k) }
             add_error("expression value has no effect; assert it or remove it", loc: stmt.source_location)
           end
           validate_expression(stmt.expr)

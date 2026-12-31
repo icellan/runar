@@ -40,6 +40,7 @@ pub mod side_effect_summary;
 pub mod sighash_directive;
 pub mod binding_variant_directive;
 pub mod sighash_validate;
+mod tail_return;
 pub mod ts_nesting;
 pub mod typecheck;
 pub mod validator;

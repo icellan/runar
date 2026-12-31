@@ -1558,15 +1558,63 @@ public final class Validate {
         // Statements
         // --------------------------------------------------------------
 
-        /** A comparison whose result is lost when {@code e} is a statement, also under {@code !}
-         * or at the end of {@code &&} / {@code ||} (F-0717). */
-        private static boolean dropsComparison(Expression e) {
-            if (e instanceof UnaryExpr u) return u.op() == Expression.UnaryOp.NOT && dropsComparison(u.operand());
+        /** A comparison whose result is lost when {@code e} is a statement, also under {@code !},
+         * in {@code &&} / {@code ||}, in a ternary arm or returned by a method that {@code e}
+         * calls (F-0717). */
+        private boolean dropsComparison(Expression e, Set<String> seen) {
+            if (e instanceof UnaryExpr u) return u.op() == Expression.UnaryOp.NOT && dropsComparison(u.operand(), seen);
+            if (e instanceof TernaryExpr t) return dropsComparison(t.consequent(), seen) || dropsComparison(t.alternate(), seen);
+            if (e instanceof CallExpr) {
+                String name = calledName(e);
+                if (name == null || !seen.add(name)) return false;
+                for (MethodNode m : contract.methods()) {
+                    if (m.name().equals(name)) return returnsComparison(m.body(), seen);
+                }
+                return false;
+            }
             return e instanceof BinaryExpr b && switch (b.op()) {
                 case EQ, NEQ, LT, LE, GT, GE -> true;
-                case AND, OR -> dropsComparison(b.right());
+                case AND, OR -> dropsComparison(b.left(), seen) || dropsComparison(b.right(), seen);
                 default -> false;
             };
+        }
+
+        /** The name in {@code this.m(...)} or {@code m(...)}, else null. */
+        private static String calledName(Expression e) {
+            if (!(e instanceof CallExpr c)) return null;
+            if (c.callee() instanceof PropertyAccessExpr pa) return pa.property();
+            if (c.callee() instanceof MemberExpr me && me.object() instanceof Identifier o && "this".equals(o.name())) {
+                return me.property();
+            }
+            return c.callee() instanceof Identifier id ? id.name() : null;
+        }
+
+        private boolean returnsComparison(List<Statement> body, Set<String> seen) {
+            if (body == null) return false;
+            for (Statement s : body) {
+                if (s instanceof ReturnStatement r && r.value() != null && dropsComparison(r.value(), seen)) return true;
+                if (s instanceof IfStatement i
+                    && (returnsComparison(i.thenBody(), seen) || returnsComparison(i.elseBody(), seen))) return true;
+                if (s instanceof ForStatement f && returnsComparison(f.body(), seen)) return true;
+            }
+            return false;
+        }
+
+        /** Refuses a comparison that nothing reads: a statement, or {@code _ = } / {@code let _ = } (F-0717). */
+        private boolean checkDroppedComparison(Expression e, SourceLocation loc) {
+            if (!dropsComparison(e, new HashSet<>())) return false;
+            String name = calledName(e);
+            error(name == null ? "comparison has no effect; did you mean assert(a == b)?"
+                : "comparison returned by '" + name + "' has no effect; did you mean assert(" + name + "(...))?", loc);
+            return true;
+        }
+
+        /** {@code _ = e} on .go and {@code let _ = e} on .rs and .move; the .rs and .move parsers
+         * turn {@code _} into "". */
+        private static boolean isBlank(String name, SourceLocation loc) {
+            if (loc == null || !(name.equals("_") || name.isEmpty())) return false;
+            String file = loc.file().toLowerCase(java.util.Locale.ROOT);
+            return file.endsWith(".runar.go") || file.endsWith(".runar.rs") || file.endsWith(".runar.move");
         }
 
         private void validateStatement(Statement s) {
@@ -1578,8 +1626,12 @@ public final class Validate {
                         v.sourceLocation()
                     );
                 }
+                if (isBlank(v.name(), v.sourceLocation())) checkDroppedComparison(v.init(), v.sourceLocation());
                 validateExpression(v.init());
             } else if (s instanceof AssignmentStatement a) {
+                if (a.target() instanceof Identifier id && isBlank(id.name(), a.sourceLocation())) {
+                    checkDroppedComparison(a.value(), a.sourceLocation());
+                }
                 validateIndexAssignmentTarget(a);
                 validateExpression(a.target());
                 validateExpression(a.value());
@@ -1599,9 +1651,7 @@ public final class Validate {
                 // F-0717: only a call, `++` or `--` does something as a statement.
                 boolean hasEffect = e.expression() instanceof CallExpr || e.expression() instanceof IncrementExpr
                     || e.expression() instanceof DecrementExpr;
-                if (dropsComparison(e.expression())) {
-                    error("comparison has no effect; did you mean assert(a == b)?", e.sourceLocation());
-                } else if (!hasEffect) {
+                if (!checkDroppedComparison(e.expression(), e.sourceLocation()) && !hasEffect) {
                     error("expression value has no effect; assert it or remove it", e.sourceLocation());
                 }
                 validateExpression(e.expression());

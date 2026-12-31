@@ -1219,6 +1219,19 @@ class _ValidationContext:
     # Statement validation
     # -------------------------------------------------------------------
 
+    def _check_dropped_comparison(self, e: Expression, loc: SourceLocation) -> bool:
+        """Refuses a comparison that nothing reads: a statement, or ``_ = `` /
+        ``let _ = `` (F-0717)."""
+        if not _drops_comparison(e, self.contract, set()):
+            return False
+        name = _called_name(e)
+        self._add_error(
+            "comparison has no effect; did you mean assert(a == b)?" if name is None
+            else f"comparison returned by '{name}' has no effect; did you mean assert({name}(...))?",
+            loc=loc,
+        )
+        return True
+
     def _validate_statement(self, stmt: Statement) -> None:
         # R-149: publish where we are, so a diagnostic raised from inside
         # expression validation still reports a line.
@@ -1232,8 +1245,12 @@ class _ValidationContext:
                     "Arrays are only allowed as contract properties.",
                     loc=stmt.source_location,
                 )
+            if _is_blank(stmt.name, stmt.source_location):
+                self._check_dropped_comparison(stmt.init, stmt.source_location)
             self._validate_expression(stmt.init)
         elif isinstance(stmt, AssignmentStmt):
+            if isinstance(stmt.target, Identifier) and _is_blank(stmt.target.name, stmt.source_location):
+                self._check_dropped_comparison(stmt.value, stmt.source_location)
             # F-013: only a FixedArray property is index-writable. Any other
             # index target (a ByteString property, a local, a parameter) is
             # left alone by expand_fixed_arrays and anf_lower lowers it as a
@@ -1269,9 +1286,9 @@ class _ValidationContext:
             self._validate_for_statement(stmt)
         elif isinstance(stmt, ExpressionStmt):
             # F-0717: only a call, `++` or `--` does something as a statement.
-            if _drops_comparison(stmt.expr):
-                self._add_error("comparison has no effect; did you mean assert(a == b)?", loc=stmt.source_location)
-            elif not isinstance(stmt.expr, (CallExpr, IncrementExpr, DecrementExpr)):
+            if not self._check_dropped_comparison(stmt.expr, stmt.source_location) and not isinstance(
+                stmt.expr, (CallExpr, IncrementExpr, DecrementExpr)
+            ):
                 self._add_error("expression value has no effect; assert it or remove it", loc=stmt.source_location)
             self._validate_expression(stmt.expr)
         elif isinstance(stmt, ReturnStmt):
@@ -1760,16 +1777,55 @@ def _ends_with_assert(body: list[Statement]) -> bool:
     return False
 
 
-def _drops_comparison(e: Expression) -> bool:
+def _drops_comparison(e: Expression | None, contract: ContractNode, seen: set[str]) -> bool:
     """A comparison whose result is lost when ``e`` is a statement, also under
-    ``!`` or at the end of ``&&`` / ``||`` (F-0717)."""
+    ``!``, in ``&&`` / ``||``, in a ternary arm or returned by a method that
+    ``e`` calls (F-0717)."""
     if isinstance(e, UnaryExpr):
-        return e.op == "!" and _drops_comparison(e.operand)
+        return e.op == "!" and _drops_comparison(e.operand, contract, seen)
+    if isinstance(e, TernaryExpr):
+        return _drops_comparison(e.consequent, contract, seen) or _drops_comparison(e.alternate, contract, seen)
+    if isinstance(e, CallExpr):
+        method = next((m for m in contract.methods if m.name == _called_name(e)), None)
+        if method is None or method.name in seen:
+            return False
+        seen.add(method.name)
+        return any(_drops_comparison(v, contract, seen) for v in _returned_values(method.body))
     if not isinstance(e, BinaryExpr):
         return False
     if e.op in ("&&", "||"):
-        return _drops_comparison(e.right)
+        return _drops_comparison(e.left, contract, seen) or _drops_comparison(e.right, contract, seen)
     return e.op in ("===", "!==", "<", "<=", ">", ">=")
+
+
+def _called_name(e: Expression) -> str | None:
+    """The name in ``this.m(...)`` or ``m(...)``, else None."""
+    if not isinstance(e, CallExpr):
+        return None
+    c = e.callee
+    if isinstance(c, PropertyAccessExpr):
+        return c.property
+    if isinstance(c, MemberExpr) and isinstance(c.object, Identifier) and c.object.name == "this":
+        return c.property
+    return c.name if isinstance(c, Identifier) else None
+
+
+def _returned_values(body: list[Statement]) -> list[Expression]:
+    values: list[Expression] = []
+    for s in body:
+        if isinstance(s, ReturnStmt) and s.value is not None:
+            values.append(s.value)
+        elif isinstance(s, IfStmt):
+            values += _returned_values(s.then) + _returned_values(s.else_)
+        elif isinstance(s, ForStmt):
+            values += _returned_values(s.body)
+    return values
+
+
+def _is_blank(name: str, loc: SourceLocation) -> bool:
+    """``_ = e`` on .go and ``let _ = e`` on .rs and .move; the .rs and .move
+    parsers turn ``_`` into ``""``."""
+    return name in ("_", "") and loc.file.lower().endswith((".runar.go", ".runar.rs", ".runar.move"))
 
 
 def _is_assert_call(expr: Expression | None) -> bool:

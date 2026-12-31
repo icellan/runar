@@ -1381,6 +1381,23 @@ class Unused extends SmartContract {
   },
   {
     // F-0717: on every surface.
+    target: "comparison returned by '*' has no effect; did you mean assert(*(...))?",
+    name: 'unused-returned-comparison',
+    fileName: 'Unused.runar.ts',
+    source: `import { SmartContract, assert } from 'runar-lang';
+class Unused extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public unlock(a: bigint) {
+    this.same(a);
+    assert(a > 0n);
+  }
+  private same(x: bigint): boolean { return x === this.k; }
+}
+`,
+  },
+  {
+    // F-0717: on every surface.
     target: 'expression value has no effect; assert it or remove it',
     name: 'unused-value',
     fileName: 'Unused.runar.zig',

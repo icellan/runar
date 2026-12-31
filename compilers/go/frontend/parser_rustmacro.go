@@ -1265,8 +1265,9 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 	}
 
 	// Optional return type: -> Type
+	hasReturnType := p.current().kind == rustTokArrow
 	var returnType TypeNode
-	if p.current().kind == rustTokArrow {
+	if hasReturnType {
 		p.advance()
 		// N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
 		rt := p.parseRustType()
@@ -1284,6 +1285,12 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 		}
 	}
 	p.expect(rustTokRBrace)
+
+	// N-511: as on .runar.move, only a declared return type makes the last
+	// expression the return value.
+	if hasReturnType {
+		promoteTailReturns(body, true)
+	}
 
 	return MethodNode{
 		Name:           name,
@@ -1563,12 +1570,7 @@ func (p *rustMacroParser) parseStatementInner() Statement {
 		}
 	}
 
-	hadSemi := p.match(rustTokSemi)
-	// Implicit return: expression without semicolon right before }
-	if !hadSemi && p.current().kind == rustTokRBrace {
-		return ReturnStmt{Value: expr, SourceLocation: loc}
-	}
-
+	p.match(rustTokSemi)
 	return ExpressionStmt{Expr: expr, SourceLocation: loc}
 }
 

@@ -9,6 +9,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
+use super::tail_return::promote_tail_returns;
 use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, unsigned_type_message, Diagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -1043,8 +1044,9 @@ impl RustDslParser {
         }
 
         // Optional return type
+        let has_return_type = matches!(self.current().typ, TokenType::Arrow);
         let mut return_type = None;
-        if matches!(self.current().typ, TokenType::Arrow) {
+        if has_return_type {
             self.advance_clone();
             // N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
             let ret_type = self.parse_rust_type();
@@ -1062,6 +1064,11 @@ impl RustDslParser {
             }
         }
         self.expect(&TokenType::RBrace);
+        // N-511: as on .runar.move, only a declared return type makes the last
+        // expression the return value.
+        if has_return_type {
+            promote_tail_returns(&mut body);
+        }
 
         MethodNode { return_type, name, params, body, visibility, sighash_type: None, binding_variant: None, source_location: loc }
     }
@@ -1340,11 +1347,7 @@ impl RustDslParser {
             });
         }
 
-        let had_semi = self.match_tok(&TokenType::Semi);
-        // Implicit return: expression without semicolon followed immediately by `}`
-        if !had_semi && matches!(self.current().typ, TokenType::RBrace) {
-            return Some(Statement::ReturnStatement { value: Some(expr), source_location: loc });
-        }
+        self.match_tok(&TokenType::Semi);
         Some(Statement::ExpressionStatement { expression: expr, source_location: loc })
     }
 
