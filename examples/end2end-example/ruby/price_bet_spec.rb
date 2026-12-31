@@ -41,9 +41,9 @@ def chinese_remainder(a1, m1, a2, m2)
 end
 
 # DEMO ONLY -- DO NOT USE IN PRODUCTION.
-# These are 130-bit test primes (~65-bit security). For production, use
-# OpenSSL::BN.generate_prime(512, true) for each prime (512-bit primes give
-# roughly 128-bit security against factoring attacks).
+# These are 130-bit test primes, trivially factored. For production, use a
+# modulus of at least 3072 bits (1536-bit primes) for roughly 128-bit security
+# against factoring.
 #
 # Generate the deterministic Rabin test keypair.
 # Uses 130-bit primes matching the TypeScript and Go helpers.
