@@ -178,7 +178,7 @@ if command -v zig >/dev/null 2>&1 && zig version 2>/dev/null | grep -q '^0\.16\.
     f="${entry%%:*}"; c="${entry##*:}"
     src="$(resolve_source "${f}" ".runar.zig")"
     out="${TMP_DIR}/zig-${f}.json"
-    "${ZIG_BIN}" --source "${src}" --output "${out}" --disable-constant-folding --verify-lean
+    "${ZIG_BIN}" --source "${src}" --disable-constant-folding --verify-lean > "${out}"
     check_artifact "zig" "${f}" "${out}"
     PASSED=$((PASSED + 1))
   done

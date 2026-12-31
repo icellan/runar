@@ -1696,7 +1696,7 @@ jobs:
             "post-quantum-wots-plus:examples/zig/post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.zig"; do
             f="${pair%%:*}"; src="${pair##*:}"
             out="$TMP_ZIG/${f}.json"
-            "$ZIG_BIN" --source "$src" --output "$out" --disable-constant-folding --verify-lean
+            "$ZIG_BIN" --source "$src" --disable-constant-folding --verify-lean > "$out"
             node -e '
               const fs = require("fs");
               const [f, artPath, expPath] = process.argv.slice(1);
