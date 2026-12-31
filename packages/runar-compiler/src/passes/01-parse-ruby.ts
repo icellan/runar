@@ -1608,7 +1608,7 @@ class RbParser {
   private parseIfStatement(loc: SourceLocation): Statement {
     this.advance(); // 'if'
     const condition = this.parseExpression();
-    // Optional 'then' keyword (Ruby allows `if cond then ... end`)
+    // The body starts on the next line: `if cond then` is refused.
     this.match('NEWLINE');
     this.skipNewlines();
 

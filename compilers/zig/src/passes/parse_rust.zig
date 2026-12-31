@@ -19,7 +19,7 @@
 //!   - `for i in 0..n { ... }` for range loops
 //!   - `fn init(&mut self) { ... }` method is extracted as property initializers
 //!   - `fn new(params) -> Self { Self { field: value, ... } }` for constructor
-//!   - Type mappings: i128/Bigint/Int → bigint, bool/Bool → boolean, ByteString/Vec<u8> → ByteString
+//!   - Type mappings: i128/Bigint/Int → bigint, bool/Bool → boolean, ByteString → ByteString (`Vec<u8>` is refused)
 
 const std = @import("std");
 const lex_diag = @import("lex_diag.zig");
@@ -2248,9 +2248,6 @@ const Parser = struct {
                 if (std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
                 if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "self" };
                 if (std.mem.eql(u8, name, "Self")) break :blk Expression{ .identifier = "Self" };
-
-                // Skip `as Type` cast expressions
-                // (handled after parsing — caller sees the operand only)
 
                 // Map builtin names
                 const mapped = mapBuiltin(self.allocator, name);

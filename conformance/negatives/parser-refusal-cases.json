@@ -1708,6 +1708,27 @@
       "file": "C.runar.go",
       "want": null,
       "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nconst x = 1\n\tx = 2\n\trunar.Assert(a + x == c.K)\n}\n"
+    },
+    {
+      "item": "F-1867",
+      "name": "ts for update as a compound assignment",
+      "file": "C.runar.ts",
+      "want": null,
+      "src": "import { SmartContract, assert } from 'runar-lang';\nclass C extends SmartContract {\n  readonly k: bigint;\n  constructor(k: bigint) { super(k); this.k = k; }\n  public unlock(a: bigint) { const s: bigint = 0n; for (let i: bigint = 0n; i < 3n; i += 1n) { } assert(s === this.k); }\n}\n"
+    },
+    {
+      "item": "F-1867",
+      "name": "ts for update as an assignment",
+      "file": "C.runar.ts",
+      "want": null,
+      "src": "import { SmartContract, assert } from 'runar-lang';\nclass C extends SmartContract {\n  readonly k: bigint;\n  constructor(k: bigint) { super(k); this.k = k; }\n  public unlock(a: bigint) { const s: bigint = 0n; for (let i: bigint = 0n; i < 3n; i = i + 1n) { } assert(s === this.k); }\n}\n"
+    },
+    {
+      "item": "F-1867",
+      "name": "rb if then",
+      "file": "C.runar.rb",
+      "want": "then",
+      "src": "require 'runar'\nclass C < Runar::SmartContract\n  prop :k, Bigint\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n  runar_public a: Bigint\n  def unlock(a)\n    if a > 0 then\n      assert a == @k\n    end\n  end\nend\n"
     }
   ],
   "accept": [

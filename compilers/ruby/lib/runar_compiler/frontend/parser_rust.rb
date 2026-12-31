@@ -13,8 +13,8 @@
 #   - `pub fn` = public spending entry point, `fn` = private helper
 #   - `#[readonly]` attribute for readonly struct fields
 #   - `fn method_name(&self, param: Type) -> ReturnType { ... }`
-#   - `fn init(...) -> Self { Self { field: value } }` for property initializers
-#   - Type mapping: i64/i128 -> bigint, bool -> boolean, Vec<u8>/runar::ByteString -> ByteString
+#   - `fn init(&mut self) { self.field = value; }` for property initializers
+#   - Type mapping: i64/i128 -> bigint, bool -> boolean, runar::ByteString -> ByteString (`Vec<u8>` is refused)
 #   - `runar::assert(...)` -> assert(...)
 #   - `self.property` -> PropertyAccessExpr
 #   - snake_case -> camelCase conversion

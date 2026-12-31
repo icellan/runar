@@ -366,18 +366,8 @@ const MUST_REFUSE = [
     file: 'BadUpdate.runar.ts',
     finding: 'R-083',
     what: 'a for-loop updated by `i += 2n`',
-    // Every tier refuses it; they do not agree on WHY, and two of the wordings
-    // never mention the loop:
-    //
-    //   ts/zig/go/java/python/ruby  "Unsupported binary operator: '+='" or a
-    //                               loop-update message naming the unit step
-    //   rust                        "Assignment expressions in expression
-    //                               context are not recommended" — a parse-level
-    //                               refusal of the compound assignment
-    //
-    // R-083's assertion is "rejected before ANF lowering", which Rust satisfies.
-    // The wording gap is filed as its own item rather than hidden by loosening
-    // this to /./.
+    // Every tier refuses it, as "Unsupported binary operator: '+='" or as an
+    // unexpected `+=`. R-083's assertion is "rejected before ANF lowering".
     expect: /\+=|loop update|unit step|unsupported binary|assignment expression/i,
   },
   {

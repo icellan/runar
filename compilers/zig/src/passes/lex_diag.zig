@@ -260,7 +260,7 @@ pub fn diagCol(col: u32) u32 {
     return if (col > 0) col - 1 else 0;
 }
 
-var fallback = [_][]const u8{UNTERMINATED_STRING_LITERAL};
+var fallback = [_][]const u8{"out of memory"};
 
 /// N-214: the first character a hand-written tokenizer does not recognise,
 /// as its whole UTF-8 sequence so `§` is one character (the TS reference's
