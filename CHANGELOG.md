@@ -480,6 +480,14 @@ keeps the script it was created with. This list is not complete.
   `.runar.move` and `.runar.rs` need the `,` between arguments, parameters and array elements.
 - An unterminated `/*` is refused in every format. `?:` in `.runar.move` and `===` in `.runar.sol` are refused.
 
+### Compilers: constant locals (F-0793)
+
+- **BREAKING (Rust compiler, `.runar.sol`): `const x = 1;`, `let x = 1;` and `let x: int = 1;` are refused,** as in the
+  six other compilers. The Rust compiler let a `const` be assigned again. Write `int x = 1;`.
+- **BREAKING (`.runar.go`): assigning to a `const` local is refused** in Go, Rust, Python and Java too. The three other
+  compilers have no `const` locals.
+- **BREAKING (Java compiler, `.runar.java`): a `final` local is refused,** as in the six other compilers.
+
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 
 - **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that

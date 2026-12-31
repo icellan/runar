@@ -1673,6 +1673,41 @@
       "file": "C.runar.go",
       "want": null,
       "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nx := (a\n\t)\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol const local",
+      "file": "C.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { const int x = 1; require(a + x == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol let without a type",
+      "file": "C.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { let x = 1; require(a + x == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol let with a type after the name",
+      "file": "C.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { let x: int = 1; require(a + x == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "java final local",
+      "file": "C.runar.java",
+      "want": null,
+      "src": "package c;\nimport runar.lang.SmartContract;\nimport runar.lang.annotations.*;\nimport runar.lang.types.*;\nimport static runar.lang.Builtins.*;\nclass C extends SmartContract {\n    @Readonly Bigint k;\n    C(Bigint k) { super(k); this.k = k; }\n    @Public void unlock(Bigint a) { final Bigint x = Bigint.of(1); assertThat(a.plus(x).equals(this.k)); }\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "go const local assigned",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nconst x = 1\n\tx = 2\n\trunar.Assert(a + x == c.K)\n}\n"
     }
   ],
   "accept": [
@@ -2102,6 +2137,13 @@
       "file": "C.runar.go",
       "hex": "7600a0637651a069677652a06968009c",
       "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nif a > 0 { runar.Assert(a > 1) } else /*\n*/ { runar.Assert(a > 2) }\n\trunar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol let with a type",
+      "file": "C.runar.sol",
+      "hex": "8b009c",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { let int x = 1; require(a + x == this.k); }\n}\n"
     }
   ]
 }

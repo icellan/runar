@@ -770,6 +770,11 @@ public final class JavaParser {
         SourceLocation loc = locationOf(s, cu, filename);
         if (s instanceof VariableTree v) {
             refuseLostSighash(v.getModifiers()); // F-0763
+            // F-0793: the six other tiers have no `final` locals, and this one
+            // did not enforce it.
+            if (v.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.FINAL)) {
+                throw new ParseException("unexpected token 'final' on local variable " + v.getName() + " in " + filename);
+            }
             // F-0791: javac leaves a `var` local's type null (it is inferred
             // at attribution, which this tier never runs). Read it as the
             // named type `var`, as TS, Go, Rust, Python, Ruby and Zig do, so

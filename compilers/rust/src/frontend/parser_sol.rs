@@ -1149,7 +1149,7 @@ impl<'a> SolParser<'a> {
         }
 
         match self.peek().clone() {
-            Token::Let | Token::Const => Some(self.parse_var_decl()),
+            Token::Let => Some(self.parse_var_decl()),
             Token::If => Some(self.parse_if()),
             Token::For => Some(self.parse_for()),
             Token::Return => Some(self.parse_return()),
@@ -1267,29 +1267,12 @@ impl<'a> SolParser<'a> {
         }
     }
 
+    /// `let Type name = expr;`. F-0793: `const` and the untyped or
+    /// `name: Type` spellings are not on this surface.
     fn parse_var_decl(&mut self) -> Statement {
-        let is_const = *self.peek() == Token::Const;
-        self.advance(); // consume let/const
-
-        // Solidity style: might be "Type name = expr;" or "name = expr;"
-        // We support both: "let name = expr;" and "let Type name = expr;" and "let name: Type = expr;"
-
-        // Look ahead: if the next-next token is also an ident (before = or ;), it's "Type name"
-        let (name, var_type) = if self.is_type_then_name() {
-            let type_node = self.parse_type();
-            let name = self.expect_ident();
-            (name, Some(type_node))
-        } else {
-            let name = self.expect_ident();
-            // Check for ": Type"
-            let var_type = if *self.peek() == Token::Colon {
-                self.advance();
-                Some(self.parse_type())
-            } else {
-                None
-            };
-            (name, var_type)
-        };
+        self.advance(); // consume let
+        let var_type = Some(self.parse_type());
+        let name = self.expect_ident();
 
         self.expect(&Token::Eq);
         let init = self.parse_expression();
@@ -1298,7 +1281,7 @@ impl<'a> SolParser<'a> {
         Statement::VariableDecl {
             name,
             var_type,
-            mutable: !is_const,
+            mutable: true,
             init,
             source_location: self.loc(),
         }
@@ -1405,9 +1388,9 @@ impl<'a> SolParser<'a> {
         self.advance(); // consume 'for'
         self.expect(&Token::LParen);
 
-        // Init: accept `let Type name = expr;`, `const ... = expr;`, or
+        // Init: accept `let Type name = expr;` or
         // Solidity-style `Type name = expr;` (no leading keyword).
-        let init = if *self.peek() == Token::Let || *self.peek() == Token::Const {
+        let init = if *self.peek() == Token::Let {
             self.parse_var_decl()
         } else if self.is_type_then_name() {
             self.parse_typed_var_decl()

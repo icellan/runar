@@ -107,6 +107,8 @@ public final class GoParser {
         ContractNode contract = SourceNesting.guard(state::parseFile, ParseException::new);
         String collision = state.idents.message();
         if (contract != null && collision != null) state.errors.add(collision);
+        // F-0793: a `const` local cannot be reassigned.
+        state.errors.addAll(ConstReassign.check(contract, state.constDecls, filename));
         if (contract == null) {
             if (state.errors.isEmpty()) {
                 throw new ParseException(GO_NO_CONTRACT_MESSAGE);
@@ -960,6 +962,9 @@ public final class GoParser {
         java.util.regex.Pattern.compile("[ \t][A-Za-z0-9_| \t]*");
 
     private static final class ParserState {
+        /** The `const` locals, by identity, for ConstReassign (F-0793). */
+        final java.util.Set<VariableDeclStatement> constDecls =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         final String fileName;
         final List<Token> tokens;
         int pos = 0;
@@ -2175,7 +2180,9 @@ public final class GoParser {
             Expression init = parseExpression();
 
             match(Tok.SEMICOLON);
-            return new VariableDeclStatement(varName, typeNode, init, loc);
+            VariableDeclStatement decl = new VariableDeclStatement(varName, typeNode, init, loc);
+            constDecls.add(decl);
+            return decl;
         }
 
         Statement parseExprStatement(SourceLocation loc, boolean consumeSemis) {

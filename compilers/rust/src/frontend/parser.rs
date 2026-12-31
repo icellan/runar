@@ -3003,9 +3003,9 @@ fn parse_source_dispatch(source: &str, file_name: Option<&str>) -> ParseResult {
                 return directive_guard_result(msg);
             }
             let mut result = (s.parse)(source, file_name);
-            // N-344: an immutable `.runar.rs` `let` / `.runar.zig` `const` local
-            // cannot be reassigned (the other surfaces have no such spelling).
-            if s.ext == ".runar.rs" || s.ext == ".runar.zig" {
+            // N-344: an immutable `.runar.rs` `let` / `.runar.zig` or `.runar.go`
+            // (F-0793) `const` local cannot be reassigned.
+            if s.ext == ".runar.rs" || s.ext == ".runar.zig" || s.ext == ".runar.go" {
                 if let Some(contract) = result.contract.as_ref() {
                     let errs = super::const_reassign::check_const_reassignment(contract);
                     result.errors.extend(errs);

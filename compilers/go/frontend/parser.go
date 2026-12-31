@@ -120,9 +120,9 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 				return directiveGuardResult(msg)
 			}
 			result := s.parse(source, fileName)
-			// N-344: an immutable `.runar.rs` `let` / `.runar.zig` `const` local
-			// cannot be reassigned (the other surfaces have no such spelling).
-			if result != nil && (s.ext == ".runar.rs" || s.ext == ".runar.zig") {
+			// N-344: an immutable `.runar.rs` `let` / `.runar.zig` or `.runar.go`
+			// (F-0793) `const` local cannot be reassigned.
+			if result != nil && (s.ext == ".runar.rs" || s.ext == ".runar.zig" || s.ext == ".runar.go") {
 				result.Errors = append(result.Errors, checkConstReassignment(result.Contract)...)
 			}
 			return result

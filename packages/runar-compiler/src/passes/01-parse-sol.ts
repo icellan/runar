@@ -652,7 +652,7 @@ class SolParser {
       };
     }
 
-    // Type name = expr; (const-like)
+    // Type name = expr;
     if (this.current().type === 'ident' && this.tokens[this.pos + 1]?.type === 'ident'
         && this.tokens[this.pos + 2]?.type === '=') {
       const varType = this.parseType();
@@ -664,7 +664,7 @@ class SolParser {
         kind: 'variable_decl',
         name: varName,
         type: varType,
-        mutable: false,
+        mutable: true,
         init,
         sourceLocation: location,
       };
