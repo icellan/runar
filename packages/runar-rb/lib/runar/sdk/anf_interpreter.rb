@@ -656,9 +656,9 @@ module Runar
           # +within+, +safediv+, +clamp+, +sign+, +bool+, ...) reads its
           # operands through. Only a NUMERIC byte-op result ever carries
           # threaded bytes, and a bigint argument is exactly what those
-          # builtins decode with fRequireMinimal on-chain — a ByteString
-          # argument can never carry an entry here, so gating every argument
-          # costs nothing and cannot miss a builtin.
+          # builtins decode with fRequireMinimal on-chain — the only ByteString
+          # with an entry here is the bound preimage, which the gate skips, so
+          # gating every argument costs nothing and cannot miss a builtin.
           sbytes = Thread.current[:runar_script_bytes]
           # +pack+ is exempt (#320): it opens with OP_BIN2NUM, which normalises.
           if sbytes && value['func'] != 'pack'
@@ -678,7 +678,7 @@ module Runar
 
             nil
           elsif Thread.current[:runar_real_crypto] && value['func'] == 'checkPreimage'
-            check_bound_preimage(call_args[0], Thread.current[:runar_real_crypto], binding_name)
+            check_bound_preimage(Array(value['args']).first, env, Thread.current[:runar_real_crypto], binding_name)
           else
             if %w[checkSig checkMultiSig].include?(value['func'])
               check_signature_types(value['func'], call_args[0], Thread.current[:runar_bound_preimage])
@@ -874,7 +874,7 @@ module Runar
           # true unless a real-crypto context is active) — same mock/real
           # split, regardless of whether a witness context is also present.
           real_crypto = Thread.current[:runar_real_crypto]
-          real_crypto ? check_bound_preimage(env[value['preimage']], real_crypto, binding_name) : true
+          real_crypto ? check_bound_preimage(value['preimage'], env, real_crypto, binding_name) : true
 
         when 'deserialize_state', 'get_state_script'
           # On-chain-only operations — skip in simulation. bind_preimage has
@@ -1790,7 +1790,9 @@ module Runar
       # Refuse unless the scriptCode of every SigHashPreimage argument whose hash256
       # is the sighash is this contract's: the state of the call, and the code the
       # artifact and +constructor_args+ give, from where the method checks that
-      # argument. Returns the preimage, or nil.
+      # argument. Each one gets an entry in +:runar_script_bytes+, which follows the
+      # value through aliases, branches and helpers; no other ByteString has one.
+      # Returns the preimage, or nil.
       def bind_preimage(method, anf, env, constructor_args, ctx)
         stateful = Array(anf['properties']).any? { |p| !p['readonly'] }
         bound = nil
@@ -1802,6 +1804,7 @@ module Runar
           tail = stateful ? "6a#{check_preimage_state(script, anf, env, method['name'], name)}" : ''
           check_preimage_script(script, tail, constructor_args, ctx, method['name'], name)
           bound = to_hex_arg(env[name])
+          Thread.current[:runar_script_bytes][name] = [bound].pack('H*').bytes
         end
         bound
       end
@@ -1844,11 +1847,13 @@ module Runar
         end
       end
 
-      # +checkPreimage+ on chain: false when the hash differs. A preimage that is
-      # no argument of the method was not compared with the contract's script.
-      def check_bound_preimage(preimage, ctx, binding_name)
-        return false unless verify_preimage_real(preimage, ctx.sighash)
-        return true if Thread.current[:runar_bound_preimage]
+      # +checkPreimage+ of the binding +ref+ on chain: false when the hash differs.
+      # It must be an argument that +bind_preimage+ compared with the contract's
+      # script. Equal bytes from elsewhere are not enough: this check may cover
+      # another part of it.
+      def check_bound_preimage(ref, env, ctx, binding_name)
+        return false unless verify_preimage_real(env[ref], ctx.sighash)
+        return true if Thread.current[:runar_script_bytes].key?(ref)
 
         raise Runar::SDK::OnChainUnverifiableError.new(
           Thread.current[:runar_strict_method], binding_name,
@@ -2153,6 +2158,8 @@ module Runar
       def assert_minimal_numeric_operand(opcode, ref, sbytes)
         raw = sbytes[ref]
         return if raw.nil?
+        # The bound preimage is a ByteString, not a script number.
+        return if hexify_scriptnum_bytes(raw).casecmp?(Thread.current[:runar_bound_preimage].to_s)
 
         decoded = decode_scriptnum_bytes(raw)
         minimal = encode_scriptnum_bytes(decoded)

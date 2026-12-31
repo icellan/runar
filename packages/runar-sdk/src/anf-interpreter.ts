@@ -550,12 +550,13 @@ function runMethod(
   // F-164 (round 2): compute the mocked-prologue-assert set once per method,
   // for plain strict mode only (on-chain mode keeps enforcing both asserts
   // for real, unchanged).
+  const scriptBytes: Record<string, number[]> = {};
   const strictWithPrologue: StrictCtx | null = !strict ? null : strict.realCrypto
-    ? { ...strict, realCrypto: bindPreimage(strict.realCrypto, method, anf, env, constructorArgs) }
+    ? { ...strict, realCrypto: bindPreimage(strict.realCrypto, method, anf, env, constructorArgs, scriptBytes) }
     : { ...strict, mockedPrologueAsserts: prologueAsserts };
 
   // Walk bindings
-  evalBindings(method.body, env, stateDelta, dataOutputs, rawOutputs, outputs, anf, strictWithPrologue);
+  evalBindings(method.body, env, stateDelta, dataOutputs, rawOutputs, outputs, anf, strictWithPrologue, scriptBytes);
 
   return { state: { ...currentState, ...stateDelta }, dataOutputs, rawOutputs, outputs };
 }
@@ -723,7 +724,9 @@ function evalValue(
         assertMinimalNumericOperand(scriptBytes[a], env[a], value.func);
       });
       if (value.func === 'checkPreimage' && strict?.realCrypto) {
-        return checkBoundPreimage(env[value.args[0] ?? ''], strict.realCrypto, strict.methodName, bindingName);
+        return checkBoundPreimage(
+          env[value.args[0] ?? ''], (value.args[0] ?? '') in scriptBytes, strict.realCrypto, strict.methodName, bindingName,
+        );
       }
       if (value.func === 'checkSig' || value.func === 'checkMultiSig') {
         checkSignatureTypes(value.func, env[value.args[0] ?? ''], strict?.realCrypto?.preimage);
@@ -931,7 +934,9 @@ function evalValue(
     // method).
     case 'check_preimage': {
       if (!strict?.realCrypto) return true;
-      return checkBoundPreimage(env[value.preimage], strict.realCrypto, strict.methodName, bindingName);
+      return checkBoundPreimage(
+        env[value.preimage], value.preimage in scriptBytes, strict.realCrypto, strict.methodName, bindingName,
+      );
     }
 
     // On-chain-only operations — skip in simulation. These ANF kinds are
@@ -2339,14 +2344,15 @@ function checkSignatureTypes(func: string, sigs: unknown, preimage: number[] | u
 }
 
 /**
- * `checkPreimage` on chain: false when the hash differs. A preimage that is no
- * argument of the method was not compared with the contract's script.
+ * `checkPreimage` on chain: false when the hash differs. `bound`: the operand is
+ * an argument that `bindPreimage` compared with the contract's script. Equal
+ * bytes from elsewhere are not enough: this check may cover another part of it.
  */
 function checkBoundPreimage(
-  preimage: unknown, realCrypto: RealCrypto, methodName: string, bindingName: string,
+  preimage: unknown, bound: boolean, realCrypto: RealCrypto, methodName: string, bindingName: string,
 ): boolean {
   if (!verifyPreimage(preimage, realCrypto.sighash)) return false;
-  if (!realCrypto.preimage) {
+  if (!bound) {
     throw new OnChainUnverifiableError(
       methodName, bindingName, 'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
     );
@@ -2358,11 +2364,12 @@ function checkBoundPreimage(
  * Refuse unless the scriptCode of every SigHashPreimage argument whose hash256
  * is the sighash is this contract's: the state of the call, and the code
  * `artifact` and `constructorArgs` give, from where the method checks that
- * argument.
+ * argument. Each one gets an entry in `scriptBytes`, which follows the value
+ * through aliases, branches and helpers; no other ByteString has one.
  */
 function bindPreimage(
   realCrypto: RealCrypto, method: ANFProgram['methods'][number], anf: ANFProgram,
-  env: Record<string, unknown>, constructorArgs: unknown[],
+  env: Record<string, unknown>, constructorArgs: unknown[], scriptBytes: Record<string, number[]>,
 ): RealCrypto {
   let preimage: number[] | undefined;
   for (const param of method.params) {
@@ -2372,6 +2379,7 @@ function bindPreimage(
       : null;
     checkPreimageScript(env[param.name], state, realCrypto.artifact, constructorArgs, method.name, param.name);
     preimage = toByteArray(env[param.name])!;
+    scriptBytes[param.name] = preimage;
   }
   return { ...realCrypto, preimage };
 }

@@ -664,10 +664,11 @@ public final class AnfInterpreter {
         // State-class outputs (state continuation + raw) in source order (finding G1).
         List<OrderedOutput> outputs = new ArrayList<>();
 
+        Map<String, byte[]> scriptBytes = new HashMap<>();
         RealCrypto realCrypto = onChain == null ? null
-            : new RealCrypto(onChain.sighash(), bindPreimage(onChain, params, anf, env, constructorArgs, methodName));
+            : new RealCrypto(onChain.sighash(), bindPreimage(onChain, params, anf, env, constructorArgs, methodName, scriptBytes));
 
-        evalBindings(anf, listOfObjects(method.get("body")), env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName);
+        evalBindings(anf, listOfObjects(method.get("body")), env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, scriptBytes);
 
         Map<String, Object> newState = new LinkedHashMap<>();
         newState.putAll(currentState);
@@ -1052,11 +1053,10 @@ public final class AnfInterpreter {
                 }
                 // The single funnel every numeric builtin (`abs`, `min`, `max`,
                 // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-                // operands through. Only a NUMERIC byte-op result ever carries
-                // threaded bytes, and a bigint argument is exactly what those
-                // builtins decode with fRequireMinimal on chain — a ByteString
-                // argument can never carry an entry here, so gating every
-                // argument costs nothing and cannot miss a builtin.
+                // operands through. A bigint argument is exactly what those builtins
+                // decode with fRequireMinimal on chain. The only ByteString with an
+                // entry here is the bound preimage, which the gate skips, so gating
+                // every argument costs nothing and cannot miss a builtin.
                 // `pack` is exempt (#320): it opens with OP_BIN2NUM, which
                 // normalises.
                 if (!"pack".equals(func)) {
@@ -1077,7 +1077,8 @@ public final class AnfInterpreter {
                 }
                 if (realCrypto != null && "checkPreimage".equals(func)) {
                     Object preimage = argVals.isEmpty() ? null : argVals.get(0);
-                    return checkBoundPreimage(preimage, realCrypto, methodName, bindingName);
+                    boolean bound = !argNames.isEmpty() && scriptBytes.containsKey(argNames.get(0));
+                    return checkBoundPreimage(preimage, bound, realCrypto, methodName, bindingName);
                 }
                 if (realCrypto != null && !argVals.isEmpty()
                     && ("checkSig".equals(func) || "checkMultiSig".equals(func))) {
@@ -1184,7 +1185,7 @@ public final class AnfInterpreter {
                 // is also present.
                 if (realCrypto == null) return Boolean.TRUE;
                 String preRef = (String) value.get("preimage");
-                return checkBoundPreimage(env.get(preRef), realCrypto, methodName, bindingName);
+                return checkBoundPreimage(env.get(preRef), scriptBytes.containsKey(preRef), realCrypto, methodName, bindingName);
             }
             // bindPreimage has compared the state in the preimage with currentState.
             case "deserialize_state":
@@ -1663,7 +1664,8 @@ public final class AnfInterpreter {
         Map<String, byte[]> scriptBytes, String ref, Object val
     ) {
         byte[] raw = scriptBytes.get(ref);
-        if (raw == null) return;
+        // The bound preimage is a ByteString; a byte-op result is a BigInteger.
+        if (raw == null || !(val instanceof BigInteger)) return;
         if (!java.util.Arrays.equals(raw, MockCrypto.encodeScriptNumber(toBigInt(val)))) {
             throw new InterpreterException(
                 "non-minimally encoded script number: operand '" + ref + "' occupies "
@@ -2421,11 +2423,13 @@ public final class AnfInterpreter {
      * Refuse unless the scriptCode of every SigHashPreimage argument whose
      * hash256 is the sighash is this contract's: the state of the call, and the
      * code the artifact and {@code constructorArgs} give, from where the method
-     * checks that argument. Returns the preimage, or null.
+     * checks that argument. Each one gets an entry in {@code scriptBytes}, which
+     * follows the value through aliases, branches and helpers; no other
+     * ByteString has one. Returns the preimage, or null.
      */
     private static byte[] bindPreimage(
         OnChainCryptoContext ctx, List<Map<String, Object>> params, Map<String, Object> anf,
-        Map<String, Object> env, List<Object> constructorArgs, String methodName
+        Map<String, Object> env, List<Object> constructorArgs, String methodName, Map<String, byte[]> scriptBytes
     ) {
         byte[] bound = null;
         for (Map<String, Object> param : params) {
@@ -2438,6 +2442,7 @@ public final class AnfInterpreter {
             String tail = stateful ? "6a" + checkPreimageState(script, anf, env, methodName, name) : "";
             checkPreimageScript(script, tail, constructorArgs, ctx.artifact(), methodName, name);
             bound = toBytes(preimage);
+            scriptBytes.put(name, bound);
         }
         return bound;
     }
@@ -2493,15 +2498,16 @@ public final class AnfInterpreter {
     }
 
     /**
-     * {@code checkPreimage} on chain: false when the hash differs. A preimage
-     * that is no argument of the method was not compared with the contract's
-     * script.
+     * {@code checkPreimage} on chain: false when the hash differs. {@code bound}:
+     * the operand is an argument that {@link #bindPreimage} compared with the
+     * contract's script. Equal bytes from elsewhere are not enough: this check may
+     * cover another part of it.
      */
     private static boolean checkBoundPreimage(
-        Object preimage, RealCrypto realCrypto, String methodName, String bindingName
+        Object preimage, boolean bound, RealCrypto realCrypto, String methodName, String bindingName
     ) {
         if (!verifyPreimageReal(preimage, realCrypto.sighash())) return false;
-        if (realCrypto.preimage() == null) {
+        if (!bound) {
             throw new OnChainUnverifiableException(methodName, bindingName,
                 "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked");
         }

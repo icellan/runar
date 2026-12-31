@@ -239,6 +239,8 @@ keeps the script it was created with. This list is not complete.
 - Fixed: `checkSig` and `checkMultiSig` accepted a signature whose sighash byte differs from the sighash type of the
   preimage. A node refuses that spend; the mode now aborts. In a method without a preimage argument, such as P2PKH, the
   type is unknown and the byte is still not checked.
+- Fixed: `checkPreimage` accepted any value with the bytes of a checked preimage argument, such as one built in the method
+  body. A second check covers another part of the script, so each one must now take a checked argument.
 - Fixed: a readonly property took its value from the given state when it was there, so an assert or `checkSig` could pass
   with a value the script does not have. In this mode the initial value or constructor argument wins.
 - The shared vectors in `conformance/sdk-preimage/` come from transactions that `@bsv/sdk` `Spend` accepts.

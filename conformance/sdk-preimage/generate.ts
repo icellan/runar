@@ -132,6 +132,16 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
       name, method: 'checkedTwice', state: {}, refused: 'script', args: { preimage, again: preimage }, sighash: hash256(preimage),
     };
   };
+  const viaHelper = await spend('viaHelper', [5n, null]);
+  const separators = separatorOffsets(first.script);
+  const ownPart = separators.length - 2;
+  const assembledToo = (name: string, refused: Case['refused'], more: Partial<Case>): Case => {
+    const preimage = withScript(first.preimage, first.script.slice((separators[ownPart]! + 1) * 2));
+    return {
+      name, method: 'checkedAndAssembled', state: {}, refused, sighash: hash256(preimage),
+      args: { preimage, head: preimage.slice(0, 200), tail: preimage.slice(200) }, ...more,
+    };
+  };
   const twice = await spend('signedTwice', [null, null, null], false, constructorArgs, 2);
   const signedTwice = (name: string, type1: string, type2: string, refused: Case['refused']): Case => {
     const sig = sign(twice.preimage);
@@ -157,6 +167,11 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
         args: { note: copied.preimage, preimage: copied.preimage } },
       both('two preimage arguments, both with the script of the first check', parts[0]!),
       both('two preimage arguments, both with the script of the second check', parts[1]!),
+      make('the preimage argument is checked under other names', 'viaHelper', 5n, viaHelper.preimage, null),
+      assembledToo('an argument is checked, then an assembled preimage; the artifact records no part', 'build', {}),
+      assembledToo('an argument is checked, then an assembled preimage; the artifact records the part of the argument', 'argument', {
+        scriptCodeParams: [{ method: 'checkedAndAssembled', param: 'preimage', separator: ownPart }],
+      }),
       { ...make('the state holds another value of a readonly property', 'first', 5n, first.preimage, null), state: { limit: 6n } },
       { ...make('the state holds a readonly property that only that value satisfies', 'first', 6n, first.preimage, 'assert'),
         state: { limit: 6n } },

@@ -773,7 +773,7 @@ fn runMethod(
     // F-0161 (N1): no stale non-numeric-read flag from an earlier call.
     non_numeric_read = false;
     (bound: {
-        if (real_crypto) |rc| bindPreimage(arena_alloc, &strict_ctx_storage, rc, meth, anf, &env, constructor_args) catch |err| break :bound err;
+        if (real_crypto) |rc| bindPreimage(arena_alloc, &strict_ctx_storage, rc, meth, anf, &env, constructor_args, &script_bytes_map) catch |err| break :bound err;
         break :bound evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx);
     }) catch |err| {
         // On strict-mode AssertionFailure, populate the caller-supplied
@@ -1111,11 +1111,10 @@ fn evalNode(
             }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-            // operands through. Only a NUMERIC byte-op result ever carries
-            // threaded bytes, and a bigint argument is exactly what those
-            // builtins decode with fRequireMinimal on chain — a ByteString
-            // argument can never carry an entry here, so gating every argument
-            // costs nothing and cannot miss a builtin.
+            // operands through. A bigint argument is exactly what those builtins
+            // decode with fRequireMinimal on chain. The only ByteString with an
+            // entry here is the bound preimage, which the gate skips, so gating
+            // every argument costs nothing and cannot miss a builtin.
             // `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
             if (!std.mem.eql(u8, c.func, "pack")) for (c.args) |arg_ref| {
                 try assertMinimalNumericOperand(eval_ctx, arg_ref, env.get(arg_ref) orelse anf_none);
@@ -1179,7 +1178,8 @@ fn evalNode(
                 }
             }
             if (real_crypto != null and std.mem.eql(u8, c.func, "checkPreimage")) {
-                return checkBoundPreimage(allocator, strict_ctx.?, getArg(c.args, 0, env));
+                const bound = c.args.len > 0 and eval_ctx.script_bytes.contains(c.args[0]);
+                return checkBoundPreimage(allocator, strict_ctx.?, getArg(c.args, 0, env), bound);
             }
             if (std.mem.eql(u8, c.func, "checkSig") or std.mem.eql(u8, c.func, "checkMultiSig")) {
                 if (strict_ctx) |sc| if (!signatureTypesMatch(getArg(c.args, 0, env), sc.preimage)) return error.ScriptNumberError;
@@ -1372,7 +1372,7 @@ fn evalNode(
         .check_preimage => |cp| {
             const ctx = strict_ctx orelse return .{ .boolean = true };
             if (ctx.real_crypto == null) return .{ .boolean = true };
-            return checkBoundPreimage(allocator, ctx, env.get(cp.preimage) orelse anf_none);
+            return checkBoundPreimage(allocator, ctx, env.get(cp.preimage) orelse anf_none, eval_ctx.script_bytes.contains(cp.preimage));
         },
         // `bindPreimage` has compared the state in the preimage with
         // `current_state`.
@@ -1696,6 +1696,8 @@ fn isNumericConsumerOp(op: []const u8) bool {
 /// the UTXO permanently unspendable.
 fn assertMinimalNumericOperand(eval_ctx: EvalCtx, ref: []const u8, val: ANFValue) error{ScriptNumberError}!void {
     const raw = eval_ctx.script_bytes.get(ref) orelse return;
+    // The bound preimage: a ByteString, not a script number.
+    if (val == .bytes) return;
     var buf: [9]u8 = undefined;
     const minimal = scriptNumEncode(toInt(val), &buf);
     if (!std.mem.eql(u8, raw, minimal)) return error.ScriptNumberError;
@@ -2861,7 +2863,9 @@ fn scriptCodeScript(script_code: []const u8) ?[]const u8 {
 /// Refuse unless the scriptCode of every SigHashPreimage argument whose hash256 is
 /// the sighash is this contract's: the state of the call, and the code the
 /// artifact and `constructor_args` give, from where the method checks that
-/// argument.
+/// argument. Each one gets an entry in `script_bytes`, which follows the value
+/// through aliases, branches and helpers; no other ByteString has one. `allocator`
+/// is an arena.
 fn bindPreimage(
     allocator: std.mem.Allocator,
     ctx: *StrictCtx,
@@ -2870,6 +2874,7 @@ fn bindPreimage(
     anf: *const ANFProgram,
     env: *const std.StringHashMap(ANFValue),
     constructor_args: []const ANFValue,
+    script_bytes: *std.StringHashMap([]const u8),
 ) error{ OutOfMemory, ScriptNumberError, AssertionFailure }!void {
     for (method.params) |param| {
         if (!std.mem.eql(u8, param.type_name, "SigHashPreimage")) continue;
@@ -2897,6 +2902,9 @@ fn bindPreimage(
         if (script == null or !std.ascii.eqlIgnoreCase(script.?, expected)) return error.AssertionFailure;
         ctx.refusal = "";
         ctx.preimage = preimage.bytes;
+        const raw = try allocator.alloc(u8, preimage.bytes.len / 2);
+        for (raw, 0..) |*byte, i| byte.* = hexByteDecode(preimage.bytes[i * 2], preimage.bytes[i * 2 + 1]);
+        try script_bytes.put(param.name, raw);
     }
 }
 
@@ -2940,11 +2948,12 @@ fn signatureTypesMatch(sigs: ANFValue, preimage: ?[]const u8) bool {
     }
 }
 
-/// `checkPreimage` on chain: false when the hash differs. A preimage that is no
-/// argument of the method was not compared with the contract's script.
-fn checkBoundPreimage(allocator: std.mem.Allocator, ctx: *StrictCtx, preimage: ANFValue) error{AssertionFailure}!ANFValue {
+/// `checkPreimage` on chain: false when the hash differs. `bound`: the operand is
+/// an argument that `bindPreimage` compared with the contract's script. Equal bytes
+/// from elsewhere are not enough: this check may cover another part of it.
+fn checkBoundPreimage(allocator: std.mem.Allocator, ctx: *StrictCtx, preimage: ANFValue, bound: bool) error{AssertionFailure}!ANFValue {
     if (!verifyPreimageReal(allocator, preimage, ctx.real_crypto.?.sighash)) return .{ .boolean = false };
-    if (ctx.preimage == null) {
+    if (!bound) {
         ctx.refusal = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
         return error.AssertionFailure;
     }

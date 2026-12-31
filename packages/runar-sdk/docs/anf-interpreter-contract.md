@@ -164,9 +164,10 @@ locking script, only the on-chain VM catches it.
     aborts `checkSig` and `checkMultiSig`. ECDSA alone does not see that byte. In
     a method without a preimage argument, such as P2PKH, the type of the digest is
     unknown and the byte is not checked;
-  - a `checkPreimage` of a preimage that is no `SigHashPreimage` argument of the
-    method, such as one built in the method body, is refused: only those
-    arguments are compared;
+  - the operand of every `checkPreimage` must be such an argument, directly or
+    through a local, a branch or a private helper. Another value with the same
+    bytes, such as one built in the method body, is refused: that check may cover
+    another part of the script;
   - a method that creates a continuation is refused at the compiler's final
     hashOutputs check. The interpreter cannot rebuild the continuation scripts,
     and it does not skip the check. Terminal methods run to the end.
@@ -215,6 +216,10 @@ sees the operand's true — possibly NON-minimal — width instead of re-derivin
 it from the numeric value. `2 << 8` leaves a 1-byte `0x00` on the stack; the
 minimal encoding of `0` is zero bytes, and `OP_AND`/`OP_OR`/`OP_XOR` abort on a
 width mismatch.
+
+In on-chain mode the map also holds an entry for each preimage argument that was
+compared with the contract's script. `checkPreimage` accepts an operand only if
+it has an entry. The numeric operand gate skips ByteStrings.
 
 Five ANF kinds produce a name whose value IS another binding's stack slot. The
 side-map entry MUST follow the value across each of them, and MUST be CLEARED

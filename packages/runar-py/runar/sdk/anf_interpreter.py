@@ -284,12 +284,18 @@ def _check_preimage_script(preimage_val: Any, state: Optional[bytes], constructo
         )
 
 
+class _BoundPreimage(bytes):
+    """The ``script_bytes`` entry of a preimage argument that ``_bind_preimage``
+    has checked. It is a ByteString, never a script number."""
+
+
 def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str, Any],
-                   constructor_args: list) -> None:
+                   constructor_args: list, script_bytes: Dict[str, bytes]) -> None:
     """Refuse unless the scriptCode of every SigHashPreimage argument whose
     hash256 is the sighash is this contract's: the state of the call, and the
     code the artifact and ``constructor_args`` give, from where the method checks
-    that argument."""
+    that argument. Each one gets an entry in ``script_bytes``, which follows the
+    value through aliases, branches and helpers."""
     for param in method.get('params', []):
         name = param['name']
         if param.get('type') != 'SigHashPreimage' or not _verify_preimage(env.get(name), strict.real_crypto.sighash):
@@ -298,6 +304,7 @@ def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str,
         state = _check_preimage_state(env[name], anf, env, strict, name) if has_state else None
         _check_preimage_script(env[name], state, constructor_args, strict, name)
         strict.preimage = _to_byte_array(env[name])
+        script_bytes[name] = _BoundPreimage(strict.preimage)
 
 
 def _check_signature_types(func: str, sigs: Any, preimage: Optional[bytes]) -> None:
@@ -316,13 +323,14 @@ def _check_signature_types(func: str, sigs: Any, preimage: Optional[bytes]) -> N
             )
 
 
-def _check_bound_preimage(preimage_val: Any, strict: '_StrictCtx', binding_name: str) -> bool:
-    """``checkPreimage`` on chain: ``False`` when the hash differs. A preimage
-    that is no argument of the method was not compared with the contract's
-    script."""
+def _check_bound_preimage(preimage_val: Any, bound: bool, strict: '_StrictCtx', binding_name: str) -> bool:
+    """``checkPreimage`` on chain: ``False`` when the hash differs. ``bound``: the
+    operand is an argument that ``_bind_preimage`` compared with the contract's
+    script. Equal bytes from elsewhere are not enough: this check may cover
+    another part of it."""
     if not _verify_preimage(preimage_val, strict.real_crypto.sighash):
         return False
-    if strict.preimage is None:
+    if not bound:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name,
             'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
@@ -937,19 +945,20 @@ def _run_method(
     # both prologue asserts for real, unchanged). Each _StrictCtx is
     # freshly constructed per top-level call (execute_strict et al.), so
     # mutating it here is safe.
+    script_bytes: Dict[str, bytes] = {}
     if strict is not None and strict.real_crypto is None:
         strict.mocked_prologue_asserts = _detect_auto_injected_prologue_asserts(
             method.get('body', []),
         )
     elif strict is not None:
-        _bind_preimage(strict, method, anf, env, constructor_args)
+        _bind_preimage(strict, method, anf, env, constructor_args, script_bytes)
 
     # Walk bindings. In strict mode an AssertionFailureError raised from any
     # nested if/loop/private-method call propagates up out of this function
     # to the caller — there is no special unwind logic needed in Python.
     _eval_bindings(
         method.get('body', []), env, state_delta, data_outputs, raw_outputs,
-        anf, strict, intent, state_outputs, ordered_outputs=ordered_outputs,
+        anf, strict, intent, state_outputs, script_bytes=script_bytes, ordered_outputs=ordered_outputs,
     )
 
     return {**current_state, **state_delta}, data_outputs, raw_outputs
@@ -1240,9 +1249,9 @@ def _eval_value(
         # `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its operands
         # through. Only a NUMERIC byte-op result ever carries threaded bytes,
         # and a bigint argument is exactly what those builtins decode with
-        # fRequireMinimal on chain -- a ByteString argument can never carry an
-        # entry here, so gating every argument costs nothing and cannot miss a
-        # builtin.
+        # fRequireMinimal on chain -- the only ByteString with an entry here is
+        # the bound preimage, which the gate skips, so gating every argument
+        # costs nothing and cannot miss a builtin.
         # `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
         if value.get('func') != 'pack':
             for arg_ref in value.get('args', []):
@@ -1262,7 +1271,10 @@ def _eval_value(
             return None
         real_crypto = strict.real_crypto if strict is not None else None
         if real_crypto is not None and value.get('func') == 'checkPreimage':
-            return _check_bound_preimage(call_args[0] if call_args else None, strict, binding_name)
+            return _check_bound_preimage(
+                call_args[0] if call_args else None, bool(call_args) and value['args'][0] in script_bytes,
+                strict, binding_name,
+            )
         if strict is not None and value.get('func') in ('checkSig', 'checkMultiSig'):
             _check_signature_types(value['func'], call_args[0] if call_args else None, strict.preimage)
         return _eval_call(
@@ -1447,7 +1459,8 @@ def _eval_value(
     if kind == 'check_preimage':
         if strict is None or strict.real_crypto is None:
             return True
-        return _check_bound_preimage(env.get(value.get('preimage', '')), strict, binding_name)
+        ref = value.get('preimage', '')
+        return _check_bound_preimage(env.get(ref), ref in script_bytes, strict, binding_name)
     # ``_bind_preimage`` has compared the state in the preimage with current_state.
     if kind in ('deserialize_state', 'get_state_script'):
         return None
@@ -2341,7 +2354,7 @@ def _assert_minimal_numeric_operand(
         ValueError: mirroring the other opcode-abort helpers in this module.
     """
     raw = script_bytes.get(ref)
-    if raw is None:
+    if raw is None or isinstance(raw, _BoundPreimage):
         return
     decoded = _bin2num_int(raw.hex())
     minimal = _snum_encode(decoded)

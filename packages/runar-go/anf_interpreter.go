@@ -771,7 +771,7 @@ func runMethod(
 	if strict != nil && strict.realCrypto == nil {
 		strict.mockedPrologueAsserts = anfDetectAutoInjectedPrologueAsserts(method.Body)
 	} else if strict != nil {
-		anfBindPreimage(strict, method, anf, env, constructorArgs)
+		anfBindPreimage(strict, method, anf, env, constructorArgs, scriptBytes)
 	}
 	anfEvalBindings(anf, method.Body, env, stateDelta, &dataOutputs, &rawOutputs, orderedOutputs, strict, fixture, scriptBytes)
 
@@ -945,11 +945,10 @@ func anfEvalValue(
 		}
 		// The single funnel every numeric builtin (`abs`, `min`, `max`,
 		// `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-		// operands through. Only a NUMERIC byte-op result ever carries
-		// threaded bytes, and a bigint-typed argument is exactly what those
-		// builtins decode with fRequireMinimal on chain — a ByteString
-		// argument can never carry an entry here, so gating every argument
-		// costs nothing and cannot miss a builtin.
+		// operands through. A bigint argument is exactly what those builtins
+		// decode with fRequireMinimal on chain. The only ByteString with an
+		// entry here is the bound preimage, which the gate skips, so gating
+		// every argument costs nothing and cannot miss a builtin.
 		// `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
 		if funcName != "pack" {
 			for _, name := range argNames {
@@ -974,10 +973,12 @@ func anfEvalValue(
 		}
 		if rc != nil && funcName == "checkPreimage" {
 			var pre interface{}
+			bound := false
 			if len(argVals) > 0 {
 				pre = argVals[0]
+				_, bound = scriptBytes[argNames[0]]
 			}
-			return anfCheckBoundPreimage(pre, strict, bindingName)
+			return anfCheckBoundPreimage(pre, bound, strict, bindingName)
 		}
 		if rc != nil && len(argVals) > 0 && (funcName == "checkSig" || funcName == "checkMultiSig") {
 			anfCheckSignatureTypes(funcName, argVals[0], strict.preimage)
@@ -1258,7 +1259,8 @@ func anfEvalValue(
 			return true
 		}
 		preRef, _ := value["preimage"].(string)
-		return anfCheckBoundPreimage(env[preRef], strict, bindingName)
+		_, bound := scriptBytes[preRef]
+		return anfCheckBoundPreimage(env[preRef], bound, strict, bindingName)
 
 	// On-chain-only operations — skip. anfBindPreimage has compared the state in
 	// the preimage with currentState.
@@ -2248,8 +2250,9 @@ func anfScriptCodeScript(scriptCode []byte) (string, bool) {
 // anfBindPreimage refuses unless the scriptCode of every SigHashPreimage argument
 // whose hash256 is the sighash is this contract's: the state of the call, and
 // the code that the artifact and constructorArgs give, from where the method
-// checks that argument.
-func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env map[string]interface{}, constructorArgs []interface{}) {
+// checks that argument. Each one gets an entry in scriptBytes, which follows the
+// value through aliases, branches and helpers; no other ByteString has one.
+func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env map[string]interface{}, constructorArgs []interface{}, scriptBytes map[string][]byte) {
 	for _, param := range method.Params {
 		preimage := env[param.Name]
 		if param.Type != "SigHashPreimage" || !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
@@ -2265,6 +2268,7 @@ func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env 
 		}
 		anfCheckPreimageScript(script, tail, constructorArgs, strict, param.Name)
 		strict.preimage = anfToHexBytes(preimage)
+		scriptBytes[param.Name] = strict.preimage
 	}
 }
 
@@ -2325,13 +2329,14 @@ func anfCheckSignatureTypes(funcName string, sigs interface{}, preimage []byte) 
 }
 
 // anfCheckBoundPreimage is checkPreimage on chain: false when the hash differs.
-// A preimage that is no argument of the method was not compared with the
-// contract's script.
-func anfCheckBoundPreimage(preimage interface{}, strict *strictCtx, bindingName string) bool {
+// bound: the operand is an argument that anfBindPreimage compared with the
+// contract's script. Equal bytes from elsewhere are not enough: this check may
+// cover another part of it.
+func anfCheckBoundPreimage(preimage interface{}, bound bool, strict *strictCtx, bindingName string) bool {
 	if !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
 		return false
 	}
-	if strict.preimage == nil {
+	if !bound {
 		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName,
 			Reason: "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked"})
 	}
@@ -2808,6 +2813,10 @@ func anfAssertMinimalNumericOperand(
 ) {
 	raw, ok := scriptBytes[name]
 	if !ok {
+		return
+	}
+	// The bound preimage is a ByteString; a byte-op result is a *big.Int.
+	if _, isNumber := env[name].(*big.Int); !isNumber {
 		return
 	}
 	minimal := anfScriptNumEncode(anfBin2numBigInt(hex.EncodeToString(raw)))

@@ -1075,7 +1075,7 @@ fn run_method(
         if c.real_crypto.is_none() {
             c.mocked_prologue_asserts = detect_auto_injected_prologue_asserts(&method.body);
         } else {
-            c.preimage = bind_preimage(c, method, anf, &env, constructor_args)?;
+            c.preimage = bind_preimage(c, method, anf, &env, constructor_args, &mut script_bytes)?;
         }
     }
     let effective_strict: Option<&StrictCtx> = strict_with_prologue.as_ref();
@@ -1392,11 +1392,10 @@ fn eval_value(
             }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-            // operands through. Only a NUMERIC byte-op result ever carries
-            // threaded bytes, and a bigint argument is exactly what those
-            // builtins decode with fRequireMinimal on chain — a ByteString
-            // argument can never carry an entry here, so gating every argument
-            // costs nothing and cannot miss a builtin.
+            // operands through. A bigint argument is exactly what those builtins
+            // decode with fRequireMinimal on chain. The only ByteString with an
+            // entry here is the bound preimage, which the gate skips, so gating
+            // every argument costs nothing and cannot miss a builtin.
             // `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
             for (name, arg) in arg_names.iter().zip(args.iter()).filter(|_| func != "pack") {
                 if assert_minimal_numeric_operand(script_bytes, name, arg).is_err() {
@@ -1494,7 +1493,8 @@ fn eval_value(
             }
             let real_crypto = strict.and_then(|c| c.real_crypto.as_ref());
             if let Some(rc) = real_crypto.filter(|_| func == "checkPreimage") {
-                return check_bound_preimage(args.first(), rc, strict, binding_name);
+                let bound = arg_names.first().is_some_and(|n| script_bytes.contains_key(n));
+                return check_bound_preimage(args.first(), bound, rc, strict, binding_name);
             }
             if matches!(func.as_str(), "checkSig" | "checkMultiSig")
                 && !signature_types_match(args.first(), strict.and_then(|c| c.preimage.as_deref()))
@@ -1846,7 +1846,11 @@ fn eval_value(
         // split, regardless of whether a witness context is also present.
         "check_preimage" => {
             match strict.and_then(|c| c.real_crypto.as_ref()) {
-                Some(rc) => check_bound_preimage(env.get(&str_field(value, "preimage")), rc, strict, binding_name)?,
+                Some(rc) => {
+                    let preimage = str_field(value, "preimage");
+                    let bound = script_bytes.contains_key(&preimage);
+                    check_bound_preimage(env.get(&preimage), bound, rc, strict, binding_name)?
+                }
                 None => Val::Bool(true),
             }
         }
@@ -1982,13 +1986,16 @@ fn script_code_script(script_code: &[u8]) -> Option<String> {
 /// Refuse unless the scriptCode of every SigHashPreimage argument whose hash256
 /// is the sighash is this contract's: the state of the call, and the code the
 /// artifact and `constructor_args` give, from where the method checks that
-/// argument. Returns the preimage.
+/// argument. Each one gets an entry in `script_bytes`, which follows the value
+/// through aliases, branches and helpers; no other ByteString has one. Returns the
+/// preimage.
 fn bind_preimage(
     strict: &StrictCtx,
     method: &ANFMethod,
     anf: &ANFProgram,
     env: &HashMap<String, Val>,
     constructor_args: &[SdkValue],
+    script_bytes: &mut HashMap<String, Vec<u8>>,
 ) -> Result<Option<Vec<u8>>, AssertionFailureError> {
     let Some(rc) = strict.real_crypto.as_ref() else { return Ok(None) };
     let mut bound = None;
@@ -2005,6 +2012,7 @@ fn bind_preimage(
         };
         check().map_err(|r| on_chain_refusal(Some(strict), &param.name, r))?;
         bound = val_to_bytes(preimage);
+        script_bytes.extend(bound.clone().map(|bytes| (param.name.clone(), bytes)));
     }
     Ok(bound)
 }
@@ -2059,10 +2067,12 @@ fn signature_types_match(sigs: Option<&Val>, preimage: Option<&[u8]>) -> bool {
     })
 }
 
-/// `checkPreimage` on chain: false when the hash differs. A preimage that is no
-/// argument of the method was not compared with the contract's script.
+/// `checkPreimage` on chain: false when the hash differs. `bound`: the operand is
+/// an argument that `bind_preimage` compared with the contract's script. Equal
+/// bytes from elsewhere are not enough: this check may cover another part of it.
 fn check_bound_preimage(
     preimage: Option<&Val>,
+    bound: bool,
     rc: &OnChainCryptoContext,
     strict: Option<&StrictCtx>,
     binding_name: &str,
@@ -2070,7 +2080,7 @@ fn check_bound_preimage(
     if !preimage.is_some_and(|p| verify_preimage_real(p, &rc.sighash)) {
         return Ok(Val::Bool(false));
     }
-    if !strict.is_some_and(|c| c.preimage.is_some()) {
+    if !bound {
         let reason = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
         return Err(on_chain_refusal(strict, binding_name, reason.to_string()));
     }
@@ -2490,6 +2500,8 @@ fn assert_minimal_numeric_operand(
     val: &Val,
 ) -> Result<(), ()> {
     match script_bytes.get(name) {
+        // The bound preimage: a ByteString, not a script number.
+        Some(_) if val.is_bytes() => Ok(()),
         Some(raw) if raw.as_slice() != encode_script_num(val.to_i64()).as_slice() => Err(()),
         _ => Ok(()),
     }
