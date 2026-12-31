@@ -1079,6 +1079,26 @@ theorem minimalIf_52_63_51_68_rejected_strictAll :
     scriptAcceptsClean (runBsvConsensusBytes envV1 (ByteArray.mk #[0x52, 0x63, 0x51, 0x68]) { stack := [], altstack := [] }) = true := by
   decide +kernel
 
+/-- **Wave 95 (Audit F6) Regression 14 (`OP_EQUAL` → `OP_BIN2NUM`, Chronicle v2 `NULLDUMMY`, BSV `CLEANSTACK`, `SIGPUSHONLY`):**
+Kernel-verified regressions matching `bsvs` (`sv` + `teranode`) / `bitcoin-sv v1.2.3`:
+1. `51` / `51 87 81` (`OP_1 OP_EQUAL OP_BIN2NUM`) accepts cleanly at `nVersion = 1` (`.vBool true` decodes to `1`).
+2. `51` / `00 00 ae` (non-empty dummy in 0-of-0 `OP_CHECKMULTISIG`) is REJECTED at `nVersion = 1` and ACCEPTED at Chronicle `nVersion = 2`.
+3. `51` / `6b 51` (non-empty altstack, 1 truthy item on main stack) is ACCEPTED by BSV `scriptAcceptsBsv true` at `nVersion = 1`, while stricter compiler `scriptAcceptsClean` rejects it.
+4. `51` / `51` (2 items on main stack) is ACCEPTED by BSV `scriptAcceptsBsv false` at Chronicle `nVersion = 2`.
+5. `51 51 93` (executable `OP_ADD` in scriptSig) is REJECTED by `checkSigPushOnlyBytes`. -/
+theorem audit_f6_five_bsvs_regressions :
+    let envV1 : BsvConsensusEnv := { sampleConsensusEnv with flags := BsvExecFlags.nVersion1 }
+    let envV2 : BsvConsensusEnv := { sampleConsensusEnv with flags := BsvExecFlags.nVersion2 }
+    let s1 : StackState := { stack := [.vBigint 1], altstack := [] }
+    scriptAcceptsBsv true (runBsvConsensusBytes envV1 (ByteArray.mk #[0x51, 0x87, 0x81]) s1) = true ∧
+    scriptAcceptsBsv true (runBsvConsensusBytes envV1 (ByteArray.mk #[0x00, 0x00, 0xae]) s1) = false ∧
+    scriptAcceptsBsv false (runBsvConsensusBytes envV2 (ByteArray.mk #[0x00, 0x00, 0xae]) s1) = true ∧
+    scriptAcceptsBsv true (runBsvConsensusBytes envV1 (ByteArray.mk #[0x6b, 0x51]) s1) = true ∧
+    scriptAcceptsClean (runBsvConsensusBytes envV1 (ByteArray.mk #[0x6b, 0x51]) s1) = false ∧
+    scriptAcceptsBsv false (runBsvConsensusBytes envV2 (ByteArray.mk #[0x51]) s1) = true ∧
+    checkSigPushOnlyBytes (ByteArray.mk #[0x51, 0x51, 0x93]) = false := by
+  decide +kernel
+
 /-! ## Part 3: Trace-Level Consensus Alignment & Direct Equivalence Proof -/
 
 /-- Exact single-opcode alignment condition between `runBsvConsensusOpcode env op s` and

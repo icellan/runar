@@ -1496,6 +1496,9 @@ structure ConcreteSpendExport where
   unlockBytes : ByteArray
   expectValid : Bool
   consensus : Bool := false
+  /-- Optional real prevout locking scripts for inputs `1, 2, ...` (index `k - 1` → input `k`).
+  When omitted, falls back to `OP_TRUE` (`51`) for synthetic companion inputs. -/
+  extraPrevoutScripts : List ByteArray := []
 
 private def cwHexDigit (n : Nat) : Char :=
   if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
@@ -1522,7 +1525,11 @@ def ConcreteSpendExport.toBsvsJsonl (e : ConcreteSpendExport) : String :=
     | [] => []
     | inp :: rest =>
         let txidDisp := cwBytesToHex (reverseBytes inp.prevTxid)
-        let lockHex := if idx == 0 then cwBytesToHex e.deployedBytes else "51"
+        let lockHex :=
+          if idx == 0 then cwBytesToHex e.deployedBytes
+          else match e.extraPrevoutScripts[idx - 1]? with
+            | some bs => cwBytesToHex bs
+            | none => "51"
         let item :=
           s!"\{\"txid\":\"{txidDisp}\",\"vout\":{inp.prevVout.toNat},\"script\":\"{lockHex}\",\"satoshis\":{inp.prevSatoshis.toNat},\"height\":967896}"
         item :: fmtPrevouts (idx + 1) rest

@@ -334,7 +334,10 @@ private theorem runOpcode_frame_11 (code : String) (h11 : isArity11 code = true)
             have hEq : runOpcode "OP_BIN2NUM" { stack := Value.vBigint (Int.negSucc k) :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } =
                 .ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (Int.negSucc k))) := rfl
             rw [hEq, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
-    | vBool _ => cases hRun
+    | vBool b =>
+        have hEq : runOpcode "OP_BIN2NUM" { stack := Value.vBool b :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } =
+            .ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (if b then 1 else 0))) := rfl
+        rw [hEq, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
     | vThis => cases hRun
 
 private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)

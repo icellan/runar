@@ -63,6 +63,16 @@ def checkStatefulMethodLowSFuel (p : ANFProgram) (m : ANFMethod) : Bool :=
       validPushTxFlagByteB (pushTxFlagByte sp.flag) &&
       checkStatefulMethodFullFuel p m
 
+/-- Wave 95 (F7): Binding-variant-parametric check that a public method `m` is a valid
+`OP_PUSH_TX` stateful method (`bv = .lowS` or `bv = .all`) passing `checkStatefulMethodFull`. -/
+def checkStatefulMethodFor (bv : BindingVariant) (p : ANFProgram) (m : ANFMethod) : Bool :=
+  match splitStatefulBody m.body with
+  | none => false
+  | some sp =>
+      (sp.bv == bv) &&
+      validPushTxFlagByteB (pushTxFlagByte sp.flag) &&
+      checkStatefulMethodFull p m
+
 /-- Decidable check that a public method `m` is a valid low-S `OP_PUSH_TX` stateful
 method passing `checkStatefulMethodFull` with a valid 1-byte sighash flag push. -/
 def checkStatefulMethodLowS (p : ANFProgram) (m : ANFMethod) : Bool :=

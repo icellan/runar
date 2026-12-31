@@ -737,10 +737,11 @@ def BsvExecFlags.nVersion1 : BsvExecFlags :=
   { requireNullFail := true, requireNullDummy := true, requireMinimalNum := true,
     requireMinimalPush := true, requireMinimalIf := false, postGenesis := true }
 
-/-- Post-Genesis BSV execution flags for `nVersion = 2` (Chronicle) transactions, where
-`@bsv/sdk` and `go-sdk` relax `MINIMALDATA` checks while retaining `NULLFAIL` + `NULLDUMMY`. -/
+/-- Post-Genesis BSV execution flags for `nVersion = 2` (Chronicle) transactions:
+per `bitcoin-sv v1.2.3` (`interpreter.cpp:1491-1497, 1664-1669`), Chronicle `nVersion > 1`
+relaxes non-malleability gates (`MINIMALDATA`, `NULLDUMMY`, `NULLFAIL`, and `LOW_S`). -/
 def BsvExecFlags.nVersion2 : BsvExecFlags :=
-  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := false,
+  { requireNullFail := false, requireNullDummy := false, requireMinimalNum := false,
     requireMinimalPush := false, requireMinimalIf := false, postGenesis := true }
 
 /-- Permissive non-BIP-146 (`requireNullFail = false`) execution preset — distinct from BSV
@@ -998,6 +999,153 @@ theorem runOpsPostGenesis_noOpReturn_eq :
           | error e => simp [Except.map]
           | ok s' => exact runOpsPostGenesis_noOpReturn_eq rest s' hNo
 
+/-- **Wave 95 (Audit F6): Value Wire-Byte Representation Relation (`valWireBytes`):**
+Maps Lean's typed VM `Value` to its exact Bitcoin Script wire byte vector:
+- `.vBytes bs` / `.vOpaque bs` → `bs`
+- `.vBigint i` → `Stack.encodeMinimalLE i`
+- `.vBool true` → `#[0x01]`, `.vBool false` → `#[]` -/
+def valWireBytes : ANF.Eval.Value → Option ByteArray
+  | .vBytes bs  => some bs
+  | .vOpaque bs => some bs
+  | .vBigint i  => some (Stack.encodeMinimalLE i)
+  | .vBool true => some (ByteArray.mk #[0x01])
+  | .vBool false => some ByteArray.empty
+  | .vThis      => none
+
+/-- **Wave 95 (Audit F6): `OP_BIN2NUM` Wire-Byte Consistency Theorem:**
+For EVERY representable stack value `v` (`.vBytes`, `.vOpaque`, `.vBigint`, or `.vBool`),
+`runOpcode "OP_BIN2NUM"` decodes `v`'s exact Bitcoin Script wire byte vector via
+`Stack.decodeMinimalLE` — proving that booleans produced by `OP_EQUAL` / `OP_NUMEQUAL`
+(e.g., `51 87 81`) cross cleanly into numeric operations identically to BSV Script wire bytes. -/
+theorem opBin2Num_wire_consistent (v : ANF.Eval.Value) (wb : ByteArray) (rest : List ANF.Eval.Value)
+    (s : StackState) (hStk : s.stack = v :: rest) (hWire : valWireBytes v = some wb) :
+    runOpcode "OP_BIN2NUM" s =
+      .ok ({ s with stack := rest }.push (.vBigint (Stack.decodeMinimalLE wb))) := by
+  cases s with | mk stk alt outs prs pre =>
+  simp only at hStk; subst hStk
+  cases v with
+  | vBytes b =>
+      simp only [valWireBytes, Option.some.injEq] at hWire; subst hWire; rfl
+  | vOpaque b =>
+      simp only [valWireBytes, Option.some.injEq] at hWire; subst hWire; rfl
+  | vBigint i =>
+      simp only [valWireBytes, Option.some.injEq] at hWire; subst hWire
+      have hDec : Stack.decodeMinimalLE (Stack.encodeMinimalLE i) = i :=
+        decodeMinimalLE_encodeMinimalLE i
+      rw [hDec]
+      cases i with
+      | ofNat n =>
+          cases n with
+          | zero =>
+              have h0 : Stack.decodeMinimalLE ByteArray.empty = 0 := by decide +kernel
+              change Except.ok (({ stack := rest, altstack := alt, outputs := outs, props := prs, preimage := pre } : StackState).push (.vBigint (Stack.decodeMinimalLE ByteArray.empty))) = _
+              rw [h0]; rfl
+          | succ k => rfl
+      | negSucc k => rfl
+  | vBool b =>
+      cases b with
+      | true =>
+          simp only [valWireBytes, Option.some.injEq] at hWire; subst hWire
+          have h1 : Stack.decodeMinimalLE (ByteArray.mk #[0x01]) = 1 := by decide +kernel
+          rw [h1]; rfl
+      | false =>
+          simp only [valWireBytes, Option.some.injEq] at hWire; subst hWire
+          have h0 : Stack.decodeMinimalLE ByteArray.empty = 0 := by decide +kernel
+          rw [h0]; rfl
+  | vThis => simp [valWireBytes] at hWire
+
+/-- **Wave 95 (Audit F6): `SCRIPT_VERIFY_SIGPUSHONLY` Byte-Level Checker (`CScript::IsPushOnly`):**
+Matches `bitcoin-sv v1.2.3` `src/script/interpreter.cpp:2321-2333`: walks raw script bytes and
+accepts iff every instruction is a push opcode (`≤ 0x60 = OP_16`) with a complete payload.
+Rejects executable opcodes in `scriptSig` such as `51 51 93` (`OP_1 OP_1 OP_ADD`). -/
+def checkSigPushOnlyFuel : Nat → List UInt8 → Bool
+  | _, [] => true
+  | 0, _ :: _ => false
+  | fuel + 1, b :: rest =>
+      let n := b.toNat
+      if n == 0 then checkSigPushOnlyFuel fuel rest
+      else if n ≤ 75 then
+        if rest.length < n then false
+        else checkSigPushOnlyFuel fuel (rest.drop n)
+      else if n == 0x4c then
+        match rest with
+        | lenB :: r1 =>
+            let sz := lenB.toNat
+            if r1.length < sz then false
+            else checkSigPushOnlyFuel fuel (r1.drop sz)
+        | [] => false
+      else if n == 0x4d then
+        match rest with
+        | b0 :: b1 :: r2 =>
+            let sz := b0.toNat ||| (b1.toNat <<< 8)
+            if r2.length < sz then false
+            else checkSigPushOnlyFuel fuel (r2.drop sz)
+        | _ => false
+      else if n == 0x4e then
+        match rest with
+        | b0 :: b1 :: b2 :: b3 :: r4 =>
+            let sz := b0.toNat ||| (b1.toNat <<< 8) ||| (b2.toNat <<< 16) ||| (b3.toNat <<< 24)
+            if r4.length < sz then false
+            else checkSigPushOnlyFuel fuel (r4.drop sz)
+        | _ => false
+      else if n ≤ 0x60 then
+        -- OP_1NEGATE (0x4f), OP_RESERVED (0x50), OP_1..OP_16 (0x51..0x60)
+        checkSigPushOnlyFuel fuel rest
+      else
+        false
+
+def checkSigPushOnlyList (bs : List UInt8) : Bool :=
+  checkSigPushOnlyFuel (bs.length + 1) bs
+
+def checkSigPushOnlyBytes (bs : ByteArray) : Bool :=
+  checkSigPushOnlyList bs.toList
+
+#guard checkSigPushOnlyBytes (ByteArray.mk #[]) == true
+#guard checkSigPushOnlyBytes (ByteArray.mk #[0x53]) == true
+#guard checkSigPushOnlyBytes (ByteArray.mk #[0x51, 0x51, 0x93]) == false
+#guard checkSigPushOnlyBytes (ByteArray.mk #[0x01, 0x03]) == true
+#guard checkSigPushOnlyBytes (ByteArray.mk #[0x02, 0xaa]) == false
+
+/-- **Wave 95 (Audit F6): Version-Dependent, Main-Stack-Only BSV Script Acceptance (`scriptAcceptsBsv`):**
+Matches `bitcoin-sv v1.2.3` `src/script/interpreter.cpp:2430-2448`:
+- BSV `CLEANSTACK` checks ONLY the main stack (`stack.length == 1`, ignoring `altstack`),
+  and is enforced ONLY when `enforceCleanStack = true` (`enforceNonMalleability`, i.e., `nVersion ≤ 1` or pre-Chronicle).
+- At Chronicle `nVersion > 1` (`enforceCleanStack = false`), any non-empty main stack with a truthy top element accepts.
+- Distinct from Rúnar's stricter compiler invariant `scriptAcceptsClean` (`stack.length == 1 ∧ altstack == []`). -/
+def scriptAcceptsBsv (enforceCleanStack : Bool) : EvalResult StackState → Bool
+  | .ok s =>
+      match s.stack with
+      | v :: rest =>
+          (if enforceCleanStack then rest.isEmpty else true) &&
+          (Stack.Eval.asBool? v == some true)
+      | [] => false
+  | .error _ => false
+
+/-- Strict Rúnar `scriptAcceptsClean` implies `scriptAcceptsBsv enforceCleanStack` for EVERY
+`enforceCleanStack` (both `nVersion = 1` and Chronicle `nVersion > 1`). -/
+theorem scriptAcceptsClean_imp_scriptAcceptsBsv (enforceCleanStack : Bool)
+    (res : EvalResult StackState) (h : scriptAcceptsClean res = true) :
+    scriptAcceptsBsv enforceCleanStack res = true := by
+  cases res with
+  | error e => simp [scriptAcceptsClean] at h
+  | ok s =>
+      cases hStk : s.stack with
+      | nil => simp [scriptAcceptsClean, hStk] at h
+      | cons v rest =>
+          cases rest with
+          | nil =>
+              simp only [scriptAcceptsClean, hStk, List.length_singleton, beq_self_eq_true,
+                Bool.true_and, Bool.and_eq_true, Stack.Eval.topTruthy] at h
+              simp only [scriptAcceptsBsv, hStk, List.isEmpty_nil, ite_self, Bool.true_and]
+              cases hB : Stack.Eval.asBool? v with
+              | none => simp [hB] at h
+              | some b =>
+                  cases b with
+                  | false => simp [hB] at h
+                  | true => rfl
+          | cons _ _ =>
+              simp [scriptAcceptsClean, hStk] at h
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms runPostGenesisBytes_code_opReturn_state_eq
@@ -1005,6 +1153,8 @@ theorem runOpsPostGenesis_noOpReturn_eq :
 #audit_axioms encodeMinimalLE_isMinimalScriptNum
 #audit_axioms opBin2Num_normalizes_to_minimal
 #audit_axioms op0NotEqual_bytes_17_accepts
+#audit_axioms opBin2Num_wire_consistent
+#audit_axioms scriptAcceptsClean_imp_scriptAcceptsBsv
 #audit_axioms txBoundCheckSig_nullFail_rejects_nonempty_invalid
 #audit_axioms txBoundCheckSig_requires_forkId
 #audit_axioms txBoundCheckSig_agrees_with_base_when_bound

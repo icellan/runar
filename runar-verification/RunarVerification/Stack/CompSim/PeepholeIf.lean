@@ -4482,6 +4482,10 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                     simp only [Except.ok.injEq] at hRun; subst hRun
                     exact ⟨by simp [StackState.push, hs] at hLen ⊢; exact hLen,
                            allScalar_cons (t := .tInt) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
+                | vBool _ =>
+                    simp only [Except.ok.injEq] at hRun; subst hRun
+                    exact ⟨by simp [StackState.push, hs] at hLen ⊢; exact hLen,
+                           allScalar_cons (t := .tInt) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
                 | _ => cases hRun
       · by_cases hGe : d ≥ 1 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD

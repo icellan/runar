@@ -80,6 +80,7 @@ func runGoSdkSpend(unlockHex, lockHex string, txVersion uint32) (accepted bool, 
 			scriptflag.Bip16|
 				scriptflag.UTXOAfterGenesis|
 				scriptflag.EnableSighashForkID|
+				scriptflag.VerifySigPushOnly|
 				scriptflag.VerifyMinimalData|
 				scriptflag.VerifyCleanStack|
 				scriptflag.StrictMultiSig|

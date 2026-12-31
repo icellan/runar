@@ -243,6 +243,7 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_lowS
+  let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.compileHexSafe_complete_stateful_acceptAgreesClean_all
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_statelessArm_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_cf_sound
@@ -252,6 +253,7 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_dispatch_sound
   let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_dispatchNestedCall_sound
   let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_statefulLowS_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_statefulAll_sound
   let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_statefulDispatchLowS_sound
   let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape
   let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape
@@ -449,7 +451,7 @@ private def checkProgramCleanStackIter (p : ANFProgram) : Bool :=
     let ops := Pipeline.peepholeMethodOps (Stack.Lower.lowerMethod p.methods p.properties m).ops
     let pushTxBlob? :=
       match CompSim.splitStatefulBody m.body with
-      | some sp => some (Stack.Lower.checkPreimageBindingBytesFor sp.flag .lowS)
+      | some sp => some (Stack.Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
       | none => none
     match checkCleanStackOpsIterAux pushTxBlob? 64 ops (List.replicate m.params.length none) 0 with
     | some (stk', 0) => stk'.length == 1
@@ -1572,8 +1574,11 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
 def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
   let (baseOk, baseReports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
   let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
-  let reports := baseReports ++ [bvAllReport]
-  let allOk := baseOk && bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend
+  let bvLegacyReport := CompSim.BindingVariantAllProof.runBindingVariantAllLegacy0x41Witness
+  let reports := baseReports ++ [bvAllReport, bvLegacyReport]
+  let allOk := baseOk &&
+    bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend &&
+    bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend
   if jsonOut then
     let items := reports.map fun r =>
       s!"\{\"contract\":\"{jsonEscape r.contractName}\",\"acceptedValid\":{r.acceptedValid},\"rejectedBadSig\":{r.rejectedBadSig},\"rejectedBadSpend\":{r.rejectedBadSpend},\"compiledBytes\":{r.compiledBytes},\"deployedBytes\":{r.deployedBytes},\"detail\":\"{jsonEscape r.detail}\"}"
@@ -1595,16 +1600,25 @@ def runDumpConcreteWitnessesCmd : IO UInt32 := do
     IO.println e.toBsvsJsonl
   return 0
 
-/-- Wave 91: General-purpose BSV spend transaction verification verdict (`--verify-spend`). -/
+/-- Wave 91 + Wave 95 (Audit F6): General-purpose BSV spend transaction verification verdict
+(`--verify-spend`), cleanly separating whole-tx well-formedness (`txWellFormed`), BSV Script
+consensus validity (`acceptedBsv`), strict Rúnar compiler cleanliness (`acceptedClean`), and
+unlocking script push-only / minimaldata gates. -/
 structure SpendVerifyResult where
   name : String
   ok : Bool
+  txWellFormed : Bool
+  acceptedBsv : Bool
   acceptedClean : Bool
-  txVersion : Nat
+  txVersion : Int
   chronicle : Bool
   enforceNonMalleability : Bool
+  scriptSigPushOnly : Bool
   scriptSigMinimalData : Bool
   inputIndex : Nat
+  totalInputSatoshis : Nat
+  totalOutputSatoshis : Nat
+  feeSatoshis : Int
   lockingBytes : Nat
   unlockingBytes : Nat
   error : Option String
@@ -1614,17 +1628,24 @@ def SpendVerifyResult.toJson (r : SpendVerifyResult) : String :=
   let errJson := match r.error with
     | some e => s!"\"{jsonEscape e}\""
     | none => "null"
-  s!"\{\"schemaVersion\":2,\"mode\":\"verify-spend\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
+  s!"\{\"schemaVersion\":3,\"mode\":\"verify-spend\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"txWellFormed\":{r.txWellFormed},\"acceptedBsv\":{r.acceptedBsv},\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigPushOnly\":{r.scriptSigPushOnly},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"totalInputSatoshis\":{r.totalInputSatoshis},\"totalOutputSatoshis\":{r.totalOutputSatoshis},\"feeSatoshis\":{r.feeSatoshis},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
 
 deriving instance Repr for RunarVerification.ANF.Eval.EvalError
 
-/-- Wave 91: Verify an arbitrary user-supplied BSV spend transaction JSON specification
+private def parseIntField (j : Lean.Json) (k : String) : Except String Int := do
+  let v ← j.getObjVal? k
+  v.getInt?
+
+/-- Wave 91 + Wave 95 (Audit F6): Verify a user-supplied BSV spend transaction JSON specification
 under Lean's verified consensus VM (`runBsvConsensusBytes` + `ecdsaVerifyDerSecp256k1ForVersion`
-+ Chronicle `nVersion` gate + `CLEANSTACK`). -/
++ Chronicle signed 32-bit `nVersion` gate + `SCRIPT_VERIFY_SIGPUSHONLY` + version-dependent
+main-stack-only BSV `CLEANSTACK` + whole-tx well-formedness & value conservation). -/
 def verifySpendJson (specStr : String) : SpendVerifyResult :=
   let fail (nm msg : String) : SpendVerifyResult :=
-    { name := nm, ok := false, acceptedClean := false, txVersion := 0, chronicle := true,
-      enforceNonMalleability := true, scriptSigMinimalData := false, inputIndex := 0,
+    { name := nm, ok := false, txWellFormed := false, acceptedBsv := false, acceptedClean := false,
+      txVersion := 0, chronicle := true, enforceNonMalleability := true,
+      scriptSigPushOnly := false, scriptSigMinimalData := false, inputIndex := 0,
+      totalInputSatoshis := 0, totalOutputSatoshis := 0, feeSatoshis := 0,
       lockingBytes := 0, unlockingBytes := 0, error := some msg }
   match Lean.Json.parse specStr with
   | .error e => fail "<spend>" s!"JSON parse error: {e}"
@@ -1634,11 +1655,15 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
         | none => "<spend>"
       let parseRes : Except String SpendVerifyResult := do
         let txVer ← match getOptJsonField j "version" with
-          | some _ => parseNatField j "version"
+          | some _ => parseIntField j "version"
           | none => pure 1
+        if txVer < -2147483648 || txVer > 2147483647 then
+          throw s!"version {txVer} out of signed 32-bit wire range [-2147483648, 2147483647]"
         let locktime ← match getOptJsonField j "locktime" with
           | some _ => parseNatField j "locktime"
           | none => pure 0
+        if locktime > 4294967295 then
+          throw s!"locktime {locktime} out of uint32 wire range [0, 4294967295]"
         let inputIdx ← match getOptJsonField j "inputIndex" with
           | some _ => parseNatField j "inputIndex"
           | none => pure 0
@@ -1657,7 +1682,12 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
             | some bs => pure bs
             | none => throw "invalid unlockingScriptHex"
         let inputsArr ← (← j.getObjVal? "inputs").getArr?
+        if inputsArr.isEmpty then
+          throw "transaction must have at least one input"
+        if inputIdx ≥ inputsArr.size then
+          throw s!"inputIndex {inputIdx} out of bounds for {inputsArr.size} input(s)"
         let mut inputs : List CompSim.Bip143TxDerivation.TxInput := []
+        let mut totalIn : Nat := 0
         for item in inputsArr do
           let txidHex ← (← item.getObjVal? "prevTxid").getStr?
           let txidBytes ← match ANF.parseHex? (normalizeHex txidHex) with
@@ -1666,16 +1696,24 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
                 else throw s!"prevTxid must be 32 bytes, got {bs.size}"
             | none => throw s!"invalid prevTxid hex: {txidHex}"
           let vout ← parseNatField item "prevVout"
+          if vout > 4294967295 then
+            throw s!"prevVout {vout} out of uint32 wire range"
           let sats ← parseNatField item "prevSatoshis"
           let seq ← match getOptJsonField item "sequence" with
             | some _ => parseNatField item "sequence"
             | none => pure 0xffffffff
+          if seq > 4294967295 then
+            throw s!"sequence {seq} out of uint32 wire range"
+          totalIn := totalIn + sats
           inputs := inputs ++ [{
             prevTxid := txidBytes, prevVout := UInt32.ofNat vout,
             prevSatoshis := UInt64.ofNat sats, sequence := UInt32.ofNat seq
           }]
         let outputsArr ← (← j.getObjVal? "outputs").getArr?
+        if outputsArr.isEmpty then
+          throw "transaction must have at least one output"
         let mut outputs : List CompSim.Bip143TxDerivation.TxOutput := []
+        let mut totalOut : Nat := 0
         for item in outputsArr do
           let sats ← parseNatField item "satoshis"
           let spkHex ← (← item.getObjVal? "lockingScriptHex").getStr?
@@ -1685,18 +1723,37 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
             else match ANF.parseHex? nh with
               | some bs => pure bs
               | none => throw s!"invalid output lockingScriptHex: {spkHex}"
+          totalOut := totalOut + sats
           outputs := outputs ++ [{ satoshis := UInt64.ofNat sats, lockingScript := spkBytes }]
+        let fee : Int := Int.ofNat totalIn - Int.ofNat totalOut
+        if totalOut > totalIn then
+          throw s!"transaction outputs ({totalOut} sat) exceed inputs ({totalIn} sat)"
+        let txVerU32 : UInt32 :=
+          if txVer < 0 then UInt32.ofNat (txVer + 4294967296).toNat
+          else UInt32.ofNat txVer.toNat
         let tx : CompSim.Bip143TxDerivation.SpendingTx :=
-          { version := UInt32.ofNat txVer, inputs := inputs, outputs := outputs, locktime := UInt32.ofNat locktime }
-        let nonMall := CompSim.BindingVariantAllProof.enforceNonMalleability chronicle (Int.ofNat txVer)
-        let flags := CompSim.BindingVariantAllProof.bsvExecFlagsForTxVersion chronicle (Int.ofNat txVer)
-        let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion chronicle (Int.ofNat txVer)
+          { version := txVerU32, inputs := inputs, outputs := outputs, locktime := UInt32.ofNat locktime }
+        let nonMall := CompSim.BindingVariantAllProof.enforceNonMalleability chronicle txVer
+        let flags := CompSim.BindingVariantAllProof.bsvExecFlagsForTxVersion chronicle txVer
+        let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion chronicle txVer
+        let sigPushOnly := CompSim.BsvConsensusSemantics.checkSigPushOnlyBytes unlockBytes
         let sigMin := checkMinimalDataBytesFast unlockBytes
+        if !sigPushOnly then
+          return ({
+            name := nm, ok := false, txWellFormed := true, acceptedBsv := false, acceptedClean := false,
+            txVersion := txVer, chronicle := chronicle, enforceNonMalleability := nonMall,
+            scriptSigPushOnly := false, scriptSigMinimalData := sigMin,
+            inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
+            feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+            error := some "unlockingScriptHex failed SCRIPT_VERIFY_SIGPUSHONLY (non-push opcode in scriptSig)"
+          } : SpendVerifyResult)
         if nonMall && !sigMin then
           return ({
-            name := nm, ok := false, acceptedClean := false, txVersion := txVer,
-            chronicle := chronicle, enforceNonMalleability := nonMall, scriptSigMinimalData := false,
-            inputIndex := inputIdx, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+            name := nm, ok := false, txWellFormed := true, acceptedBsv := false, acceptedClean := false,
+            txVersion := txVer, chronicle := chronicle, enforceNonMalleability := nonMall,
+            scriptSigPushOnly := true, scriptSigMinimalData := false,
+            inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
+            feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
             error := some "unlockingScriptHex failed BIP-62 MINIMALDATA under nVersion <= 1"
           } : SpendVerifyResult)
         let env := CompSim.BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes verifier flags
@@ -1705,49 +1762,80 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
         match CompSim.BsvConsensusLifting.runBsvConsensusBytes env unlockBytes emptyState with
         | .error e =>
             return ({
-              name := nm, ok := false, acceptedClean := false, txVersion := txVer,
-              chronicle := chronicle, enforceNonMalleability := nonMall, scriptSigMinimalData := sigMin,
-              inputIndex := inputIdx, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+              name := nm, ok := false, txWellFormed := true, acceptedBsv := false, acceptedClean := false,
+              txVersion := txVer, chronicle := chronicle, enforceNonMalleability := nonMall,
+              scriptSigPushOnly := sigPushOnly, scriptSigMinimalData := sigMin,
+              inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
+              feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
               error := some s!"unlocking script execution failed: {reprStr e}"
             } : SpendVerifyResult)
         | .ok afterUnlock =>
             let lockRes := CompSim.BsvConsensusLifting.runBsvConsensusBytes env lockBytes { afterUnlock with altstack := [] }
+            let bsvOk := CompSim.BsvConsensusSemantics.scriptAcceptsBsv nonMall lockRes
             let cleanOk := CompSim.ConsensusHardening.scriptAcceptsClean lockRes
-            let err? := if cleanOk then none else match lockRes with
+            let err? := if bsvOk then none else match lockRes with
               | .error e => some s!"locking script execution failed: {reprStr e}"
-              | .ok st => some s!"CLEANSTACK / truthy check failed (stackHeight={st.stack.length}, altHeight={st.altstack.length})"
+              | .ok st => some s!"BSV CLEANSTACK / truthy check failed (stackHeight={st.stack.length}, altHeight={st.altstack.length})"
             return ({
-              name := nm, ok := cleanOk, acceptedClean := cleanOk, txVersion := txVer,
-              chronicle := chronicle, enforceNonMalleability := nonMall, scriptSigMinimalData := sigMin,
-              inputIndex := inputIdx, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+              name := nm, ok := bsvOk, txWellFormed := true, acceptedBsv := bsvOk, acceptedClean := cleanOk,
+              txVersion := txVer, chronicle := chronicle, enforceNonMalleability := nonMall,
+              scriptSigPushOnly := sigPushOnly, scriptSigMinimalData := sigMin,
+              inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
+              feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
               error := err?
             } : SpendVerifyResult)
       match parseRes with
       | .ok res => res
       | .error msg => fail nm msg
 
-/-- Built-in self-test for `--verify-spend` (Wave 91 + Wave 93):
-Checks BOTH `nVersion = 1` strict enforcement (accepts valid minimal spend, rejects non-minimal
-push in scriptSig) AND Chronicle `nVersion = 2` relaxation. -/
+/-- Built-in self-test for `--verify-spend` (Wave 91 + Wave 93 + Wave 95 Audit F6):
+Checks ALL 5 `bsvs` discrepancy regressions + 4 invalid-tx regressions + v1/v2 controls! -/
 private def runVerifySpendSelfChecks : Array String := Id.run do
   let mut errs : Array String := #[]
   let txid := "1111111111111111111111111111111111111111111111111111111111111111"
-  let v1Valid :=
-    "{\"name\":\"spend-v1-valid\",\"version\":1,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"53\"}"
-  let r1 := verifySpendJson v1Valid
-  if !r1.ok || !r1.acceptedClean || !r1.enforceNonMalleability then
+  let mkSpec (nm : String) (ver : Int) (uHex lHex : String) : String :=
+    "{\"name\":\"" ++ nm ++ "\",\"version\":" ++ toString ver ++
+    ",\"chronicle\":true,\"inputIndex\":0,\"inputs\":[{\"prevTxid\":\"" ++ txid ++
+    "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}]," ++
+    "\"lockingScriptHex\":\"" ++ lHex ++ "\",\"unlockingScriptHex\":\"" ++ uHex ++ "\"}"
+  let r1 := verifySpendJson (mkSpec "spend-v1-valid" 1 "53" "52935587")
+  if !r1.ok || !r1.acceptedBsv || !r1.acceptedClean || !r1.enforceNonMalleability then
     errs := errs.push s!"[verify-spend] valid v1 spend rejected: {r1.error.getD "unknown"}"
-  -- Non-minimal push `01 03` (instead of OP_3 `53`) MUST be rejected at nVersion=1, accepted at Chronicle nVersion=2
-  let v1NonMin :=
-    "{\"name\":\"spend-v1-nonmin\",\"version\":1,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"0103\"}"
-  let r1Bad := verifySpendJson v1NonMin
+  let r1Bad := verifySpendJson (mkSpec "spend-v1-nonmin" 1 "0103" "52935587")
   if r1Bad.ok then
     errs := errs.push "[verify-spend] non-minimal scriptSig was unexpectedly accepted at nVersion=1"
-  let v2Chronicle :=
-    "{\"name\":\"spend-v2-chronicle\",\"version\":2,\"chronicle\":true,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"0103\"}"
-  let r2Ok := verifySpendJson v2Chronicle
+  let r2Ok := verifySpendJson (mkSpec "spend-v2-chronicle" 2 "0103" "52935587")
   if !r2Ok.ok || r2Ok.enforceNonMalleability then
     errs := errs.push s!"[verify-spend] Chronicle nVersion=2 spend rejected: {r2Ok.error.getD "unknown"}"
+  -- Wave 95 (Audit F6): All 5 `bsvs` discrepancy regressions:
+  let rF6_1 := verifySpendJson (mkSpec "f6-sigpushonly-v1" 1 "515193" "5287")
+  if rF6_1.ok || rF6_1.scriptSigPushOnly then
+    errs := errs.push "[verify-spend-f6] non-push-only scriptSig (515193) was unexpectedly accepted"
+  let rF6_2 := verifySpendJson (mkSpec "f6-cleanstack-v2" 2 "51" "51")
+  if !rF6_2.ok || !rF6_2.acceptedBsv || rF6_2.acceptedClean then
+    errs := errs.push s!"[verify-spend-f6] v2 2-item main stack (51/51) expected ok=true, acceptedClean=false: {rF6_2.error.getD "unknown"}"
+  let rF6_3 := verifySpendJson (mkSpec "f6-altstack-v1" 1 "51" "6b51")
+  if !rF6_3.ok || !rF6_3.acceptedBsv || rF6_3.acceptedClean then
+    errs := errs.push s!"[verify-spend-f6] v1 non-empty altstack (51/6b51) expected ok=true, acceptedClean=false: {rF6_3.error.getD "unknown"}"
+  let rF6_4 := verifySpendJson (mkSpec "f6-nulldummy-v2" 2 "51" "0000ae")
+  if !rF6_4.ok || !rF6_4.acceptedBsv then
+    errs := errs.push s!"[verify-spend-f6] v2 non-empty dummy 0-of-0 multisig (51/0000ae) rejected: {rF6_4.error.getD "unknown"}"
+  let rF6_5 := verifySpendJson (mkSpec "f6-equal-bin2num-v1" 1 "51" "518781")
+  if !rF6_5.ok || !rF6_5.acceptedBsv || !rF6_5.acceptedClean then
+    errs := errs.push s!"[verify-spend-f6] v1 OP_EQUAL->OP_BIN2NUM (51/518781) rejected: {rF6_5.error.getD "unknown"}"
+  -- Wave 95 (Audit F6): All 4 invalid-transaction regressions:
+  let txEmptyIn := "{\"name\":\"f6-empty-in\",\"version\":1,\"inputs\":[],\"outputs\":[{\"satoshis\":0,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"51\",\"unlockingScriptHex\":\"\"}"
+  if (verifySpendJson txEmptyIn).ok then
+    errs := errs.push "[verify-spend-f6] empty inputs tx was unexpectedly accepted"
+  let txOobIdx := "{\"name\":\"f6-oob-idx\",\"version\":1,\"inputIndex\":1,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"51\",\"unlockingScriptHex\":\"\"}"
+  if (verifySpendJson txOobIdx).ok then
+    errs := errs.push "[verify-spend-f6] out-of-bounds inputIndex=1 tx was unexpectedly accepted"
+  let txInflate := "{\"name\":\"f6-inflate\",\"version\":1,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":1001,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"51\",\"unlockingScriptHex\":\"\"}"
+  if (verifySpendJson txInflate).ok then
+    errs := errs.push "[verify-spend-f6] value-inflating tx (1001 > 1000) was unexpectedly accepted"
+  let txBadVer := "{\"name\":\"f6-ver-overflow\",\"version\":4294967297,\"chronicle\":true,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"0103\"}"
+  if (verifySpendJson txBadVer).ok then
+    errs := errs.push "[verify-spend-f6] out-of-range version=4294967297 tx was unexpectedly accepted"
   return errs
 
 /-- Built-in self-test for `--verify-deployed` (Waves 72B & 77B):
@@ -2161,13 +2249,22 @@ def runSelfTest : IO UInt32 := do
 
   let (witnessBaseOk, witnessBaseReports) := witnessTask.get
   let bvAllReport := CompSim.BindingVariantAllProof.runBindingVariantAllConcreteWitness
-  let witnessReports := witnessBaseReports ++ [bvAllReport]
-  let witnessOk := witnessBaseOk && bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend
+  let bvLegacyReport := CompSim.BindingVariantAllProof.runBindingVariantAllLegacy0x41Witness
+  let witnessReports := witnessBaseReports ++ [bvAllReport, bvLegacyReport]
+  let witnessOk := witnessBaseOk &&
+    bvAllReport.acceptedValid && bvAllReport.rejectedBadSig && bvAllReport.rejectedBadSpend &&
+    bvLegacyReport.acceptedValid && bvLegacyReport.rejectedBadSig && bvLegacyReport.rejectedBadSpend
   if !witnessOk then
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
         failures := failures.push s!"[concrete-witness] {wr.contractName}: {wr.detail}"
-  -- Wave 72B, 85, 89, 91, 93 & 94: `--verify-deployed` (synthetic + IR-bound F1/F2/F7) + `--verify-spend` self-checks
+  -- Wave 95 (Audit F7): Strict template certification of CURRENT 617B 0x43 StatefulBindingAll
+  let rBvAll := verifyOne "StatefulBindingAll-0x43" false false
+    Stack.BindingVariantGuard.statefulBindingAllAnf (some Stack.BindingVariantGuard.tsStatefulBindingAllHex)
+  if !rBvAll.ok || !rBvAll.certified || rBvAll.byteMatch != some true ||
+     (rBvAll.hardening.map fun h => h.cleanStack && h.minimalData && h.fullWrapper) != some true then
+    failures := failures.push s!"[audit-f7] current 617B 0x43 StatefulBindingAll failed strict verifyOne: {rBvAll.error.getD "unknown"}"
+  -- Wave 72B, 85, 89, 91, 93, 94 & 95: `--verify-deployed` (synthetic + IR-bound F1/F2/F7) + `--verify-spend` self-checks
   for dErr in runVerifyDeployedSelfChecks do
     failures := failures.push dErr
   for irErr in (← runVerifyDeployedIrSelfChecks) do

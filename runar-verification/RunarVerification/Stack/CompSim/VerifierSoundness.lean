@@ -1,5 +1,6 @@
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 import RunarVerification.Stack.CompSim.BsvConsensusStatic
+import RunarVerification.Stack.CompSim.BindingVariantAllProof
 import RunarVerification.AxiomAuditCmd
 
 /-!
@@ -49,6 +50,7 @@ inductive StrictVerifyKind where
   | dispatch
   | dispatchNestedCall
   | statefulLowS
+  | statefulAll
   | statefulDispatchLowS
   deriving DecidableEq, Repr
 
@@ -61,6 +63,7 @@ def StrictVerifyKind.theoremName : StrictVerifyKind → String
   | .dispatch             => "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_acceptAgreesClean"
   | .dispatchNestedCall   => "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean"
   | .statefulLowS         => "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_lowS"
+  | .statefulAll          => "RunarVerification.Stack.CompSim.BindingVariantAllProof.compileHexSafe_complete_stateful_acceptAgreesClean_all"
   | .statefulDispatchLowS => "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS"
 
 /-- Per-method arm classification for multi-method dispatch reporting (R7). -/
@@ -91,7 +94,7 @@ def methodApplicableTheorem (kind : StrictVerifyKind) (m : ANFMethod) :
       else
         (.dispatchStatelessArm,
           "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_statelessArm_acceptAgreesClean")
-  | .statefulLowS => (.statefulSingle, kind.theoremName)
+  | .statefulLowS | .statefulAll => (.statefulSingle, kind.theoremName)
   | .dispatch | .dispatchNestedCall => (.dispatchStatelessArm, kind.theoremName)
   | .cf | .cfNestedCall | .wotsTail | .rawScript => (.statelessSingle, kind.theoremName)
 
@@ -109,7 +112,9 @@ def checkStrictVerifyKind (p : ANFProgram) : Option StrictVerifyKind :=
   match p.methods.filter (·.isPublic) with
   | [m] =>
       if (splitStatefulBody m.body).isSome then
-        if checkCompileHexCompleteStatefulTR p then some .statefulLowS else none
+        if checkCompileHexCompleteStatefulTR p then some .statefulLowS
+        else if checkCompileHexCompleteStatefulFor .all p then some .statefulAll
+        else none
       else if compSimCFVerifiedB p && checkCompileHexCompleteCF p then some .cf
       else if compSimCFFuelVerifiedB p && checkCompileHexCompleteCF p then some .cfNestedCall
       else if checkCompileHexCompleteWotsTail p then some .wotsTail
@@ -132,7 +137,10 @@ private theorem checkStrictVerifyKind_cf_gate (p : ANFProgram) (m : ANFMethod)
     compSimCFVerifiedB p = true ∧ checkCompileHexCompleteCF p = true := by
   unfold checkStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
   by_cases hSp : (splitStatefulBody m.body).isSome = true
-  · simp [hSp] at hSel
+  · simp only [hSp, ↓reduceIte] at hSel
+    split at hSel
+    · cases hSel
+    · split at hSel <;> cases hSel
   · simp only [hSp, Bool.false_eq_true, ↓reduceIte] at hSel
     by_cases hCF : (compSimCFVerifiedB p && checkCompileHexCompleteCF p) = true
     · exact Bool.and_eq_true _ _ |>.mp hCF
@@ -147,7 +155,10 @@ private theorem checkStrictVerifyKind_cfNestedCall_gate (p : ANFProgram) (m : AN
     compSimCFFuelVerifiedB p = true ∧ checkCompileHexCompleteCF p = true := by
   unfold checkStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
   by_cases hSp : (splitStatefulBody m.body).isSome = true
-  · simp [hSp] at hSel
+  · simp only [hSp, ↓reduceIte] at hSel
+    split at hSel
+    · cases hSel
+    · split at hSel <;> cases hSel
   · simp only [hSp, Bool.false_eq_true, ↓reduceIte] at hSel
     by_cases hCF : (compSimCFVerifiedB p && checkCompileHexCompleteCF p) = true
     · simp [hCF] at hSel
@@ -164,7 +175,10 @@ private theorem checkStrictVerifyKind_wotsTail_gate (p : ANFProgram) (m : ANFMet
     checkCompileHexCompleteWotsTail p = true := by
   unfold checkStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
   by_cases hSp : (splitStatefulBody m.body).isSome = true
-  · simp [hSp] at hSel
+  · simp only [hSp, ↓reduceIte] at hSel
+    split at hSel
+    · cases hSel
+    · split at hSel <;> cases hSel
   · simp only [hSp, Bool.false_eq_true, ↓reduceIte] at hSel
     by_cases hCF : (compSimCFVerifiedB p && checkCompileHexCompleteCF p) = true
     · simp [hCF] at hSel
@@ -183,7 +197,10 @@ private theorem checkStrictVerifyKind_rawScript_gate (p : ANFProgram) (m : ANFMe
     checkCompileHexCompleteRawScript p = true := by
   unfold checkStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
   by_cases hSp : (splitStatefulBody m.body).isSome = true
-  · simp [hSp] at hSel
+  · simp only [hSp, ↓reduceIte] at hSel
+    split at hSel
+    · cases hSel
+    · split at hSel <;> cases hSel
   · simp only [hSp, Bool.false_eq_true, ↓reduceIte] at hSel
     by_cases hCF : (compSimCFVerifiedB p && checkCompileHexCompleteCF p) = true
     · simp [hCF] at hSel
@@ -209,7 +226,9 @@ private theorem checkStrictVerifyKind_dispatch_gate (p : ANFProgram)
       | nil =>
           rw [hPub] at hKind; dsimp only at hKind
           split at hKind
-          · split at hKind <;> cases hKind
+          · split at hKind
+            · cases hKind
+            · split at hKind <;> cases hKind
           · split at hKind
             · cases hKind
             · split at hKind
@@ -239,7 +258,9 @@ private theorem checkStrictVerifyKind_dispatchNestedCall_gate (p : ANFProgram)
       | nil =>
           rw [hPub] at hKind; dsimp only at hKind
           split at hKind
-          · split at hKind <;> cases hKind
+          · split at hKind
+            · cases hKind
+            · split at hKind <;> cases hKind
           · split at hKind
             · cases hKind
             · split at hKind
@@ -271,7 +292,9 @@ private theorem checkStrictVerifyKind_statefulDispatch_gate (p : ANFProgram)
       | nil =>
           rw [hPub] at hKind; dsimp only at hKind
           split at hKind
-          · split at hKind <;> cases hKind
+          · split at hKind
+            · cases hKind
+            · split at hKind <;> cases hKind
           · split at hKind
             · cases hKind
             · split at hKind
@@ -497,7 +520,53 @@ theorem verifyStrict_statefulLowS_sound
       rw [← checkCompileHexCompleteStatefulTR_eq]; exact hVerTR
     exact compileHexSafe_complete_stateful_acceptAgreesClean_lowS p m Γ0 codePart hex sp
       initialAnf initialStack hCompileHex hVer hPub hSplit hΓ0 hOracle hEntry hGates hCodeLen hPinTop
-  · simp [hVerTR] at hKind
+  · simp only [hVerTR, Bool.false_eq_true, ↓reduceIte] at hKind
+    split at hKind <;> cases hKind
+
+/-- **Wave 95 (F7) Verifier Soundness 7b (Single-Method Stateful Active-Pin `@bindingVariant all`):** -/
+theorem verifyStrict_statefulAll_sound
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hKind : checkStrictVerifyKind p = some .statefulAll)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hOracle : BindingVariantAllProof.PushTxAllOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (compileHexStackOf p) = [sm] →
+      peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (BindingVariantAllProof.pushTxAllOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+        (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+      (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  unfold checkStrictVerifyKind at hKind
+  rw [hPub] at hKind; dsimp only at hKind
+  rw [hSplit] at hKind; dsimp only [Option.isSome] at hKind
+  simp only [↓reduceIte] at hKind
+  by_cases hLow : checkCompileHexCompleteStatefulTR p = true
+  · simp [hLow] at hKind
+  · simp only [hLow, Bool.false_eq_true, ↓reduceIte] at hKind
+    by_cases hAll : checkCompileHexCompleteStatefulFor .all p = true
+    · exact BindingVariantAllProof.compileHexSafe_complete_stateful_acceptAgreesClean_all
+        p m Γ0 codePart hex sp initialAnf initialStack hCompileHex hAll hPub hSplit hΓ0
+        hOracle hEntry hGates hCodeLen hPinTop
+    · simp [hAll] at hKind
 
 /-- **Wave 57 Verifier Soundness 8a (Multi-Method Stateful Dispatch Active-Pin Low-S, Stateful Arm):** -/
 theorem verifyStrict_statefulDispatchLowS_sound
@@ -706,7 +775,8 @@ theorem verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
       tx inputIdx fullLockingScript ecdsaVerify flags targetOff realPre p m Γ0 codePart stateTail hex sp
       initialAnf initialStack initAbsStk hPG hNoMinIf hForkId hEcdsa hTxBound hRealPre hPre hCompileHex hVer hPub
       hSplit hΓ0 hEntry hGates hCodeLen hPinTop hAbsRel hCleanPrefix hStatic
-  · simp [hVerTR] at hKind
+  · simp only [hVerTR, Bool.false_eq_true, ↓reduceIte] at hKind
+    split at hKind <;> cases hKind
 
 /-! ## Part 3: Axiom Audit Gates -/
 
@@ -717,6 +787,7 @@ theorem verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
 #audit_axioms verifyStrict_dispatch_sound
 #audit_axioms verifyStrict_dispatchNestedCall_sound
 #audit_axioms verifyStrict_statefulLowS_sound
+#audit_axioms verifyStrict_statefulAll_sound
 #audit_axioms verifyStrict_statefulDispatchLowS_sound
 #audit_axioms verifyStrict_statefulDispatch_statelessArm_sound
 #audit_axioms verifyStrict_cf_bsvConsensus_txBound_verifyOnly_sound

@@ -34,7 +34,8 @@ open RunarVerification.Script.Parse (parseScript)
 open RunarVerification.Stack (StackOp encodeMinimalLE)
 open RunarVerification.Stack.Eval (StackState runOps scriptAccepts)
 open RunarVerification.Stack.CompSim.ConsensusHardening (scriptAcceptsClean)
-open RunarVerification.Stack.CompSim.BsvConsensusSemantics (BsvExecFlags splitTopLevelOpReturn runOpsPostGenesis)
+open RunarVerification.Stack.CompSim.BsvConsensusSemantics
+  (BsvExecFlags splitTopLevelOpReturn runOpsPostGenesis checkSigPushOnlyBytes scriptAcceptsBsv)
 open RunarVerification.Stack.CompSim.BsvConsensusLifting (BsvConsensusEnv runBsvConsensusBytes)
 
 namespace RunarVerification.VmOracle
@@ -103,6 +104,11 @@ def evalPairWithFlags (flags : BsvExecFlags) (name unlockHex lockHex : String) :
   | _, none =>
       { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:lock" }
   | some uBytes, some lBytes =>
+      -- Wave 95 (Audit F6): Enforce SCRIPT_VERIFY_SIGPUSHONLY on scriptSig (`CScript::IsPushOnly`).
+      if !checkSigPushOnlyBytes uBytes then
+        { name, accepted := false, stackLen := 0, topHex := none,
+          error := some "unlock:SIGPUSHONLY" }
+      else
       let env := oracleConsensusEnv flags
       let initState : StackState := {}
       match runBsvConsensusBytes env uBytes initState with
@@ -117,11 +123,10 @@ def evalPairWithFlags (flags : BsvExecFlags) (name unlockHex lockHex : String) :
               { name, accepted := false, stackLen := 0, topHex := none,
                 error := some s!"lock:{errorToString e}" }
           | .ok finalState =>
-              -- Strict nVersion=1 enforces BIP-62 CLEANSTACK (`scriptAcceptsClean`);
-              -- Chronicle nVersion=2 relaxes CLEANSTACK (`scriptAccepts`).
-              let acc :=
-                if flags.requireMinimalNum then scriptAcceptsClean (.ok finalState)
-                else scriptAccepts (.ok finalState)
+              -- Wave 95 (Audit F6): BSV version-dependent main-stack-only CLEANSTACK (`scriptAcceptsBsv`):
+              -- at nVersion <= 1 (`requireMinimalNum = true`), enforces `stack.length == 1` (ignoring altstack);
+              -- at Chronicle nVersion > 1, relaxes CLEANSTACK to non-empty truthy main stack.
+              let acc := scriptAcceptsBsv flags.requireMinimalNum (.ok finalState)
               let top := finalState.stack.head?.map valueToHex
               { name, accepted := acc, stackLen := finalState.stack.length,
                 topHex := top, error := none }
@@ -198,12 +203,17 @@ def runSelfTest : IO UInt32 := do
     , ("rshift-00-numequal-v1-rej", "",     "515199009c",     false)   -- Wave 66: (1 >> 1) = [0x00] non-minimal rejected by OP_NUMEQUAL under v1
     , ("multisig-nonempty-dummy-rej","",    "510000ae",       false)   -- BIP-147 NULLDUMMY rejects non-empty dummy
     , ("multisig-empty-dummy-ok",   "",     "000000ae",       true)    -- BIP-147 NULLDUMMY accepts empty dummy
+    , ("f6-sigpushonly-op-add-rej", "515193","5287",          false)   -- Wave 95 F6: SIGPUSHONLY rejects OP_ADD in scriptSig
+    , ("f6-altstack-nonempty-v1-ok","51",   "6b51",           true)    -- Wave 95 F6: BSV CLEANSTACK checks main stack only
+    , ("f6-equal-bin2num-v1-ok",    "51",   "518781",         true)    -- Wave 95 F6: OP_EQUAL bool -> OP_BIN2NUM
     ]
   -- (name, unlockHex, lockHex, expectedAccepted under relaxed nVersion=2)
   let casesV2 : List (String × String × String × Bool) :=
     [ ("0notequal-nonmin-021100-v2-ok", "", "02110092",         true)
     , ("pick-nonmin-depth-v2-ok",       "", "5152020100797777", true)
     , ("rshift-00-numequal-v2-ok",      "", "515199009c",       true)
+    , ("f6-cleanstack-extra-v2-ok",     "51", "51",             true)  -- Wave 95 F6: Chronicle v2 relaxes CLEANSTACK
+    , ("f6-nulldummy-nonempty-v2-ok",   "51", "0000ae",         true)  -- Wave 95 F6: Chronicle v2 relaxes NULLDUMMY
     ]
   let mut passed := 0
   let mut failed := 0

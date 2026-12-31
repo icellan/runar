@@ -1561,6 +1561,7 @@ private theorem checkBsvStaticOpcode_sound
             rw [hB] at hRun
             cases va with
             | vBigint i => cases hRun; exact ⟨⟨rfl, hRel.1.2⟩, hRel.2⟩
+            | vBool b => cases hRun; exact ⟨⟨rfl, hRel.1.2⟩, hRel.2⟩
             | _ => cases hRun
       by_cases hc20 : code = "OP_0NOTEQUAL"
       · subst hc20; cases stk with | nil => cases hChk | cons a r =>
