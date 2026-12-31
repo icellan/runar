@@ -457,7 +457,7 @@ module RunarCompiler
     # .runar.zig surfaces, or nil for any other name. Every Script integer is
     # signed and nothing checks its range, so a `u64` would accept -1.
     def self.unsigned_type_message(name)
-      return nil unless name.match?(/\Au(8|16|32|64|128|256|size)\z/)
+      return nil unless name.match?(/\Au([0-9]+|size)\z/)
 
       "unsigned integer type '#{name}' is not supported: Script integers are signed, so a negative value " \
         "would pass; use i64 or Bigint and assert the range"

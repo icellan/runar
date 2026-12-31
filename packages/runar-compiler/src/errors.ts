@@ -567,7 +567,7 @@ export const PY_BYTES_NON_ASCII = 'bytes can only contain ASCII literal characte
  * signed and nothing checks its range, so a `u64` would accept -1.
  */
 export function unsignedTypeMessage(name: string): string | null {
-  if (!/^u(8|16|32|64|128|256|size)$/.test(name)) return null;
+  if (!/^u([0-9]+|size)$/.test(name)) return null;
   return `unsigned integer type '${name}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range`;
 }
 

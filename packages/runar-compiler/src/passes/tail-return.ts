@@ -18,7 +18,7 @@ export function promoteTailReturns(stmts: Statement[], intoArms = true): void {
       value: last.expression,
       sourceLocation: last.sourceLocation,
     };
-  } else if (intoArms && last.kind === 'if_statement' && last.else) {
+  } else if (intoArms && last.kind === 'if_statement' && last.else?.length) {
     promoteTailReturns(last.then);
     promoteTailReturns(last.else);
   }

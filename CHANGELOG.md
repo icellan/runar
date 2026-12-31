@@ -612,7 +612,7 @@ keeps the script it was created with. This list is not complete.
 
 ### Compilers (`.runar.rs`, `.runar.zig`): unsigned integer types are refused (F-1450)
 
-- **BREAKING: `u8`, `u16`, `u32`, `u64`, `u128`, `u256` and `usize` are a compile error in `.runar.rs` and `.runar.zig`.**
+- **BREAKING: `u8`, `u64`, `usize` and every other `uN` are a compile error in `.runar.rs` and `.runar.zig`.**
   Script integers are signed, so `a: u64` accepted `-1`. Use `i64` or `Bigint` and assert the range, for example
   `assert!(a >= 0);`. A Rust literal suffix (`5u64`) still compiles.
 - `.runar.move` and `.runar.sol` still accept `u64`, `uint` and `uint256`. They are signed and unbounded there too, and
@@ -664,6 +664,8 @@ keeps the script it was created with. This list is not complete.
   `result of 'hash160' has no effect; use it or remove it`. Built-ins that fail the script for some arguments, such as
   `safediv`, `sqrt` and `ecAdd`, still compile as statements. `docs/language-reference.md` lists them.
 - **BREAKING: a call behind `&&`, `||` or `? :` is not a statement.** For `a > 1n && this.check(a);` write an `if`.
+- `if c { x } else { }` at the end of a `.runar.rs` or `.runar.move` helper with a return type gives the same error in all
+  seven compilers.
 - These rules also refuse valid host code: `_ = a == b;` and `_ = a + 1;` in Zig and `a.eq(b);` in Java. Zig's
   `_ = a;`, for an unused name, still compiles.
 - **BREAKING (Zig compiler): a loop variable whose type is not an integer is refused,** as in the six other compilers:

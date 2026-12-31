@@ -230,6 +230,8 @@ const REFUSED_BUILTIN: Array<[want: string, name: string, src: string]> = [
     withHelper('ts', 'a > 1n ? this.gt(a) : this.gt(1n);', '  private gt(x: bigint) { assert(x > 1n); }\n')],
   [DROPPED('same'), 'ts: this.same(a); that also asserts', withHelper('ts', 'this.same(a);',
     '  private same(x: bigint): boolean { assert(x > 1n); return x === this.k; }\n')],
+  [WANT_VALUE, 'rs: a value before an empty else', withHelper('rs', 'assert!(self.same(a) > 0);',
+    '    fn same(&self, x: Bigint) -> Bigint { if x > 1 { x } else { } }\n')],
 ];
 
 /** A loop variable whose declared type cannot hold its integer start. */

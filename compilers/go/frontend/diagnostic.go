@@ -475,8 +475,8 @@ func BareJavaPropertyAssignmentMsg(name string) string {
 // the .runar.rs and .runar.zig surfaces, or "" for any other name. Every Script
 // integer is signed and nothing checks its range, so a `u64` would accept -1.
 func unsignedTypeMessage(name string) string {
-	switch name {
-	case "u8", "u16", "u32", "u64", "u128", "u256", "usize":
+	width, isU := strings.CutPrefix(name, "u")
+	if isU && (width == "size" || width != "" && strings.Trim(width, "0123456789") == "") {
 		return "unsigned integer type '" + name + "' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range"
 	}
 	return ""

@@ -1,6 +1,7 @@
 """Structured compiler diagnostics."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -499,7 +500,7 @@ def unsigned_type_message(name: str) -> str | None:
     """F-1450: the refusal of an unsigned integer type name on the .runar.rs
     and .runar.zig surfaces, or None for any other name. Every Script integer is
     signed and nothing checks its range, so a ``u64`` would accept -1."""
-    if name not in ("u8", "u16", "u32", "u64", "u128", "u256", "usize"):
+    if re.fullmatch(r"u([0-9]+|size)", name) is None:
         return None
     return (f"unsigned integer type '{name}' is not supported: Script integers are signed, so a negative value "
             "would pass; use i64 or Bigint and assert the range")

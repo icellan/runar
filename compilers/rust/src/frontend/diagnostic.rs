@@ -493,7 +493,8 @@ pub fn call_in_ignored_member_message(what: &str) -> String {
 /// .runar.zig surfaces, or None for any other name. Every Script integer is
 /// signed and nothing checks its range, so a `u64` would accept -1.
 pub fn unsigned_type_message(name: &str) -> Option<String> {
-    matches!(name, "u8" | "u16" | "u32" | "u64" | "u128" | "u256" | "usize").then(|| {
+    let width = name.strip_prefix('u')?;
+    (width == "size" || (!width.is_empty() && width.bytes().all(|b| b.is_ascii_digit()))).then(|| {
         format!("unsigned integer type '{}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range", name)
     })
 }

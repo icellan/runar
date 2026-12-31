@@ -582,12 +582,10 @@ final class LexDiag {
      * signed and nothing checks its range, so a {@code u64} would accept -1.
      */
     static String unsignedType(String name) {
-        return switch (name) {
-            case "u8", "u16", "u32", "u64", "u128", "u256", "usize" -> "unsigned integer type '" + name
-                + "' is not supported: Script integers are signed, so a negative value would pass; "
-                + "use i64 or Bigint and assert the range";
-            default -> null;
-        };
+        if (!name.matches("u([0-9]+|size)")) return null;
+        return "unsigned integer type '" + name
+            + "' is not supported: Script integers are signed, so a negative value would pass; "
+            + "use i64 or Bigint and assert the range";
     }
 
     static String at(String file, int line, int col, String message) {

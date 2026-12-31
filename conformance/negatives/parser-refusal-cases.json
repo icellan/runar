@@ -2135,6 +2135,13 @@
       "file": "C.runar.zig",
       "want": "unsigned integer type 'u64'",
       "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@as(u64, a) == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u7 cast",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u7'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@as(u7, a) == self.k); }\n};\n"
     }
   ],
   "accept": [

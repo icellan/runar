@@ -296,10 +296,8 @@ pub fn charLen(source: []const u8, start: usize) usize {
 pub const UNSIGNED_TYPE_FMT = "unsigned integer type '{s}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range";
 
 pub fn isUnsignedType(name: []const u8) bool {
-    for ([_][]const u8{ "u8", "u16", "u32", "u64", "u128", "u256", "usize" }) |t| {
-        if (std.mem.eql(u8, name, t)) return true;
-    }
-    return false;
+    if (std.mem.eql(u8, name, "usize")) return true;
+    return name.len > 1 and name[0] == 'u' and std.mem.indexOfNone(u8, name[1..], "0123456789") == null;
 }
 
 /// N-214: `errors` with `file:line:col: Unexpected character '<c>'` in front,
