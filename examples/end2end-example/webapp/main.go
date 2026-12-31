@@ -1026,19 +1026,23 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 	}
 	resultCh := make(chan compileResult, 1)
 	go func() {
-		defer func() {
+		// Released before the result is sent, so a client that has its answer
+		// can compile again at once.
+		release := func() {
 			compilingClients.Delete(client)
 			<-compileSlots
-		}()
+		}
 		// F-0725: net/http recovers a panic only on the handler goroutine, so
 		// one unrecovered here would end the process and with it every
 		// visitor's in-memory keys. Answer this request with an error instead.
 		defer func() {
 			if r := recover(); r != nil {
+				release()
 				resultCh <- compileResult{err: &compilerPanic{r}}
 			}
 		}()
 		hex, asm, anf, diags, err := compileSourceFn([]byte(req.Source), filename)
+		release()
 		resultCh <- compileResult{hex, asm, anf, diags, err}
 	}()
 

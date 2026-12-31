@@ -130,3 +130,18 @@ func TestCompile_AProcessOverItsMemoryBudgetIsStopped(t *testing.T) {
 		t.Fatalf("want a 400 naming the memory limit, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A client that has its answer can compile again at once: the slot is released
+// before the result is sent, not after.
+func TestCompile_SlotIsFreeWhenTheResponseArrives(t *testing.T) {
+	origFn := compileSourceFn
+	t.Cleanup(func() { waitForFreeSlots(t); compileSourceFn = origFn })
+	compileSourceFn = func([]byte, string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
+		return "00", "", nil, nil, nil
+	}
+	for i := 0; i < 2000; i++ {
+		if rec := postCompileFrom("10.0.3.1", "class C {}"); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+}
