@@ -38,6 +38,7 @@ import {
   CHECK_PREIMAGE_BINDING_HEX,
   CHECK_PREIMAGE_BINDING_ALL_HEX,
   checkPreimageBindingBytes,
+  compile,
 } from '../../packages/runar-compiler/src/index.js';
 import {
   PROVEN_BINDING_FLAGS,
@@ -46,7 +47,7 @@ import {
   type ProvenBindingVariant,
 } from '../../packages/runar-testing/src/oracle/proven-binding-blobs.js';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -316,11 +317,24 @@ const PROBES: { file: string; flag: ProvenBindingFlag; variant: ProvenBindingVar
   { file: 'StatefulBinding.runar.ts', flag: 0x43, variant: 'lowS' },
   { file: 'StatefulBindingAll.runar.ts', flag: 0x43, variant: 'all' },
   { file: 'StatefulBindingExplicit.runar.ts', flag: 0x41, variant: 'lowS' },
+  { file: 'StatefulBindingAcpExplicit.runar.ts', flag: 0xc1, variant: 'lowS' },
 ];
 const blobHex = (flag: number, variant: ProvenBindingVariant) =>
   Buffer.from(checkPreimageBindingBytes(flag, variant)).toString('hex');
 const PROVEN_BLOBS = PROVEN_BINDING_VARIANTS.flatMap((v) =>
   PROVEN_BINDING_FLAGS.map((f) => ({ flag: f, variant: v, hex: blobHex(f, v) })));
+const executedScripts = new Map<string, string>();
+/** The TypeScript script of a probe, the one the spend tests execute. */
+function executedScript(file: string): string {
+  let hex = executedScripts.get(file);
+  if (hex === undefined) {
+    const r = compile(readFileSync(join(__dirname, file), 'utf8'), { fileName: file });
+    if (!r.artifact) throw new Error(`the TypeScript compiler refused ${file}`);
+    hex = r.artifact.script;
+    executedScripts.set(file, hex);
+  }
+  return hex;
+}
 const available = TIERS.filter((t) => t.cmd !== null);
 
 describe('R-105: every tier emits the exact preimage-binding blob that was exploit-tested', () => {
@@ -382,6 +396,11 @@ describe('R-105: every tier emits the exact preimage-binding blob that was explo
           if (other.hex === want) continue;
           expect(hex.includes(other.hex), `${tier.id} also emitted the ${other.variant}/0x${other.flag.toString(16)} blob`).toBe(false);
         }
+        // F-0950: the blob's presence does not show that it reads the pushed
+        // preimage. runar-testing's f0950-binding-wiring.test.ts spends the
+        // TypeScript tier's script of each lowS probe, so every tier must emit
+        // that same script.
+        expect(hex, `${tier.id}'s script differs from the TypeScript one`).toBe(executedScript(probe.file));
       });
     }
   }

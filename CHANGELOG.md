@@ -54,6 +54,9 @@ keeps the script it was created with. This list is not complete.
 
 - Fixed: the Auction examples said that bidding ends at a block height. It does not: a bid is possible until the auctioneer
   closes, and `deadline` is the first height at which `close` can confirm. Comments only, no script changes (F-0851).
+- Tests: the preimage-binding proof covers every sighash flag the compiler accepts. `0xC1` (`ALL|ANYONECANPAY|FORKID`),
+  `0x42` and `0xC2` (`NONE`) were emitted without one; all reject a forged preimage. A compiled contract is now spent with
+  a genuine and a forged preimage too, and every tier must emit that same script (F-0950).
 
 ### All SDKs: spends of `@bindingVariant all` methods use nVersion 2 (F-0901)
 
