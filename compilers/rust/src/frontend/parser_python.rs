@@ -3282,6 +3282,8 @@ class Test(SmartContract):
             } else {
                 panic!("Expected CallExpr for assert");
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
 
         // Second assert: StrictNe
@@ -3292,7 +3294,11 @@ class Test(SmartContract):
                 } else {
                     panic!("Expected BinaryExpr inside assert");
                 }
+            } else {
+                panic!("unexpected node: {:?}", expression);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[1]);
         }
     }
 
@@ -3323,6 +3329,8 @@ class Example(StatefulSmartContract):
                 }
                 _ => panic!("Expected PropertyAccess, got {:?}", target),
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
         // Method name and param should be camelCase
         assert_eq!(contract.methods[0].name, "setValue");
@@ -3378,6 +3386,8 @@ class DivTest(SmartContract):
             } else {
                 panic!("Expected BinaryExpr Div, got {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -3432,8 +3442,14 @@ class AssertTest(SmartContract):
             if let Expression::CallExpr { callee, .. } = expression {
                 if let Expression::Identifier { name, .. } = callee.as_ref() {
                     assert_eq!(name, "assert");
+                } else {
+                    panic!("unexpected node: {:?}", callee.as_ref());
                 }
+            } else {
+                panic!("unexpected node: {:?}", expression);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -3462,6 +3478,8 @@ class HexTest(SmartContract):
             } else {
                 panic!("Expected ByteStringLiteral, got {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -3489,13 +3507,21 @@ class ShiftTest(SmartContract):
         if let Statement::VariableDecl { init, .. } = &body[0] {
             if let Expression::BinaryExpr { op, .. } = init {
                 assert_eq!(*op, BinaryOp::Shl);
+            } else {
+                panic!("unexpected node: {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
         // Second var decl should have Shr
         if let Statement::VariableDecl { init, .. } = &body[1] {
             if let Expression::BinaryExpr { op, .. } = init {
                 assert_eq!(*op, BinaryOp::Shr);
+            } else {
+                panic!("unexpected node: {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[1]);
         }
     }
 }

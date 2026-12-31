@@ -2458,6 +2458,8 @@ contract Test is SmartContract {
             } else {
                 panic!("Expected CallExpr for assert");
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 

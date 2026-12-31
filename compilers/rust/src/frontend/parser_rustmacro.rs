@@ -2124,13 +2124,19 @@ impl Test {
             if let Expression::CallExpr { callee, args, .. } = expression {
                 if let Expression::Identifier { name, .. } = callee.as_ref() {
                     assert_eq!(name, "assert");
+                } else {
+                    panic!("unexpected node: {:?}", callee.as_ref());
                 }
                 if let Expression::BinaryExpr { op, .. } = &args[0] {
                     assert_eq!(*op, BinaryOp::StrictEq);
                 } else {
                     panic!("Expected BinaryExpr inside assert_eq!, got {:?}", args[0]);
                 }
+            } else {
+                panic!("unexpected node: {:?}", expression);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
