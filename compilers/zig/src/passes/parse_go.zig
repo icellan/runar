@@ -3234,9 +3234,8 @@ const Parser = struct {
                 if (std.mem.eql(u8, name, "true")) break :blk Expression{ .literal_bool = true };
                 if (std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
 
-                // Go nil -> treat as false for now
-                if (std.mem.eql(u8, name, "nil")) break :blk Expression{ .literal_bool = false };
-
+                // F-0775: `nil` is not a Rúnar value. It is an undefined name here,
+                // as in the other six tiers; it used to read as `false`.
                 break :blk Expression{ .identifier = goToCamelCase(self.allocator, name) };
             },
             else => blk: {

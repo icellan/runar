@@ -185,6 +185,11 @@ pub const MOVE_ASSERT_CODE = "the error code of a Move assert must be an integer
 /// F-0484: `assert_eq!` has no error code; four tiers accepted one.
 pub const MOVE_ASSERT_EQ_CODE = "assert_eq! takes two arguments, without an error code";
 
+/// F-0775: `true` or `false` read as a value in .runar.py. Python has only
+/// `True` and `False`; four tiers took the lowercase name for the literal and
+/// three left it undefined.
+pub const PY_LOWERCASE_BOOL = "true and false are not Python names: write True or False";
+
 /// F-0455: &mut on a value parameter of a .runar.move function was dropped, and the
 /// TypeScript and Go tiers made the contract stateful for it.
 pub const MOVE_MUT_PARAM = "&mut on a parameter that is not the contract receiver: a method gets a copy, so its writes do not reach the caller";

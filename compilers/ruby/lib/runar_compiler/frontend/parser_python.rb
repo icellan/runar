@@ -2028,6 +2028,10 @@ module RunarCompiler
         end
 
         # Boolean literals
+        if tok.kind == TOK_IDENT && (tok.value == "true" || tok.value == "false")
+          @errors << Diagnostic.new(message: Frontend::PY_LOWERCASE_BOOL, severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
+        end
         if tok.kind == TOK_IDENT && tok.value == "True"
           advance
           return BoolLiteral.new(value: true)

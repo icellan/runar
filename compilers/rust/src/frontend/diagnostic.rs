@@ -80,6 +80,11 @@ pub fn missing_initializer_message(name: &str) -> String {
     format!("Variable '{}' must have an initializer", name)
 }
 
+/// F-0775: `true` or `false` read as a value in .runar.py. Python has only
+/// `True` and `False`; four tiers took the lowercase name for the literal and
+/// three left it undefined.
+pub const PY_LOWERCASE_BOOL: &str = "true and false are not Python names: write True or False";
+
 /// X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
 /// `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
 /// null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`

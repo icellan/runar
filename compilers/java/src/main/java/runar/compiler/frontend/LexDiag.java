@@ -390,6 +390,14 @@ final class LexDiag {
     }
 
     /**
+     * F-0775: `true` or `false` read as a value in .runar.py. Python has only
+     * `True` and `False`; four tiers took the lowercase name for the literal
+     * and three left it undefined.
+     */
+    static final String PY_LOWERCASE_BOOL =
+        "true and false are not Python names: write True or False";
+
+    /**
      * X-0014: {@code None} used as a value in .runar.py ({@code fee = None},
      * {@code f(None)}, {@code return None}, {@code x == None}, a property
      * {@code = None}) is refused. Rúnar has no null value; mapping {@code None}

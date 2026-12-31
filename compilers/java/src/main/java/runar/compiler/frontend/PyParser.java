@@ -2047,6 +2047,9 @@ public final class PyParser {
             if (tok.kind == TokKind.IDENT) {
                 advance();
                 String name = tok.value;
+                if (name.equals("true") || name.equals("false")) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.PY_LOWERCASE_BOOL));
+                }
                 if (name.equals("True") || name.equals("true")) return new BoolLiteral(true);
                 if (name.equals("False") || name.equals("false")) return new BoolLiteral(false);
                 if (name.equals("None")) {

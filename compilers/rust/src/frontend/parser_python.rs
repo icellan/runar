@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_LOWERCASE_BOOL, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_CHAINED_COMPARISON, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -2919,6 +2919,9 @@ impl<'a> PyParser<'a> {
                 }
             }
             Token::Ident(name) => {
+                if name == "true" || name == "false" {
+                    self.errors.push(Diagnostic::error(PY_LOWERCASE_BOOL, Some(lit_loc.clone())));
+                }
                 // Check for bytes.fromhex("...")
                 if name == "bytes" && *self.peek() == Token::Dot {
                     if let Some(Token::Ident(ref next_name)) = self.tokens.get(self.pos + 1) {

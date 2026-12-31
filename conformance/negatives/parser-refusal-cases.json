@@ -1337,6 +1337,27 @@
       "file": "C.runar.zig",
       "want": "nsupported Zig builtin",
       "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @rem(a, 3); runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0775",
+      "name": "py lowercase true",
+      "file": "C.runar.py",
+      "want": "true and false are not Python names: write True or False",
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        assert_(true)\n"
+    },
+    {
+      "item": "F-0775",
+      "name": "py lowercase false",
+      "file": "C.runar.py",
+      "want": "true and false are not Python names: write True or False",
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        assert_(false == (a == self.k))\n"
+    },
+    {
+      "item": "F-0775",
+      "name": "py lowercase true in an and",
+      "file": "C.runar.py",
+      "want": "true and false are not Python names: write True or False",
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        b: bool = true\n        assert_(a == self.k and b)\n"
     }
   ],
   "accept": [
@@ -1703,6 +1724,13 @@
       "file": "C.runar.zig",
       "hex": "7653967c539793009c",
       "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b = @divTrunc(a, 3) + @mod(a, 3); const c: i64 = @intCast(b); runar.assert(@as(i64, c) == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0775",
+      "name": "py True and False",
+      "file": "C.runar.py",
+      "hex": "007c009c9c916351670068",
+      "src": "from runar import SmartContract, Bigint, public, assert_\nclass C(SmartContract):\n    k: Bigint\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    @public\n    def unlock(self, a: Bigint):\n        assert_(False != (a == self.k) and True)\n"
     }
   ]
 }

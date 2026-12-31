@@ -2319,11 +2319,9 @@ func (p *pyParser) parsePyPrimary() Expression {
 			p.errors = append(p.errors, Diagnostic{Message: PyNoneValueMsg, Severity: SeverityError, Loc: &noneLoc})
 			return BigIntLiteral{Value: big.NewInt(0)}
 		}
-		if name == "true" {
-			return BoolLiteral{Value: true}
-		}
-		if name == "false" {
-			return BoolLiteral{Value: false}
+		if name == "true" || name == "false" {
+			p.errors = append(p.errors, lexDiag(PyLowercaseBoolMsg, p.fileName, tok.line, tok.col))
+			return BoolLiteral{Value: name == "true"}
 		}
 		if name == "self" {
 			return Identifier{Name: "self"}

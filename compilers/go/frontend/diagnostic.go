@@ -267,6 +267,11 @@ func MissingInitializerMsg(name string) string {
 	return "Variable '" + name + "' must have an initializer"
 }
 
+// F-0775: `true` or `false` read as a value in .runar.py. Python has only
+// `True` and `False`; four tiers took the lowercase name for the literal and
+// three left it undefined.
+const PyLowercaseBoolMsg = "true and false are not Python names: write True or False"
+
 // PyNoneValueMsg is X-0014's refusal of `None` used as a value in .runar.py
 // (`fee = None`, `f(None)`, `return None`, `x == None`, a property `= None`).
 // Rúnar has no null value; mapping `None` to 0 turned

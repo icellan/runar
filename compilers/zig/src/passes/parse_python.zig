@@ -2573,6 +2573,9 @@ const Parser = struct {
                 const name = tok.text;
 
                 // Python boolean literals
+                if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) {
+                    self.addErrorAtLoc(self.tokenSourceLoc(tok), lex_diag.PY_LOWERCASE_BOOL);
+                }
                 if (std.mem.eql(u8, name, "True") or std.mem.eql(u8, name, "true")) break :blk Expression{ .literal_bool = true };
                 if (std.mem.eql(u8, name, "False") or std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
                 if (std.mem.eql(u8, name, "None")) {

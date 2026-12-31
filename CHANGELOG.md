@@ -454,6 +454,12 @@ keeps the script it was created with. This list is not complete.
   kept the high bits it should drop, and the `Exact` shifts lost their check for dropped bits. Use `<<`, `>>` or `%`.
   The Zig compiler no longer accepts `@divFloor` and `@rem` either; the other six already refused them.
 
+### Compilers (`.runar.py`): lowercase `true` and `false` are refused (F-0775)
+
+- **BREAKING: `true` or `false` as a value in `.runar.py` is a compile error;** write `True` or `False`. The Go, Python,
+  Zig and Java compilers accepted them. TypeScript, Rust and Ruby failed later, with an error about the stack.
+- The Zig compiler no longer reads `nil` in `.runar.go` as `false`. It is an undefined name, as in the other six.
+
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 
 - **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that
