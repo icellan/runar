@@ -1643,12 +1643,14 @@ class _ZigParser:
             self._expect(TOK_RBRACKET, "]")
             return ArrayLiteralExpr(elements=elements)
 
-        # Zig @builtins: @divTrunc, @mod, @shlExact, @shrExact, @intCast, etc.
+        # Zig @builtins: @divTrunc, @mod, @intCast, @as. F-0548: every other
+        # one is refused. @truncate drops high bits and @shlExact / @shrExact
+        # trap on lost bits; the script would do neither.
         if tok.kind == TOK_AT:
             self._advance()
             builtin_name = self._expect(TOK_IDENT, "builtin name").value
 
-            if builtin_name in ("divTrunc", "mod", "shlExact", "shrExact"):
+            if builtin_name in ("divTrunc", "mod"):
                 self._expect(TOK_LPAREN, "(")
                 start = self._loc()
                 left = self._parse_expression()
@@ -1658,12 +1660,10 @@ class _ZigParser:
                 op_map = {
                     "divTrunc": "/",
                     "mod": "%",
-                    "shlExact": "<<",
-                    "shrExact": ">>",
                 }
                 return BinaryExpr(op=op_map[builtin_name], left=left, right=right)
 
-            if builtin_name in ("intCast", "truncate", "as"):
+            if builtin_name in ("intCast", "as"):
                 self._expect(TOK_LPAREN, "(")
                 if builtin_name == "as":
                     self._parse_type()  # skip type arg
@@ -1677,12 +1677,6 @@ class _ZigParser:
                 self._parse_expression()
                 self._expect(TOK_RPAREN, ")")
                 return Identifier(name="__import")
-
-            if builtin_name == "embedFile":
-                self._expect(TOK_LPAREN, "(")
-                arg = self._parse_expression()
-                self._expect(TOK_RPAREN, ")")
-                return arg
 
             # Unknown @builtin — try to parse call args
             if self._current().kind == TOK_LPAREN:

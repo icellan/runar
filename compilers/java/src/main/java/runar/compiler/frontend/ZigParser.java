@@ -63,9 +63,8 @@ import runar.compiler.passes.SighashDirective;
  *       {@code const}/{@code var}, assignments, expressions, {@code _ = expr;}</li>
  *   <li>Operators: arithmetic, bitwise, shift, comparison, logical
  *       ({@code and}/{@code or} mapped to {@code &&}/{@code ||})</li>
- *   <li>Zig builtins: {@code @divTrunc}, {@code @mod}, {@code @shlExact},
- *       {@code @shrExact}, {@code @intCast}, {@code @truncate}, {@code @as},
- *       {@code @import}, {@code @embedFile}</li>
+ *   <li>Zig builtins: {@code @divTrunc}, {@code @mod}, {@code @intCast},
+ *       {@code @as}, {@code @import}; any other is refused (F-0548)</li>
  * </ul>
  */
 public final class ZigParser {
@@ -1584,29 +1583,24 @@ public final class ZigParser {
                 expect(Kind.RBRACKET, "]");
                 return new ArrayLiteralExpr(elements);
             }
-            // Zig @builtins
+            // Zig @builtins. F-0548: @truncate drops high bits and @shlExact /
+            // @shrExact trap on lost bits; the script would do neither, so
+            // they are refused with every other builtin not handled here.
             if (tok.kind == Kind.AT) {
                 advance();
                 String builtinName = expect(Kind.IDENT, "builtin name").value;
 
-                if ("divTrunc".equals(builtinName) || "mod".equals(builtinName)
-                        || "shlExact".equals(builtinName) || "shrExact".equals(builtinName)) {
+                if ("divTrunc".equals(builtinName) || "mod".equals(builtinName)) {
                     expect(Kind.LPAREN, "(");
                     Expression left = parseExpression();
                     expect(Kind.COMMA, ",");
                     Expression right = parseExpression();
                     expect(Kind.RPAREN, ")");
-                    Expression.BinaryOp op = switch (builtinName) {
-                        case "divTrunc" -> Expression.BinaryOp.DIV;
-                        case "mod" -> Expression.BinaryOp.MOD;
-                        case "shlExact" -> Expression.BinaryOp.SHL;
-                        case "shrExact" -> Expression.BinaryOp.SHR;
-                        default -> throw new IllegalStateException();
-                    };
+                    Expression.BinaryOp op = "divTrunc".equals(builtinName)
+                        ? Expression.BinaryOp.DIV : Expression.BinaryOp.MOD;
                     return new BinaryExpr(op, left, right);
                 }
-                if ("intCast".equals(builtinName) || "truncate".equals(builtinName)
-                        || "as".equals(builtinName)) {
+                if ("intCast".equals(builtinName) || "as".equals(builtinName)) {
                     expect(Kind.LPAREN, "(");
                     if ("as".equals(builtinName)) {
                         parseType();
@@ -1621,12 +1615,6 @@ public final class ZigParser {
                     parseExpression();
                     expect(Kind.RPAREN, ")");
                     return new Identifier("__import");
-                }
-                if ("embedFile".equals(builtinName)) {
-                    expect(Kind.LPAREN, "(");
-                    Expression arg = parseExpression();
-                    expect(Kind.RPAREN, ")");
-                    return arg;
                 }
                 // Unknown builtin — try parsing args.
                 if (current().kind == Kind.LPAREN) {

@@ -448,6 +448,12 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING: the Zig compiler refuses a `.runar.ts`, `.py`, `.rb` or `.java` constructor whose first statement is not
   `super(...)`,** also when the constructor has no parameters. The other six compilers already did.
 
+### Compilers (`.runar.zig`): builtins the script cannot honour are refused (F-0548)
+
+- **BREAKING: `@truncate`, `@shlExact`, `@shrExact` and `@embedFile` are a compile error in `.runar.zig`.** `@truncate`
+  kept the high bits it should drop, and the `Exact` shifts lost their check for dropped bits. Use `<<`, `>>` or `%`.
+  The Zig compiler no longer accepts `@divFloor` and `@rem` either; the other six already refused them.
+
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 
 - **It compiles to a different script.** The example declared `resource struct`, so it compiled to a stateful contract that

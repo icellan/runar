@@ -1909,18 +1909,19 @@ const Parser = struct {
                 break :blk .{ .array_literal = elems };
             },
             .at_sign => blk: {
-                // Zig builtins: @divTrunc(a,b) → a/b, @rem(a,b) → a%b, @mod(a,b) → a%b,
-                // @intCast(expr) → expr, @as(T, expr) → expr
+                // Zig builtins: @divTrunc(a,b) → a/b, @mod(a,b) → a%b,
+                // @intCast(expr) → expr, @as(T, expr) → expr. F-0548: every other
+                // one is refused, also @divFloor (OP_DIV truncates) and @rem.
                 _ = self.bump();
                 if (self.current.kind != .ident) { self.addError("expected builtin name after '@'"); break :blk null; }
                 const builtin_name = self.bump().text;
                 _ = self.expect(.lparen) orelse break :blk null;
                 const args = self.parseArgList();
-                if (std.mem.eql(u8, builtin_name, "divTrunc") or std.mem.eql(u8, builtin_name, "divFloor")) {
-                    if (args.len != 2) { self.addError("@divTrunc/@divFloor expects 2 arguments"); break :blk null; }
+                if (std.mem.eql(u8, builtin_name, "divTrunc")) {
+                    if (args.len != 2) { self.addError("@divTrunc expects 2 arguments"); break :blk null; }
                     break :blk self.makeBinOp(.div, args[0], args[1]);
-                } else if (std.mem.eql(u8, builtin_name, "rem") or std.mem.eql(u8, builtin_name, "mod")) {
-                    if (args.len != 2) { self.addError("@rem/@mod expects 2 arguments"); break :blk null; }
+                } else if (std.mem.eql(u8, builtin_name, "mod")) {
+                    if (args.len != 2) { self.addError("@mod expects 2 arguments"); break :blk null; }
                     break :blk self.makeBinOp(.mod, args[0], args[1]);
                 } else if (std.mem.eql(u8, builtin_name, "intCast")) {
                     if (args.len != 1) { self.addError("@intCast expects 1 argument"); break :blk null; }

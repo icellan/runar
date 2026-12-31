@@ -37,8 +37,8 @@
 //! - `==`/`!=` -> StrictEq/StrictNe
 //! - `and`/`or` -> And/Or
 //! - `@divTrunc(a,b)` -> `/`, `@mod(a,b)` -> `%`
-//! - `@shlExact(a,b)` -> `<<`, `@shrExact(a,b)` -> `>>`
-//! - `@intCast(e)`, `@truncate(e)`, `@as(T, e)` -> inner expression
+//! - `@intCast(e)`, `@as(T, e)` -> inner expression
+//! - any other `@builtin` is refused (F-0548)
 //! - `while (cond) : (update) { body }` -> ForStatement
 //! - `.{ ... }` -> ArrayLiteral
 //! - Compound assignment desugaring (`+=`, `-=`, etc.)
@@ -2218,7 +2218,7 @@ impl<'a> ZigParser<'a> {
             return Expression::ArrayLiteral { elements };
         }
 
-        // @builtin: @divTrunc, @mod, @shlExact, @shrExact, @intCast, @truncate, @as, etc.
+        // @builtin: @divTrunc, @mod, @intCast, @as, etc.
         if *self.peek() == Token::At {
             self.advance(); // @
             let builtin_name = self.expect_ident();
@@ -2306,7 +2306,7 @@ impl<'a> ZigParser<'a> {
     fn parse_at_builtin(&mut self, name: &str) -> Expression {
         match name {
             // Binary operator builtins
-            "divTrunc" | "mod" | "shlExact" | "shrExact" => {
+            "divTrunc" | "mod" => {
                 self.expect(&Token::LParen);
                 let left = self.parse_expression();
                 self.expect(&Token::Comma);
@@ -2314,10 +2314,7 @@ impl<'a> ZigParser<'a> {
                 self.expect(&Token::RParen);
                 let op = match name {
                     "divTrunc" => BinaryOp::Div,
-                    "mod" => BinaryOp::Mod,
-                    "shlExact" => BinaryOp::Shl,
-                    "shrExact" => BinaryOp::Shr,
-                    _ => unreachable!(),
+                    _ => BinaryOp::Mod,
                 };
                 Expression::BinaryExpr {
                     operand_type: Default::default(),
@@ -2328,7 +2325,7 @@ impl<'a> ZigParser<'a> {
                 }
             }
             // Cast builtins: return inner expression
-            "intCast" | "truncate" => {
+            "intCast" => {
                 self.expect(&Token::LParen);
                 let inner = self.parse_expression();
                 self.expect(&Token::RParen);
@@ -2353,14 +2350,9 @@ impl<'a> ZigParser<'a> {
                     source_location: None,
                 }
             }
-            // @embedFile -> return arg
-            "embedFile" => {
-                self.expect(&Token::LParen);
-                let arg = self.parse_expression();
-                self.expect(&Token::RParen);
-                arg
-            }
-            // Unknown @builtin
+            // Unknown @builtin. F-0548: @truncate drops high bits and
+            // @shlExact / @shrExact trap on lost bits; the script would do
+            // neither, so they are refused here with the rest.
             _ => {
                 if *self.peek() == Token::LParen {
                     self.advance(); // (

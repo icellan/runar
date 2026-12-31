@@ -1265,34 +1265,25 @@ class ZigParser extends ParserCore<ZigToken> {
       return { kind: 'array_literal', elements };
     }
 
-    // Zig @builtins: @divTrunc(a, b), @mod(a, b), @shlExact(a, b), @shrExact(a, b), @intCast(expr), @truncate(expr)
+    // Zig @builtins: @divTrunc(a, b), @mod(a, b), @intCast(expr), @as(T, expr).
+    // F-0548: every other one is refused. @truncate drops high bits and
+    // @shlExact / @shrExact trap on lost bits; the script would do neither.
     if (token.type === '@') {
       this.advance();
       const builtinName = this.expect('ident').value;
 
-      if (
-        builtinName === 'divTrunc' ||
-        builtinName === 'mod' ||
-        builtinName === 'shlExact' ||
-        builtinName === 'shrExact'
-      ) {
+      if (builtinName === 'divTrunc' || builtinName === 'mod') {
         this.expect('(');
         const left = this.parseExpression();
         this.expect(',');
         const right = this.parseExpression();
         this.expect(')');
-        const op: BinaryOp = builtinName === 'divTrunc'
-          ? '/'
-          : builtinName === 'mod'
-            ? '%'
-            : builtinName === 'shlExact'
-              ? '<<'
-              : '>>';
+        const op: BinaryOp = builtinName === 'divTrunc' ? '/' : '%';
         return { kind: 'binary_expr', op, left, right };
       }
 
-      // @intCast, @truncate, @as — parse and return the inner expression
-      if (builtinName === 'intCast' || builtinName === 'truncate' || builtinName === 'as') {
+      // @intCast, @as — parse and return the inner expression
+      if (builtinName === 'intCast' || builtinName === 'as') {
         this.expect('(');
         // @as has a type argument first: @as(i64, expr)
         if (builtinName === 'as') {
@@ -1310,14 +1301,6 @@ class ZigParser extends ParserCore<ZigToken> {
         this.parseExpression();
         this.expect(')');
         return { kind: 'identifier', name: '__import' };
-      }
-
-      // @embedFile — treat as a string literal placeholder
-      if (builtinName === 'embedFile') {
-        this.expect('(');
-        const arg = this.parseExpression();
-        this.expect(')');
-        return arg;
       }
 
       // Unknown @builtin — preserve call shape but reject it explicitly.

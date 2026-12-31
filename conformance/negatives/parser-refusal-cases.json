@@ -1295,6 +1295,48 @@
       "file": "C.runar.sol",
       "want": null,
       "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n    constructor(bigint _y) { y = _y; }\n    function unlock(bigint x) public { bigint s = 0; for (int i = 0; i < 5; i += 1) { s = s + x; } require(s == y); }\n}\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @truncate",
+      "file": "C.runar.zig",
+      "want": "nsupported Zig builtin",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @truncate(a); runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @shlExact",
+      "file": "C.runar.zig",
+      "want": "nsupported Zig builtin",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @shlExact(a, 2); runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @shrExact",
+      "file": "C.runar.zig",
+      "want": "nsupported Zig builtin",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @shrExact(a, 2); runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @embedFile",
+      "file": "C.runar.zig",
+      "want": "nsupported Zig builtin",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @embedFile(a); runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @divFloor",
+      "file": "C.runar.zig",
+      "want": "nsupported Zig builtin",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @divFloor(a, 3); runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @rem",
+      "file": "C.runar.zig",
+      "want": "nsupported Zig builtin",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: i64 = @rem(a, 3); runar.assert(b == self.k); }\n};\n"
     }
   ],
   "accept": [
@@ -1654,6 +1696,13 @@
       "file": "C.runar.sol",
       "src": "pragma runar ^0.1.0;\n\ncontract C is SmartContract {\n    bigint immutable y;\n    constructor(bigint _y) { y = _y; }\n    function unlock(bigint x) public { bigint s = 0; for (int i = 0; i < 5; i++) { s = s + x; } require(s == y); }\n}\n",
       "hex": "000052797b7c93775152797b7c93775252797b7c93775352797b7c9377547b7b7c9377009c"
+    },
+    {
+      "item": "F-0548",
+      "name": "zig @divTrunc, @mod, @intCast and @as",
+      "file": "C.runar.zig",
+      "hex": "7653967c539793009c",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b = @divTrunc(a, 3) + @mod(a, 3); const c: i64 = @intCast(b); runar.assert(@as(i64, c) == self.k); }\n};\n"
     }
   ]
 }

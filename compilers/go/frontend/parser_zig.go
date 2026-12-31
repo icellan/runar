@@ -1787,7 +1787,7 @@ func (p *zigParser) parsePrimary() Expression {
 		return ArrayLiteralExpr{Elements: elements}
 	}
 
-	// Zig @builtins: @divTrunc, @mod, @shlExact, @shrExact, @intCast, @truncate, @as, ...
+	// Zig @builtins: @divTrunc, @mod, @intCast, @as, ...
 	if tok.kind == zigTokAt {
 		p.advance()
 		builtinName := p.expect(zigTokIdent).value
@@ -1849,10 +1849,11 @@ func (p *zigParser) parsePrimary() Expression {
 func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression {
 	// @divTrunc(a, b) -> a / b
 	// @mod(a, b) -> a % b
-	// @shlExact(a, b) -> a << b
-	// @shrExact(a, b) -> a >> b
+	// F-0548: every builtin not listed here is refused. @truncate drops high
+	// bits and @shlExact / @shrExact trap on lost bits; the script would do
+	// neither.
 	switch name {
-	case "divTrunc", "mod", "shlExact", "shrExact":
+	case "divTrunc", "mod":
 		p.expect(zigTokLParen)
 		left := p.parseExpression()
 		p.expect(zigTokComma)
@@ -1864,14 +1865,10 @@ func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression
 			op = "/"
 		case "mod":
 			op = "%"
-		case "shlExact":
-			op = "<<"
-		case "shrExact":
-			op = ">>"
 		}
 		return BinaryExpr{Op: op, Left: left, Right: right}
 
-	case "intCast", "truncate":
+	case "intCast":
 		p.expect(zigTokLParen)
 		inner := p.parseExpression()
 		p.expect(zigTokRParen)
@@ -1891,12 +1888,6 @@ func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression
 		p.parseExpression()
 		p.expect(zigTokRParen)
 		return Identifier{Name: "__import"}
-
-	case "embedFile":
-		p.expect(zigTokLParen)
-		arg := p.parseExpression()
-		p.expect(zigTokRParen)
-		return arg
 	}
 
 	// Unknown @builtin

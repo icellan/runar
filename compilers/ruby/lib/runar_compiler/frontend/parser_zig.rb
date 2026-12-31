@@ -18,7 +18,7 @@
 #   - Zig types: `i8`-`i128`, `u8`-`u128` -> bigint; `bool` -> boolean
 #   - While loops, if/else, compound assignment (`+=`, `-=`, etc.)
 #   - `@divTrunc(a, b)` -> `a / b`, `@mod(a, b)` -> `a % b`
-#   - `@intCast(x)`, `@truncate(x)` -> just `x`
+#   - `@intCast(x)` -> just `x`; any other `@builtin` is refused (F-0548)
 
 require "set"
 require_relative "ast_nodes"
@@ -1644,9 +1644,10 @@ module RunarCompiler
 
           # @divTrunc(a, b) -> a / b
           # @mod(a, b) -> a % b
-          # @shlExact(a, b) -> a << b
-          # @shrExact(a, b) -> a >> b
-          if %w[divTrunc mod shlExact shrExact].include?(builtin_name)
+          # F-0548: every builtin not listed here is refused. @truncate drops
+          # high bits and @shlExact / @shrExact trap on lost bits; the script
+          # would do neither.
+          if %w[divTrunc mod].include?(builtin_name)
             expect(TOK_LPAREN)
             left = parse_expression
             expect(TOK_COMMA)
@@ -1655,14 +1656,12 @@ module RunarCompiler
             op = case builtin_name
                  when "divTrunc" then "/"
                  when "mod" then "%"
-                 when "shlExact" then "<<"
-                 when "shrExact" then ">>"
                  end
             return BinaryExpr.new(op: op, left: left, right: right)
           end
 
-          # @intCast, @truncate -- return inner expression
-          if builtin_name == "intCast" || builtin_name == "truncate"
+          # @intCast -- return inner expression
+          if builtin_name == "intCast"
             expect(TOK_LPAREN)
             inner = parse_expression
             expect(TOK_RPAREN)
@@ -1685,14 +1684,6 @@ module RunarCompiler
             parse_expression
             expect(TOK_RPAREN)
             return Identifier.new(name: "__import")
-          end
-
-          # @embedFile -- treat as string literal placeholder
-          if builtin_name == "embedFile"
-            expect(TOK_LPAREN)
-            arg = parse_expression
-            expect(TOK_RPAREN)
-            return arg
           end
 
           # Unknown @builtin with args
