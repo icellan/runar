@@ -149,6 +149,8 @@ def verify_ecdsa_p256(msg: bytes, sig: bytes, pubkey: bytes) -> bool:
     if prefix not in (0x02, 0x03) or len(pubkey) != 33:
         return False
     pkx = int.from_bytes(pubkey[1:], 'big')
+    if pkx >= _P256_P:  # F-0395: the script requires x < p
+        return False
     # Recover y from x: y^2 = x^3 + ax + b (mod p)
     y2 = (pow(pkx, 3, _P256_P) + _P256_A * pkx + _P256_B) % _P256_P
     y = pow(y2, (_P256_P + 1) // 4, _P256_P)
@@ -246,6 +248,8 @@ def verify_ecdsa_p384(msg: bytes, sig: bytes, pubkey: bytes) -> bool:
     if prefix not in (0x02, 0x03) or len(pubkey) != 49:
         return False
     pkx = int.from_bytes(pubkey[1:], 'big')
+    if pkx >= _P384_P:  # F-0395: the script requires x < p
+        return False
     # Recover y from x: y^2 = x^3 + ax + b (mod p)
     y2 = (pow(pkx, 3, _P384_P) + _P384_A * pkx + _P384_B) % _P384_P
     y = pow(y2, (_P384_P + 1) // 4, _P384_P)

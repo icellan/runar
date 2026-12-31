@@ -64,6 +64,14 @@ keeps the script it was created with. This list is not complete.
   depth outside 1 to 64, an index outside `[0, 2^depth)`, and a proof that is not
   `32 * depth` bytes, as the Go runtime already did. The Java builtin also hashes
   a leaf that is not 32 bytes whole, as the script does.
+- **F-0395 (Go, Java, Python): curve builtins refuse more of what the script
+  refuses.** Go: `Bn254G1Add` and `Bn254G1Negate` panic on a point that is not 64
+  bytes with both coordinates below p, `Bn254G1OnCurve` is false for one, the
+  `Bn254Field*` functions panic on an operand outside `[0, p)`, and the
+  `Bn254MultiPairing*` functions are false for a G2 limb outside `[0, p)`. Java and
+  Python: the P-256 and P-384 verifiers are false for a public key with x >= p.
+  Java: `new Point(0, 0)` and `ecMakePoint(0, 0)` are the point at infinity, as the
+  script's 64 zero bytes are.
 
 ### Examples and preimage-binding suite (F-0851, F-0950)
 

@@ -208,7 +208,7 @@ func TestBn254MultiPairing3Big_AcceptsValidInstance(t *testing.T) {
 //	G2 = (0, 0, 0, 0)           -> rejected (twist equation fails)
 //	G1 x or y coordinate + p    -> rejected (0 <= coord < p, R-141)
 //	G2 on twist, off subgroup   -> rejected (psi(P) == [6x^2]P fails)
-//	G2 coordinate +p or -p      -> ACCEPTED (arithmetic is mod p)
+//	G2 coordinate +p or -p      -> rejected (0 <= limb < p, GK-GAP-009)
 //
 // Each negative is a forgery: under gnark's reference pairing, with the
 // coordinates reduced mod p and (0,0) read as infinity, the product is 1.
@@ -328,16 +328,23 @@ func TestBn254MultiPairing4Big_RejectsOffSubgroupG2(t *testing.T) {
 	}
 }
 
-// TestBn254MultiPairing4Big_AcceptsNonCanonicalG2: the other side of parity.
-// The script reduces G2 coordinates mod p and accepts x0+p and x0-p, so the
-// wrapper must too. Guards against over-tightening the G2 decoder.
-func TestBn254MultiPairing4Big_AcceptsNonCanonicalG2(t *testing.T) {
+// TestBn254MultiPairing4Big_RejectsNonCanonicalG2: a G2 limb + p or - p is the
+// same point mod p. The script requires 0 <= limb < p (GK-GAP-009, executed in
+// compilers/go/codegen/gk_gap_009_g2_limb_alias_test.go).
+func TestBn254MultiPairing4Big_RejectsNonCanonicalG2(t *testing.T) {
 	g, ng, q, fieldP := f127Fixtures()
-	for _, delta := range []*big.Int{fieldP, new(big.Int).Neg(fieldP)} {
-		alias := [4]*big.Int{new(big.Int).Add(q[0], delta), q[1], q[2], q[3]}
-		pairs := [4]bigPair{{g, alias}, {ng, alias}, {g, q}, {ng, q}}
-		if !mp4Big(pairs) {
-			t.Fatalf("Bn254MultiPairing4Big rejected G2 x0%+v·p; the compiled script accepts it", delta.Sign())
+	if !mp4Big([4]bigPair{{g, q}, {ng, q}, {g, q}, {ng, q}}) {
+		t.Fatal("control: the canonical configuration must verify")
+	}
+	for limb := range q {
+		for _, delta := range []*big.Int{fieldP, new(big.Int).Neg(fieldP)} {
+			alias := q
+			alias[limb] = new(big.Int).Add(q[limb], delta)
+			pairs := [4]bigPair{{g, alias}, {ng, alias}, {g, q}, {ng, q}}
+			assertGnarkForgery(t, pairs[:])
+			if mp4Big(pairs) {
+				t.Fatalf("Bn254MultiPairing4Big accepted G2 limb %d %+d*p; the compiled script rejects it", limb, delta.Sign())
+			}
 		}
 	}
 }
