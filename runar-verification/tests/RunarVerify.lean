@@ -290,6 +290,10 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.anySAll_nVersion1_always_rejected
   let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.pushTxBindingSoundFor_all_chronicleV2
   let _ := @RunarVerification.Stack.CompSim.BindingVariantAllProof.ecdsaVerifySecp256k1_anySAll_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_wotsTail_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.BsvConsensusStatic.bsvConsensusBytesAligned_of_pathStatic_deployed
   trivial
 
 /-- Certify `pEff` directly (`"direct"`), or (unless `requireDirect = true`) universally over
@@ -482,20 +486,25 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       | some bs => checkMinimalDataBytesFast bs
       | none => false
     let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-    let (fwKind?, matchedProg, hardTarget) :=
+    let (fwThm?, methodThms, matchedProg, hardTarget) :=
       match matchFullWrapperKind pEff with
-      | some k => (some k, pEff, "program")
+      | some k =>
+          (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
       | none =>
           if isCanonCtor then
-            match matchFullWrapperKind pTarget with
-            | some k => (some k, pTarget, "canonical-ctor-example")
-            | none => (none, pTarget, "canonical-ctor-example")
-          else (none, pEff, "program")
-    let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
-    let methodThms :=
-      match fwKind? with
-      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k matchedProg
-      | none => []
+            match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
+            | some pk =>
+                let mThms := match matchFullWrapperKind pTarget with
+                  | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+                  | none => []
+                (some pk.theoremName, mThms, pEff, "parametric-ctor-template")
+            | none =>
+                match matchFullWrapperKind pTarget with
+                | some k =>
+                    (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
+                     pTarget, "canonical-ctor-example")
+                | none => (none, [], pTarget, "canonical-ctor-example")
+          else (none, [], pEff, "program")
     let cleanOk := fwThm?.isSome || checkProgramCleanStackIter matchedProg
     { cleanStack := cleanOk
       minimalData := minimalData
@@ -521,20 +530,25 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         match ANF.parseHex? compiledHex with
         | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
         | none => false
-    let (fwKind?, matchedProg, hardTarget) :=
+    let (fwThm?, methodThms, matchedProg, hardTarget) :=
       match matchFullWrapperKind pEff with
-      | some k => (some k, pEff, "program")
+      | some k =>
+          (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
       | none =>
           if isCanonCtor then
-            match matchFullWrapperKind pTarget with
-            | some k => (some k, pTarget, "canonical-ctor-example")
-            | none => (none, pTarget, "canonical-ctor-example")
-          else (none, pEff, "program")
-    let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
-    let methodThms :=
-      match fwKind? with
-      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k matchedProg
-      | none => []
+            match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
+            | some pk =>
+                let mThms := match matchFullWrapperKind pTarget with
+                  | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+                  | none => []
+                (some pk.theoremName, mThms, pEff, "parametric-ctor-template")
+            | none =>
+                match matchFullWrapperKind pTarget with
+                | some k =>
+                    (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
+                     pTarget, "canonical-ctor-example")
+                | none => (none, [], pTarget, "canonical-ctor-example")
+          else (none, [], pEff, "program")
     let cleanThm? : Option String :=
       match fwThm? with
       | some thm => some thm
@@ -983,6 +997,10 @@ structure DeployedVerifyResult where
   deployedMinimalData : Bool
   stateSplitExact : Bool
   templateVerified : Option Bool
+  /-- Wave 98 (Gap 1 / F5): Path-sensitive static BSV-lifting applicability across all public
+  methods of the deployed locking script (`BsvConsensusStatic.checkPathStaticDeployedForIr`). -/
+  staticBsvAligned : Option Bool := none
+  staticBsvDetail : Option String := none
   codeBytes : Nat
   codePartBytes : Nat
   deployedBytes : Nat
@@ -991,11 +1009,13 @@ structure DeployedVerifyResult where
   deriving Repr
 
 def DeployedVerifyResult.toJson (r : DeployedVerifyResult) : String :=
-  let tvJson := match r.templateVerified with
+  let optBoolJson (b? : Option Bool) : String := match b? with
     | some true => "true"
     | some false => "false"
     | none => "null"
-  s!"\{\"schemaVersion\":2,\"mode\":\"verify-deployed\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"assemblyMatch\":{r.assemblyMatch},\"verificationScope\":\"{jsonEscape r.verificationScope}\",\"deployedByteMatch\":{r.deployedByteMatch},\"codePrefixClean\":{r.codePrefixClean},\"inscriptionClean\":{r.inscriptionClean},\"deployedMinimalData\":{r.deployedMinimalData},\"stateSplitExact\":{r.stateSplitExact},\"templateVerified\":{tvJson},\"codeBytes\":{r.codeBytes},\"codePartBytes\":{r.codePartBytes},\"deployedBytes\":{r.deployedBytes},\"theorem\":{optStrJson r.theoremName},\"error\":{optStrJson r.error}}"
+  let tvJson := optBoolJson r.templateVerified
+  let sbJson := optBoolJson r.staticBsvAligned
+  s!"\{\"schemaVersion\":2,\"mode\":\"verify-deployed\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"assemblyMatch\":{r.assemblyMatch},\"verificationScope\":\"{jsonEscape r.verificationScope}\",\"deployedByteMatch\":{r.deployedByteMatch},\"codePrefixClean\":{r.codePrefixClean},\"inscriptionClean\":{r.inscriptionClean},\"deployedMinimalData\":{r.deployedMinimalData},\"stateSplitExact\":{r.stateSplitExact},\"templateVerified\":{tvJson},\"staticBsvAligned\":{sbJson},\"staticBsvDetail\":{optStrJson r.staticBsvDetail},\"codeBytes\":{r.codeBytes},\"codePartBytes\":{r.codePartBytes},\"deployedBytes\":{r.deployedBytes},\"theorem\":{optStrJson r.theoremName},\"error\":{optStrJson r.error}}"
 
 private def getOptJsonField (j : Lean.Json) (k : String) : Option Lean.Json :=
   match j.getObjVal? k with
@@ -1473,9 +1493,10 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
         pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?)) with
       | .error e => fail nm e
       | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?) =>
-          let (tplCert?, tplThm?, tplErr?, metaErr?) : Option Bool × Option String × Option String × Option String :=
+          let (tplCert?, tplThm?, tplErr?, metaErr?, pEffOpt?) :
+              Option Bool × Option String × Option String × Option String × Option ANFProgram :=
             match getOptJsonField j "ir" with
-            | none => (none, none, none, none)
+            | none => (none, none, none, none, none)
             | some irJ =>
                 let irStr := Lean.Json.compress irJ
                 let vr := verifyOne nm fold allowUncertified irStr (some tplHex) requireDirect ecOpt
@@ -1492,17 +1513,17 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                     some "template IR failed strict zero-axiom certification or hardening"
                   else
                     some s!"template IR verification failed: {vr.error.getD "unknown"}"
-                let mErr? :=
+                let (mErr?, pOpt) :=
                   match ANFProgram.fromString irStr with
-                  | .error perr => some s!"IR parse failed during slot/state schema check: {perr}"
+                  | .error perr => (some s!"IR parse failed during slot/state schema check: {perr}", none)
                   | .ok p =>
                       let pFold := if fold then foldConstantsAndPrune p else p
                       let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
                       let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
                       match validateDeployedMetadataAgainstIr pEff ctorSlots csSlots lenSlots encArgs stateFieldsMeta? state? with
-                      | .ok () => none
-                      | .error me => some me
-                (some isCert, tName?, tErr?, mErr?)
+                      | .ok () => (none, some pEff)
+                      | .error me => (some me, some pEff)
+                (some isCert, tName?, tErr?, mErr?, pOpt)
           if let some me := metaErr? then
             fail nm me
           else
@@ -1525,6 +1546,19 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
               let depMin := checkMinimalDataBytesFast codeBs
               let splitExact := CompSim.BsvConsensusSemantics.splitTopLevelOpReturn computedDep == (codePartBs, state?)
               let asmMatch := depMatch && codeClean && insClean && depMin && splitExact
+              -- Wave 98 (Gap 1 / F5): Live path-sensitive static BSV lifting applicability check
+              let (staticBsvAligned, staticBsvDetail) : Option Bool × Option String :=
+                match pEffOpt? with
+                | none => (none, none)
+                | some pEff =>
+                    if codeBs.size > 50000 then
+                      (none, some s!"skipped (>50KB code: {codeBs.size}B)")
+                    else
+                      let (sOk, mRes) := CompSim.BsvConsensusStatic.checkPathStaticDeployedForIr pEff computedDep
+                      let parts := mRes.map fun mr =>
+                        if mr.requiredOk then s!"{mr.methodName}:OK(sigOps={mr.sigOpCount})"
+                        else s!"{mr.methodName}:FAIL({mr.error.getD "unknown"})"
+                      (some sOk, some (String.intercalate ", " parts))
               let (scope, ok, thm?, err?) : String × Bool × Option String × Option String :=
                 match tplCert? with
                 | some true =>
@@ -1564,7 +1598,8 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
               { name := nm, ok, assemblyMatch := asmMatch, verificationScope := scope,
                 deployedByteMatch := depMatch, codePrefixClean := codeClean,
                 inscriptionClean := insClean, deployedMinimalData := depMin, stateSplitExact := splitExact,
-                templateVerified := tplCert?, codeBytes := codeBs.size, codePartBytes := codePartBs.size,
+                templateVerified := tplCert?, staticBsvAligned, staticBsvDetail,
+                codeBytes := codeBs.size, codePartBytes := codePartBs.size,
                 deployedBytes := computedDep.size, theoremName := thm?, error := err? }
           | _, _, _ =>
               fail nm "sdkGetLockingScript failed (invalid codePartLenSlots or slot bounds)"
@@ -1965,8 +2000,8 @@ private def runVerifyDeployedIrSelfChecks : IO (Array String) := do
     ",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":2}]" ++
     ",\"encodedConstructorArgs\":[\"14" ++ addr20 ++ "\"]}"
   let rP2Valid := verifyDeployedJson p2pkhValid false false false false false
-  if !rP2Valid.ok || rP2Valid.templateVerified != some true then
-    errs := errs.push s!"[verify-deployed-f1] basic-p2pkh valid control rejected: {rP2Valid.error.getD "unknown"}"
+  if !rP2Valid.ok || rP2Valid.templateVerified != some true || rP2Valid.staticBsvAligned != some true then
+    errs := errs.push s!"[verify-deployed-f1] basic-p2pkh valid control rejected or staticBsvAligned!=true: {rP2Valid.error.getD (rP2Valid.staticBsvDetail.getD "unknown")}"
   -- 1b. basic-p2pkh omitted slot attack (raw 5B template as deployedHex)
   let p2pkhOmit :=
     "{\"name\":\"f1-p2pkh-omit-slot\",\"ir\":" ++ p2pkhIr ++
@@ -1994,8 +2029,8 @@ private def runVerifyDeployedIrSelfChecks : IO (Array String) := do
     "\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":26}]" ++
     ",\"encodedConstructorArgs\":[\"54\"]}"
   let rArValid := verifyDeployedJson arithValid false false false false false
-  if !rArValid.ok || rArValid.templateVerified != some true then
-    errs := errs.push s!"[verify-deployed-f1] arithmetic valid control rejected: {rArValid.error.getD "unknown"}"
+  if !rArValid.ok || rArValid.templateVerified != some true || rArValid.staticBsvAligned != some true then
+    errs := errs.push s!"[verify-deployed-f1] arithmetic valid control rejected or staticBsvAligned!=true: {rArValid.error.getD (rArValid.staticBsvDetail.getD "unknown")}"
   -- 2b. arithmetic omitted slot attack (even with requireDirect=true)
   let arithOmit :=
     "{\"name\":\"f1-arith-omit-slot\",\"ir\":" ++ arithIr ++
@@ -2032,8 +2067,8 @@ private def runVerifyDeployedIrSelfChecks : IO (Array String) := do
     ",\"stateValues\":{\"count\":\"0\"}" ++
     ",\"stateHex\":\"0000000000000000\"}"
   let rCtrValid := verifyDeployedJson ctrValid false false false false false
-  if !rCtrValid.ok || rCtrValid.templateVerified != some true then
-    errs := errs.push s!"[verify-deployed-f1] stateful-counter valid control rejected: {rCtrValid.error.getD "unknown"}"
+  if !rCtrValid.ok || rCtrValid.templateVerified != some true || rCtrValid.staticBsvAligned != some true then
+    errs := errs.push s!"[verify-deployed-f1] stateful-counter valid control rejected or staticBsvAligned!=true: {rCtrValid.error.getD (rCtrValid.staticBsvDetail.getD "unknown")}"
   -- 4b. stateful-counter omitted state attack (stateless raw codePart)
   let ctrNoState :=
     "{\"name\":\"f1-counter-omit-state\",\"ir\":" ++ ctrIr ++
@@ -2130,6 +2165,8 @@ private structure SelfTestFixtureOutcome where
   offMinimalData : Bool := false
   offFullWrapper : Bool := false
   offPinAligned : Bool := false
+  offParamHard : Bool := false
+  offCanonHard : Bool := false
   onOk : Bool := false
   onDirect : Bool := false
   onParametric : Bool := false
@@ -2164,6 +2201,8 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
           else out := { out with failures := out.failures.push s!"[fold-off] {name}: CLEANSTACK check failed" }
           if h.minimalData then out := { out with offMinimalData := true }
           if h.fullWrapper then out := { out with offFullWrapper := true }
+          if h.hardeningTarget == "parametric-ctor-template" then out := { out with offParamHard := true }
+          if h.hardeningTarget == "canonical-ctor-example" then out := { out with offCanonHard := true }
           if h.activePinAligned then out := { out with offPinAligned := true }
           else out := { out with failures := out.failures.push s!"[fold-off] {name}: activePinAligned check failed" }
       else
@@ -2260,6 +2299,8 @@ def runSelfTest : IO UInt32 := do
   let mut offMinimalData := 0
   let mut offFullWrapper := 0
   let mut offPinAligned := 0
+  let mut offParamHard := 0
+  let mut offCanonHard := 0
   let mut onCertified := 0
   let mut onDirect := 0
   let mut onParametric := 0
@@ -2281,6 +2322,8 @@ def runSelfTest : IO UInt32 := do
     if o.offMinimalData then offMinimalData := offMinimalData + 1
     if o.offFullWrapper then offFullWrapper := offFullWrapper + 1
     if o.offPinAligned then offPinAligned := offPinAligned + 1
+    if o.offParamHard then offParamHard := offParamHard + 1
+    if o.offCanonHard then offCanonHard := offCanonHard + 1
     if o.onOk then onCertified := onCertified + 1
     if o.onOk && o.onDirect then onDirect := onDirect + 1
     if o.onOk && o.onParametric then onParametric := onParametric + 1
@@ -2323,7 +2366,7 @@ def runSelfTest : IO UInt32 := do
 
   let offCanonical := offCertified - offDirect - offParametric
   let onCanonical := onCertified - onDirect - onParametric
-  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified (direct={offDirect}, parametric-ctor={offParametric}, canonical-ctor={offCanonical}, {offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (direct={onDirect}, parametric-ctor={onParametric}, canonical-ctor={onCanonical}, cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}, foldReused={foldReused}, foldRecompiled={foldRecompiled}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
+  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified (direct={offDirect}, parametric-ctor={offParametric}, canonical-ctor={offCanonical}, paramHard={offParamHard}, canonHard={offCanonHard}, {offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (direct={onDirect}, parametric-ctor={onParametric}, canonical-ctor={onCanonical}, cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}, foldReused={foldReused}, foldRecompiled={foldRecompiled}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
   for f in failures do
     IO.println s!"  FAIL: {f}"
   return if failures.isEmpty then 0 else 1

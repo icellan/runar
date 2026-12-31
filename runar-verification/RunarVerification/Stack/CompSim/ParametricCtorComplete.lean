@@ -2493,6 +2493,883 @@ theorem parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound
   rw [hBadEq]
   exact parametricCtor_statefulDispatch_splice_invalid_selector_rejects p ctorArgs badSel hBad st hFuelVer hValid
 
+/-! ## Section 3c (Wave 98): Universal Parametric Full-Wrapper `compileHexSafe` Hardening
+
+Closes the F2 residual where `certifyHardening` fell back to `bindCanonicalCtorProps pEff`
+(`hardeningTarget = "canonical-ctor-example"`) for the 50 parametric-ctor conformance contracts.
+Proves **universal** full-wrapper `compileHexSafe` hardening (`paramGatesForMethod`, `dispatchOps`,
+hoisted `OP_CODESEPARATOR`, active `_codePart` length pin, `SCRIPT_VERIFY_CLEANSTACK`, and BIP-62
+`SCRIPT_VERIFY_MINIMALDATA`) quantified over **ALL** well-typed exact-width constructor arguments
+`ReadonlyCtorArgsValid p.properties ctorArgs`, directly on the parametric template! -/
+
+section ParametricFullWrapper
+
+open RunarVerification.Stack.CompSim.CompileHexSafeWrappers
+open RunarVerification.Stack.CompSim.CompileHexSafeActivePins
+open RunarVerification.Stack.CompSim.CompileHexSafeComplete
+
+-- Tail-recursive O(1)-stack `canonOpsTemplate` so huge parametric crypto templates (up to
+-- 1.96 MB `p384-wallet`, `post-quantum-slhdsa*`, `post-quantum-wots-plus`) never overflow the stack.
+mutual
+def canonOpTemplateFast : StackOp → StackOp
+  | .placeholder idx nm => .placeholder idx nm
+  | .ifOp thn none => .ifOp (canonOpsTemplateTR thn []) none
+  | .ifOp thn (some []) => .ifOp (canonOpsTemplateTR thn []) none
+  | .ifOp thn (some (e :: es)) =>
+      .ifOp (canonOpsTemplateTR thn []) (some (canonOpsTemplateTR (e :: es) []))
+  | op => canonOpExt op
+termination_by op => sizeOf op
+
+def canonOpsTemplateTR : List StackOp → List StackOp → List StackOp
+  | [], acc => acc.reverse
+  | op :: rest, acc => canonOpsTemplateTR rest (canonOpTemplateFast op :: acc)
+termination_by ops _ => sizeOf ops
+end
+
+def canonOpsTemplateFast (ops : List StackOp) : List StackOp := canonOpsTemplateTR ops []
+
+private theorem canonOpsTemplateTR_ind :
+    ∀ (sz : Nat),
+      (∀ (op : StackOp), sizeOf op ≤ sz → canonOpTemplateFast op = canonOpTemplate op) ∧
+      (∀ (ops acc : List StackOp), sizeOf ops ≤ sz →
+        canonOpsTemplateTR ops acc = acc.reverse ++ canonOpsTemplate ops) := by
+  intro sz
+  induction sz using Nat.strongRecOn with
+  | ind n ih =>
+      constructor
+      · intro op hle
+        cases op with
+        | placeholder idx nm => simp [canonOpTemplateFast, canonOpTemplate]
+        | ifOp thn els =>
+            cases els with
+            | none =>
+                have hT : sizeOf thn < n := by
+                  have : sizeOf thn < sizeOf (StackOp.ifOp thn none) := by simp_wf; omega
+                  omega
+                simp only [canonOpTemplateFast, canonOpTemplate]
+                rw [(ih (sizeOf thn) hT).2 thn [] (Nat.le_refl _)]; simp
+            | some e =>
+                cases e with
+                | nil =>
+                    have hT : sizeOf thn < n := by
+                      have : sizeOf thn < sizeOf (StackOp.ifOp thn (some [])) := by simp_wf; omega
+                      omega
+                    simp only [canonOpTemplateFast, canonOpTemplate]
+                    rw [(ih (sizeOf thn) hT).2 thn [] (Nat.le_refl _)]; simp
+                | cons eh et =>
+                    have hT : sizeOf thn < n := by
+                      have : sizeOf thn < sizeOf (StackOp.ifOp thn (some (eh :: et))) := by simp_wf; omega
+                      omega
+                    have hE : sizeOf (eh :: et) < n := by
+                      have : sizeOf (eh :: et) < sizeOf (StackOp.ifOp thn (some (eh :: et))) := by simp_wf; omega
+                      omega
+                    simp only [canonOpTemplateFast, canonOpTemplate]
+                    rw [(ih (sizeOf thn) hT).2 thn [] (Nat.le_refl _),
+                        (ih (sizeOf (eh :: et)) hE).2 (eh :: et) [] (Nat.le_refl _)]; simp
+        | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot
+          | tuck | opcode _ | pushCodesepIndex | rawBytes _ => simp [canonOpTemplateFast, canonOpTemplate]
+      · intro ops acc hle
+        cases ops with
+        | nil => simp [canonOpsTemplateTR, canonOpsTemplate]
+        | cons op rest =>
+            have hOp : sizeOf op < n := by
+              have : sizeOf op < sizeOf (op :: rest) := by simp_wf; omega
+              omega
+            have hRest : sizeOf rest < n := by
+              have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
+              omega
+            simp only [canonOpsTemplateTR, canonOpsTemplate]
+            rw [(ih (sizeOf rest) hRest).2 rest (canonOpTemplateFast op :: acc) (Nat.le_refl _),
+                (ih (sizeOf op) hOp).1 op (Nat.le_refl _)]
+            simp [List.append_assoc]
+
+theorem canonOpsTemplateFast_eq (ops : List StackOp) :
+    canonOpsTemplateFast ops = canonOpsTemplate ops := by
+  simpa [canonOpsTemplateFast] using (canonOpsTemplateTR_ind (sizeOf ops)).2 ops [] (Nat.le_refl _)
+
+private theorem substitutePlaceholdersTree_append (args : Nat → PushVal) (xs ys : List StackOp) :
+    substitutePlaceholdersTree args (xs ++ ys) =
+    substitutePlaceholdersTree args xs ++ substitutePlaceholdersTree args ys := by
+  induction xs with
+  | nil => simp [substitutePlaceholdersTree]
+  | cons x rest ih =>
+      rw [List.cons_append, substitutePlaceholdersTree.eq_2, substitutePlaceholdersTree.eq_2, ih]
+      rfl
+
+private theorem substitutePlaceholdersTreeOp_copyAtDepth (args : Nat → PushVal) (d : Nat) :
+    substitutePlaceholdersTreeOp args (Pipeline.copyAtDepth d) = Pipeline.copyAtDepth d := by
+  cases d with
+  | zero => rfl
+  | succ k => cases k <;> rfl
+
+private theorem substitutePlaceholdersTree_booleanParamGateOps (args : Nat → PushVal) (d : Nat) :
+    substitutePlaceholdersTree args (Pipeline.booleanParamGateOps d) = Pipeline.booleanParamGateOps d := by
+  simp only [Pipeline.booleanParamGateOps, substitutePlaceholdersTree.eq_2, substitutePlaceholdersTree.eq_1,
+    substitutePlaceholdersTreeOp, substitutePlaceholdersTreeOp_copyAtDepth]
+
+private theorem substitutePlaceholdersTree_widthParamGateOps (args : Nat → PushVal) (d w : Nat) :
+    substitutePlaceholdersTree args (Pipeline.widthParamGateOps d w) = Pipeline.widthParamGateOps d w := by
+  simp only [Pipeline.widthParamGateOps, substitutePlaceholdersTree.eq_2, substitutePlaceholdersTree.eq_1,
+    substitutePlaceholdersTreeOp, substitutePlaceholdersTreeOp_copyAtDepth]
+
+theorem substitutePlaceholdersTree_paramGatesForMethod (args : Nat → PushVal)
+    (p : ANFProgram) (m : ANFMethod) :
+    substitutePlaceholdersTree args (Pipeline.paramGatesForMethod p m) =
+    Pipeline.paramGatesForMethod p m := by
+  unfold Pipeline.paramGatesForMethod
+  by_cases hPub : m.isPublic = true
+  · simp only [hPub, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    suffices h : ∀ (idxs : List Nat) (acc : List StackOp),
+        substitutePlaceholdersTree args acc = acc →
+        substitutePlaceholdersTree args
+          (idxs.foldl (init := acc) fun acc i =>
+            match m.params[i]? with
+            | some param =>
+                if param.type == .bool then
+                  acc ++ Pipeline.booleanParamGateOps (m.params.length - 1 - i)
+                else match Pipeline.paramWidthGate? p m param with
+                  | some w => acc ++ Pipeline.widthParamGateOps (m.params.length - 1 - i) w
+                  | none => acc
+            | none => acc) =
+          idxs.foldl (init := acc) fun acc i =>
+            match m.params[i]? with
+            | some param =>
+                if param.type == .bool then
+                  acc ++ Pipeline.booleanParamGateOps (m.params.length - 1 - i)
+                else match Pipeline.paramWidthGate? p m param with
+                  | some w => acc ++ Pipeline.widthParamGateOps (m.params.length - 1 - i) w
+                  | none => acc
+            | none => acc from h (List.range m.params.length) [] rfl
+    intro idxs
+    induction idxs with
+    | nil => intro acc hAcc; exact hAcc
+    | cons i rest ih =>
+        intro acc hAcc
+        simp only [List.foldl_cons]
+        apply ih
+        cases hGet : m.params[i]? with
+        | none => exact hAcc
+        | some param =>
+            dsimp only
+            by_cases hB : (param.type == .bool) = true
+            · simp only [hB, ↓reduceIte, substitutePlaceholdersTree_append, hAcc,
+                substitutePlaceholdersTree_booleanParamGateOps]
+            · simp only [hB, Bool.false_eq_true, ↓reduceIte]
+              cases hW : Pipeline.paramWidthGate? p m param with
+              | none => exact hAcc
+              | some w =>
+                  simp only [substitutePlaceholdersTree_append, hAcc,
+                    substitutePlaceholdersTree_widthParamGateOps]
+  · simp [hPub, substitutePlaceholdersTree]
+
+private theorem allPlaceholdersInReadonlySlots_paramGatesForMethod (p : ANFProgram) (m : ANFMethod) :
+    allPlaceholdersInReadonlySlots p.properties (Pipeline.paramGatesForMethod p m) = true := by
+  unfold Pipeline.paramGatesForMethod
+  by_cases hPub : m.isPublic = true
+  · simp only [hPub, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    suffices h : ∀ (idxs : List Nat) (acc : List StackOp),
+        allPlaceholdersInReadonlySlots p.properties acc = true →
+        allPlaceholdersInReadonlySlots p.properties
+          (idxs.foldl (init := acc) fun acc i =>
+            match m.params[i]? with
+            | some param =>
+                if param.type == .bool then
+                  acc ++ Pipeline.booleanParamGateOps (m.params.length - 1 - i)
+                else match Pipeline.paramWidthGate? p m param with
+                  | some w => acc ++ Pipeline.widthParamGateOps (m.params.length - 1 - i) w
+                  | none => acc
+            | none => acc) = true from h (List.range m.params.length) [] (by simp [allPlaceholdersInReadonlySlots])
+    intro idxs
+    induction idxs with
+    | nil => intro acc hAcc; exact hAcc
+    | cons i rest ih =>
+        intro acc hAcc
+        simp only [List.foldl_cons]
+        apply ih
+        cases hGet : m.params[i]? with
+        | none => exact hAcc
+        | some param =>
+            dsimp only
+            by_cases hB : (param.type == .bool) = true
+            · simp only [hB, ↓reduceIte]
+              apply allPlaceholdersInReadonlySlots_append_pc p.properties acc _ hAcc
+              cases (m.params.length - 1 - i) with
+              | zero => simp [Pipeline.booleanParamGateOps, Pipeline.copyAtDepth, allPlaceholdersInReadonlySlots]
+              | succ k =>
+                  cases k <;> simp [Pipeline.booleanParamGateOps, Pipeline.copyAtDepth, allPlaceholdersInReadonlySlots]
+            · simp only [hB, Bool.false_eq_true, ↓reduceIte]
+              cases hW : Pipeline.paramWidthGate? p m param with
+              | none => exact hAcc
+              | some w =>
+                  apply allPlaceholdersInReadonlySlots_append_pc p.properties acc _ hAcc
+                  cases (m.params.length - 1 - i) with
+                  | zero => simp [Pipeline.widthParamGateOps, Pipeline.copyAtDepth, allPlaceholdersInReadonlySlots]
+                  | succ k =>
+                      cases k <;> simp [Pipeline.widthParamGateOps, Pipeline.copyAtDepth, allPlaceholdersInReadonlySlots]
+  · simp [hPub, allPlaceholdersInReadonlySlots]
+
+private theorem compEmittableOpsExt_append_pc (xs ys : List StackOp) :
+    compEmittableOpsExt (xs ++ ys) = (compEmittableOpsExt xs && compEmittableOpsExt ys) := by
+  induction xs with
+  | nil => simp [compEmittableOpsExt]
+  | cons x rest ih => simp only [List.cons_append, compEmittableOpsExt, ih, Bool.and_assoc]
+
+private theorem emitOpsFast_append_pc (xs ys : List StackOp) :
+    Emit.emitOpsFast (xs ++ ys) = Emit.emitOpsFast xs ++ Emit.emitOpsFast ys := by
+  rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+      ← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
+  induction xs with
+  | nil => simp [Emit.emitOps, ByteArray.empty_append]
+  | cons x rest ih => simp [Emit.emitOps, ih, ByteArray.append_assoc]
+
+private theorem canonOpsExt_append_pc (xs ys : List StackOp) :
+    canonOpsExt (xs ++ ys) = canonOpsExt xs ++ canonOpsExt ys := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih => simp only [List.cons_append, canonOpsExt, ih]
+
+/-- Helper: prepending `Pipeline.paramGatesForMethod p m` to an already-verified parametric body
+preserves `runParsedBytes` identically under `ParamsSatisfyGates` (and preserves `CLEANSTACK`!). -/
+private theorem runParsedBytes_paramGates_splice_eq
+    (p : ANFProgram) (m : ANFMethod) (ctorArgs : Nat → PushVal)
+    (baseFinal : List StackOp) (s : StackState)
+    (hLen : m.params.length ≤ 32767)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSlots : allPlaceholdersInReadonlySlots p.properties baseFinal = true)
+    (hNoRP : noPlaceholderBeforeRollPick baseFinal = true)
+    (hEmit : compEmittableOpsExt (foldPushRollPick baseFinal) = true)
+    (hGates : ParamsSatisfyGates p m s) :
+    let gates := Pipeline.paramGatesForMethod p m
+    let wrappedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs).toArray
+    let bodyBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree baseFinal) ctorArgs).toArray
+    Pipeline.Soundness.runParsedBytes wrappedBytes s =
+    Pipeline.Soundness.runParsedBytes bodyBytes s := by
+  let normArgs := normalizeReadonlyCtorArgs p.properties ctorArgs
+  let gates := Pipeline.paramGatesForMethod p m
+  have hSlotsW : allPlaceholdersInReadonlySlots p.properties (gates ++ baseFinal) = true :=
+    allPlaceholdersInReadonlySlots_append_pc p.properties gates baseFinal
+      (allPlaceholdersInReadonlySlots_paramGatesForMethod p m) hSlots
+  have hSpliceW :
+      spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs =
+      spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) normArgs :=
+    spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs (gates ++ baseFinal)
+      (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+      hSlotsW
+  have hSpliceB :
+      spliceConstructorSlots (opsToTemplatePartsTree baseFinal) ctorArgs =
+      spliceConstructorSlots (opsToTemplatePartsTree baseFinal) normArgs :=
+    spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs baseFinal
+      (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+      hSlots
+  have hSubW : substitutePlaceholdersTree normArgs (gates ++ baseFinal) =
+      gates ++ substitutePlaceholdersTree normArgs baseFinal := by
+    rw [substitutePlaceholdersTree_append, substitutePlaceholdersTree_paramGatesForMethod]
+  have hFoldComm : foldPushRollPick (substitutePlaceholdersTree normArgs baseFinal) =
+      substitutePlaceholdersTree normArgs (foldPushRollPick baseFinal) :=
+    foldPushRollPick_subst_comm normArgs baseFinal hNoRP
+  have hEmitSub : compEmittableOpsExt (substitutePlaceholdersTree normArgs (foldPushRollPick baseFinal)) = true :=
+    compEmittableOpsExt_subst normArgs (normalizeReadonlyCtorArgs_emittable p.properties ctorArgs hValid)
+      (foldPushRollPick baseFinal) hEmit
+  have ⟨hEmG, hCanonG⟩ := paramGatesForMethod_emittable_and_canonRun p m hLen
+  have hEmitAll : compEmittableOpsExt (gates ++ substitutePlaceholdersTree normArgs (foldPushRollPick baseFinal)) = true := by
+    rw [compEmittableOpsExt_append_pc, hEmG, hEmitSub]; rfl
+  have hBA : ∀ ba : ByteArray, ByteArray.mk ba.toList.toArray = ba := fun ba => by
+    apply ByteArray.ext; simp [Parse.ByteArray.toList_eq_data_toList]
+  have hWrappedEq : ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs).toArray =
+      Emit.emitOpsFast (gates ++ substitutePlaceholdersTree normArgs (foldPushRollPick baseFinal)) := by
+    rw [hSpliceW, spliceConstructorSlots_tree_eq_directEmitFast, hBA, hSubW,
+        emitOpsFast_append_pc, emitOpsFast_append_pc,
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast (substitutePlaceholdersTree normArgs baseFinal),
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick baseFinal)),
+        ← hFoldComm, emitOps_foldPushRollPick]
+  have hBodyEq : ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree baseFinal) ctorArgs).toArray =
+      Emit.emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick baseFinal)) := by
+    rw [hSpliceB, spliceConstructorSlots_tree_eq_directEmitFast, hBA,
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+        ← hFoldComm, emitOps_foldPushRollPick]
+  have hOkG := runOps_paramGatesForMethod_eq_ok p m s hGates
+  have hCanonOk : runOps (canonOpsExt gates) s = .ok s := by
+    have hC := hCanonG s; rw [hOkG] at hC
+    change (runOps (canonOpsExt gates) s).toOption = some s at hC
+    cases h1 : runOps (canonOpsExt gates) s with
+    | error _ => rw [h1] at hC; cases hC
+    | ok s' => rw [h1] at hC; cases hC; rfl
+  dsimp only
+  rw [hWrappedEq, hBodyEq]
+  unfold Pipeline.Soundness.runParsedBytes
+  rw [parseScript_emitOpsFast_of_compEmittableExt _ hEmitAll,
+      parseScript_emitOpsFast_of_compEmittableExt _ hEmitSub]
+  dsimp only
+  rw [canonOpsExt_append_pc, Stack.Eval.runOps_append, hCanonOk]
+
+/-- Helper: `checkMinimalDataBytes` holds for `spliceConstructorSlots` of `gates ++ baseFinal`
+over ALL `ReadonlyCtorArgsValid` `ctorArgs`. -/
+private theorem minimalData_paramGates_splice
+    (p : ANFProgram) (m : ANFMethod) (ctorArgs : Nat → PushVal) (baseFinal : List StackOp)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSlots : allPlaceholdersInReadonlySlots p.properties baseFinal = true)
+    (hMinG : opsMinimalSafe (Pipeline.paramGatesForMethod p m) = true)
+    (hMin : opsMinimalSafe baseFinal = true) :
+    checkMinimalDataBytes
+      (spliceConstructorSlots (opsToTemplatePartsTree (Pipeline.paramGatesForMethod p m ++ baseFinal)) ctorArgs) = true := by
+  let normArgs := normalizeReadonlyCtorArgs p.properties ctorArgs
+  let gates := Pipeline.paramGatesForMethod p m
+  have hSlotsW : allPlaceholdersInReadonlySlots p.properties (gates ++ baseFinal) = true :=
+    allPlaceholdersInReadonlySlots_append_pc p.properties gates baseFinal
+      (allPlaceholdersInReadonlySlots_paramGatesForMethod p m) hSlots
+  have hSpliceW :
+      spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs =
+      spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) normArgs :=
+    spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs (gates ++ baseFinal)
+      (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+      hSlotsW
+  have hMinW : opsMinimalSafe (gates ++ baseFinal) = true :=
+    opsMinimalSafe_append_pc hMinG hMin
+  rw [hSpliceW]
+  exact spliceConstructorSlots_tree_minimalData (gates ++ baseFinal) normArgs hMinW
+    (normalizeReadonlyCtorArgs_minimalSafe p.properties ctorArgs hValid)
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Checker 1 (Single-Method Stateless CF / NestedCall):**
+Certifies single-method stateless parametric templates WITH `Pipeline.paramGatesForMethod`,
+universal `CLEANSTACK`, and BIP-62 `MINIMALDATA` across ALL valid constructor arguments! -/
+def checkParametricCompileHexCF (p : ANFProgram) : Bool :=
+  if !(parametricCtorCFVerifiedB p || parametricCtorCFFuelVerifiedB p) then false
+  else
+    match p.methods.filter (·.isPublic) with
+    | [m] =>
+        let stack := compileHexStackOf p
+        match Emit.publicMethodsOf stack with
+        | [sm] =>
+            let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+            let folded := foldPushRollPickFast baseFinal
+            let preBytes := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
+            decide (m.params.length ≤ 32767) &&
+            stackOpsEqC sm.ops (Pipeline.paramGatesForMethod p m ++ baseFinal) &&
+            opsMinimalSafe (Pipeline.paramGatesForMethod p m) &&
+            checkCleanStackParsedC (canonOpsTemplateFast folded) m.params.length &&
+            !(hasCodePartLenPinBA preBytes)
+        | _ => false
+    | _ => false
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Capstone 1a (`parametricCtor_compileHexSafe_cf_acceptAgreesClean`):** -/
+theorem parametricCtor_compileHexSafe_cf_acceptAgreesClean
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCF : parametricCtorCFVerifiedB p = true)
+    (hVer : checkParametricCompileHexCF p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hStackPub : Emit.publicMethodsOf (compileHexStackOf p) = [sm])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs).toArray
+    acceptAgreesClean
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs) = true ∧
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes deployedBytes initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have hVer' := hVer
+  unfold checkParametricCompileHexCF at hVer'
+  simp only [hCF, Bool.true_or, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub, hStackPub,
+    Bool.and_eq_true, decide_eq_true_eq] at hVer'
+  obtain ⟨⟨⟨⟨hLen, hOpsEqC⟩, hMinG⟩, hCleanFast⟩, _⟩ := hVer'
+  have hSmOps : sm.ops = Pipeline.paramGatesForMethod p m ++
+      Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops :=
+    stackOpsEqC_sound _ _ hOpsEqC
+  have hClean : checkCleanStackParsed
+      (canonOpsTemplate (foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)))
+      m.params.length = true := by
+    simpa [checkCleanStackParsedC_eq, canonOpsTemplateFast_eq, ← foldPushRollPick_eq_foldPushRollPickFast] using hCleanFast
+  have hCF' := hCF
+  unfold parametricCtorCFVerifiedB at hCF'
+  cases hWF : WF.programIsWF p with | false => simp [hWF] at hCF' | true =>
+  cases hDistP : distinctNamesPC (p.properties.map (·.name)) with | false => simp [hWF, hDistP] at hCF' | true =>
+  cases hSup : allUnboundReadonlySupported p.properties with | false => simp [hWF, hDistP, hSup] at hCF' | true =>
+  simp only [hWF, hDistP, hSup, hPub, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    checkParametricPublicMethod, Bool.and_eq_true] at hCF'
+  have hFuelM := hCF'.2
+  unfold checkParametricPublicMethodFuel at hFuelM
+  repeat (split at hFuelM; · cases hFuelM)
+  simp only [Bool.and_eq_true] at hFuelM
+  obtain ⟨⟨⟨⟨⟨_, hSlots⟩, hNoRP⟩, hEmit⟩, hMin⟩, _⟩ := hFuelM
+  have hBase := parametricCtor_cf_splice_acceptAgreesClean p m ctorArgs Γ0 initialAnf initialStack
+    hCF hPub hClean hValid hΓ0 hInv hAlt0 hT hProps hParams
+  have hRunEq := runParsedBytes_paramGates_splice_eq p m ctorArgs
+    (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) initialStack
+    hLen hValid hSlots hNoRP hEmit hGates
+  have hMinW := minimalData_paramGates_splice p m ctorArgs
+    (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)
+    hValid hSlots hMinG hMin
+  have hShape : ∀ sFinal,
+      Pipeline.Soundness.runParsedBytes
+        (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree
+          (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)) ctorArgs).toArray)
+        initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = [] := by
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    let normArgs := normalizeReadonlyCtorArgs p.properties ctorArgs
+    have hSpliceEq :
+        spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs =
+        spliceConstructorSlots (opsToTemplatePartsTree finalOps) normArgs :=
+      spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs finalOps
+        (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+        hSlots
+    have hFoldComm : foldPushRollPick (substitutePlaceholdersTree normArgs finalOps) =
+        substitutePlaceholdersTree normArgs (foldPushRollPick finalOps) :=
+      foldPushRollPick_subst_comm normArgs finalOps hNoRP
+    have hEmitSub : compEmittableOpsExt (substitutePlaceholdersTree normArgs (foldPushRollPick finalOps)) = true :=
+      compEmittableOpsExt_subst normArgs (normalizeReadonlyCtorArgs_emittable p.properties ctorArgs hValid)
+        (foldPushRollPick finalOps) hEmit
+    have hBytesEq : ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray =
+        Emit.emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick finalOps)) := by
+      rw [hSpliceEq, spliceConstructorSlots_tree_eq_directEmitFast]
+      have hBA : ByteArray.mk (Emit.emitOpsFast (substitutePlaceholdersTree normArgs finalOps)).toList.toArray =
+          Emit.emitOpsFast (substitutePlaceholdersTree normArgs finalOps) := by
+        apply ByteArray.ext; simp [Parse.ByteArray.toList_eq_data_toList]
+      rw [hBA, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+          ← hFoldComm, emitOps_foldPushRollPick]
+    have hParse : Parse.parseScript (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray) =
+        .ok (canonOpsExt (substitutePlaceholdersTree normArgs (foldPushRollPick finalOps))) := by
+      rw [hBytesEq, parseScript_emitOpsFast_of_compEmittableExt _ hEmitSub]
+    have hCleanBytes : checkCleanStackBytes
+        (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray)
+        m.params.length = true := by
+      unfold checkCleanStackBytes; rw [hParse]
+      exact checkCleanStackParsed_canon_subst (foldPushRollPick finalOps) m.params.length normArgs hClean
+    have hLen0 : initialStack.stack.length = m.params.length := by rw [hInv.lenEq]; simp
+    exact (runParsedBytes_cleanStackParsed_shape _ m.params.length initialStack hCleanBytes hLen0 hAlt0).1
+  dsimp only
+  rw [hSmOps]
+  exact ⟨by rw [hRunEq]; exact hBase.1, hMinW, fun sF hOk => hShape sF (hRunEq ▸ hOk)⟩
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Capstone 1b (`parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean`):** -/
+theorem parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCF : parametricCtorCFFuelVerifiedB p = true)
+    (hVer : checkParametricCompileHexCF p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hStackPub : Emit.publicMethodsOf (compileHexStackOf p) = [sm])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs).toArray
+    acceptAgreesClean
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs) = true ∧
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes deployedBytes initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have hVer' := hVer
+  unfold checkParametricCompileHexCF at hVer'
+  simp only [hCF, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub, hStackPub,
+    Bool.and_eq_true, decide_eq_true_eq] at hVer'
+  obtain ⟨⟨⟨⟨hLen, hOpsEqC⟩, hMinG⟩, hCleanFast⟩, _⟩ := hVer'
+  have hSmOps : sm.ops = Pipeline.paramGatesForMethod p m ++
+      Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops :=
+    stackOpsEqC_sound _ _ hOpsEqC
+  have hClean : checkCleanStackParsed
+      (canonOpsTemplate (foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)))
+      m.params.length = true := by
+    simpa [checkCleanStackParsedC_eq, canonOpsTemplateFast_eq, ← foldPushRollPick_eq_foldPushRollPickFast] using hCleanFast
+  have hCF' := hCF
+  unfold parametricCtorCFFuelVerifiedB at hCF'
+  cases hWF : WF.programIsWF p with | false => simp [hWF] at hCF' | true =>
+  cases hDistP : distinctNamesPC (p.properties.map (·.name)) with | false => simp [hWF, hDistP] at hCF' | true =>
+  cases hSup : allUnboundReadonlySupported p.properties with | false => simp [hWF, hDistP, hSup] at hCF' | true =>
+  simp only [hWF, hDistP, hSup, hPub, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hCF'
+  unfold checkParametricPublicMethodFuel at hCF'
+  repeat (split at hCF'; · cases hCF')
+  simp only [Bool.and_eq_true] at hCF'
+  obtain ⟨⟨⟨⟨⟨_, hSlots⟩, hNoRP⟩, hEmit⟩, hMin⟩, _⟩ := hCF'
+  have hBase := parametricCtor_cf_nestedCall_splice_acceptAgrees p m ctorArgs Γ0 initialAnf initialStack
+    hCF hPub hValid hΓ0 hInv hAlt0 hT hProps hParams
+  have hRunEq := runParsedBytes_paramGates_splice_eq p m ctorArgs
+    (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) initialStack
+    hLen hValid hSlots hNoRP hEmit hGates
+  have hMinW := minimalData_paramGates_splice p m ctorArgs
+    (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)
+    hValid hSlots hMinG hMin
+  let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  let normArgs := normalizeReadonlyCtorArgs p.properties ctorArgs
+  have hSpliceEq :
+      spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs =
+      spliceConstructorSlots (opsToTemplatePartsTree finalOps) normArgs :=
+    spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs finalOps
+      (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+      hSlots
+  have hFoldComm : foldPushRollPick (substitutePlaceholdersTree normArgs finalOps) =
+      substitutePlaceholdersTree normArgs (foldPushRollPick finalOps) :=
+    foldPushRollPick_subst_comm normArgs finalOps hNoRP
+  have hEmitSub : compEmittableOpsExt (substitutePlaceholdersTree normArgs (foldPushRollPick finalOps)) = true :=
+    compEmittableOpsExt_subst normArgs (normalizeReadonlyCtorArgs_emittable p.properties ctorArgs hValid)
+      (foldPushRollPick finalOps) hEmit
+  have hBytesEq : ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray =
+      Emit.emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick finalOps)) := by
+    rw [hSpliceEq, spliceConstructorSlots_tree_eq_directEmitFast]
+    have hBA : ByteArray.mk (Emit.emitOpsFast (substitutePlaceholdersTree normArgs finalOps)).toList.toArray =
+        Emit.emitOpsFast (substitutePlaceholdersTree normArgs finalOps) := by
+      apply ByteArray.ext; simp [Parse.ByteArray.toList_eq_data_toList]
+    rw [hBA, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+        ← hFoldComm, emitOps_foldPushRollPick]
+  have hParse : Parse.parseScript (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray) =
+      .ok (canonOpsExt (substitutePlaceholdersTree normArgs (foldPushRollPick finalOps))) := by
+    rw [hBytesEq, parseScript_emitOpsFast_of_compEmittableExt _ hEmitSub]
+  have hCleanBytes : checkCleanStackBytes
+      (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray)
+      m.params.length = true := by
+    unfold checkCleanStackBytes; rw [hParse]
+    exact checkCleanStackParsed_canon_subst (foldPushRollPick finalOps) m.params.length normArgs hClean
+  have hLen0 : initialStack.stack.length = m.params.length := by rw [hInv.lenEq]; simp
+  have ⟨hShape, hCleanEq⟩ := runParsedBytes_cleanStackParsed_shape _ m.params.length initialStack hCleanBytes hLen0 hAlt0
+  dsimp only
+  rw [hSmOps]
+  refine ⟨?_, hMinW, fun sF hOk => hShape sF (hRunEq ▸ hOk)⟩
+  unfold acceptAgreesClean
+  rw [hRunEq, hCleanEq]
+  exact hBase.1
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Checker 2 (WOTS+ Tail — `post-quantum-wots-plus`):** -/
+def checkParametricCompileHexWotsTail (p : ANFProgram) : Bool :=
+  if !parametricCtorWotsTailVerifiedB p then false
+  else
+    match p.methods.filter (·.isPublic) with
+    | [m] =>
+        let stack := compileHexStackOf p
+        match Emit.publicMethodsOf stack with
+        | [sm] =>
+            let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+            let preBytes := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
+            let nPref := baseFinal.length - wotsPlusBodyOpsTail.length
+            let prefOps := baseFinal.take nPref
+            let tailOps := baseFinal.drop nPref
+            decide (m.params.length ≤ 32767) &&
+            stackOpsEqC tailOps wotsPlusBodyOpsTail &&
+            stackOpsEqC sm.ops (Pipeline.paramGatesForMethod p m ++ baseFinal) &&
+            opsMinimalSafe (Pipeline.paramGatesForMethod p m) &&
+            allPlaceholdersInReadonlySlots p.properties prefOps &&
+            noPlaceholderBeforeRollPick prefOps &&
+            compEmittableOpsExt (foldPushRollPick prefOps) &&
+            opsMinimalSafe prefOps &&
+            !(hasCodePartLenPinBA preBytes)
+        | _ => false
+    | _ => false
+
+private theorem wotsTail_emit_head_notPR_pc :
+    ∀ b bs', (Emit.emitOpsFast wotsPlusBodyOpsTail).toList = b :: bs' → b ≠ 0x79 ∧ b ≠ 0x7a := by
+  intro b bs' h
+  rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast] at h
+  have hHead : ∃ rest, wotsPlusBodyOpsTail = .opcode "OP_SIZE" :: rest := by
+    unfold wotsPlusBodyOpsTail; exact ⟨_, rfl⟩
+  obtain ⟨rest, hTail⟩ := hHead
+  rw [hTail] at h
+  have hCons : (Emit.emitOps (.opcode "OP_SIZE" :: rest)).toList =
+      (0x82 : UInt8) :: (Emit.emitOps rest).toList := by
+    change (Emit.emitStackOp (.opcode "OP_SIZE") ++ Emit.emitOps rest).toList = _
+    rw [Script.Parse.ByteArray.toList_append,
+        show (Emit.emitStackOp (.opcode "OP_SIZE")).toList = [0x82] by decide +kernel]
+    rfl
+  rw [hCons] at h; cases h; decide +kernel
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Capstone 2 (`parametricCtor_compileHexSafe_wotsTail_acceptAgrees`):** -/
+theorem parametricCtor_compileHexSafe_wotsTail_acceptAgrees
+    (hSha32 : ∀ b, (ANF.Eval.Crypto.sha256 b).size = 32)
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hWT : parametricCtorWotsTailVerifiedB p = true)
+    (hVer : checkParametricCompileHexWotsTail p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hStackPub : Emit.publicMethodsOf (compileHexStackOf p) = [sm])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs).toArray
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs) = true := by
+  have hVer' := hVer
+  unfold checkParametricCompileHexWotsTail at hVer'
+  simp only [hWT, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub, hStackPub,
+    Bool.and_eq_true, decide_eq_true_eq] at hVer'
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hLen, hTailEqC⟩, hOpsEqC⟩, hMinG⟩, hSlotsP⟩, hNoRPP⟩, hEmitP⟩, hMinP⟩, _⟩ := hVer'
+  let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  let nPref := baseFinal.length - wotsPlusBodyOpsTail.length
+  let prefOps := baseFinal.take nPref
+  have hTailEq : baseFinal.drop nPref = wotsPlusBodyOpsTail := stackOpsEqC_sound _ _ hTailEqC
+  have hFinalEq : baseFinal = prefOps ++ wotsPlusBodyOpsTail := by
+    rw [← hTailEq]; exact (List.take_append_drop nPref baseFinal).symm
+  have hSmOps : sm.ops = Pipeline.paramGatesForMethod p m ++ baseFinal :=
+    stackOpsEqC_sound _ _ hOpsEqC
+  have hBase := parametricCtor_wotsTail_splice_acceptAgrees hSha32 p m ctorArgs Γ0 initialAnf initialStack
+    hWT hPub hValid hΓ0 hInv hAlt0 hT hProps hParams
+  have hSlotsW : allPlaceholdersInReadonlySlots p.properties baseFinal = true := by
+    rw [hFinalEq]
+    exact allPlaceholdersInReadonlySlots_append_pc p.properties prefOps wotsPlusBodyOpsTail hSlotsP
+      (allPlaceholdersInReadonlySlots_of_noPH p.properties wotsPlusBodyOpsTail hasPlaceholderOps_wotsPlusBodyOpsTail)
+  have hMinB : opsMinimalSafe baseFinal = true := by
+    rw [hFinalEq]
+    exact opsMinimalSafe_append_pc hMinP opsMinimalSafe_wotsPlusBodyOpsTail
+  have hMinW := minimalData_paramGates_splice p m ctorArgs baseFinal hValid hSlotsW hMinG hMinB
+  let normArgs := normalizeReadonlyCtorArgs p.properties ctorArgs
+  let gates := Pipeline.paramGatesForMethod p m
+  have hSlotsAll : allPlaceholdersInReadonlySlots p.properties (gates ++ baseFinal) = true :=
+    allPlaceholdersInReadonlySlots_append_pc p.properties gates baseFinal
+      (allPlaceholdersInReadonlySlots_paramGatesForMethod p m) hSlotsW
+  have hSpliceAll :
+      spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs =
+      spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) normArgs :=
+    spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs (gates ++ baseFinal)
+      (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+      hSlotsAll
+  have hSpliceBase :
+      spliceConstructorSlots (opsToTemplatePartsTree baseFinal) ctorArgs =
+      spliceConstructorSlots (opsToTemplatePartsTree baseFinal) normArgs :=
+    spliceConstructorSlots_congr_on_slots p.properties ctorArgs normArgs baseFinal
+      (fun i pr hGet hRo => (normalizeReadonlyCtorArgs_eq_on_readonly p.properties ctorArgs i pr hGet hRo).symm)
+      hSlotsW
+  have hSubBase : substitutePlaceholdersTree normArgs baseFinal =
+      substitutePlaceholdersTree normArgs prefOps ++ wotsPlusBodyOpsTail := by
+    rw [hFinalEq, substitutePlaceholdersTree_append,
+        substitutePlaceholdersTree_eq_self normArgs wotsPlusBodyOpsTail hasPlaceholderOps_wotsPlusBodyOpsTail]
+  have hFoldCommP : foldPushRollPick (substitutePlaceholdersTree normArgs prefOps) =
+      substitutePlaceholdersTree normArgs (foldPushRollPick prefOps) :=
+    foldPushRollPick_subst_comm normArgs prefOps hNoRPP
+  have hEmitSubP : compEmittableOpsExt (substitutePlaceholdersTree normArgs (foldPushRollPick prefOps)) = true :=
+    compEmittableOpsExt_subst normArgs (normalizeReadonlyCtorArgs_emittable p.properties ctorArgs hValid)
+      (foldPushRollPick prefOps) hEmitP
+  have ⟨hEmG, hCanonG⟩ := paramGatesForMethod_emittable_and_canonRun p m hLen
+  have hEmitGP : compEmittableOpsExt (gates ++ substitutePlaceholdersTree normArgs (foldPushRollPick prefOps)) = true := by
+    rw [compEmittableOpsExt_append_pc, hEmG, hEmitSubP]; rfl
+  have hBA : ∀ ba : ByteArray, ByteArray.mk ba.toList.toArray = ba := fun ba => by
+    apply ByteArray.ext; simp [Parse.ByteArray.toList_eq_data_toList]
+  have hBaseBytes : ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree baseFinal) ctorArgs).toArray =
+      Emit.emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick prefOps) ++ wotsPlusBodyOpsTail) := by
+    rw [hSpliceBase, spliceConstructorSlots_tree_eq_directEmitFast, hBA, hSubBase,
+        emitOpsFast_append_pc, emitOpsFast_append_pc,
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast (substitutePlaceholdersTree normArgs prefOps),
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick prefOps)),
+        ← hFoldCommP, emitOps_foldPushRollPick]
+  have hWrapBytes : ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs).toArray =
+      Emit.emitOpsFast ((gates ++ substitutePlaceholdersTree normArgs (foldPushRollPick prefOps)) ++ wotsPlusBodyOpsTail) := by
+    rw [hSpliceAll, spliceConstructorSlots_tree_eq_directEmitFast, hBA,
+        substitutePlaceholdersTree_append, substitutePlaceholdersTree_paramGatesForMethod, hSubBase,
+        emitOpsFast_append_pc, emitOpsFast_append_pc, emitOpsFast_append_pc, emitOpsFast_append_pc,
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast (substitutePlaceholdersTree normArgs prefOps),
+        ← Emit.EmitFastProof.emitOps_eq_emitOpsFast (substitutePlaceholdersTree normArgs (foldPushRollPick prefOps)),
+        ← hFoldCommP, emitOps_foldPushRollPick, ByteArray.append_assoc]
+  have hParseBase := parseScript_emitOpsFast_append_of_compEmittableExt
+    (substitutePlaceholdersTree normArgs (foldPushRollPick prefOps))
+    wotsPlusBodyOpsTail wotsPlusBodyOpsTailParsed hEmitSubP
+    wotsTail_emit_head_notPR_pc parseScript_emitOpsFast_wotsPlusBodyOpsTail
+  have hParseWrap := parseScript_emitOpsFast_append_of_compEmittableExt
+    (gates ++ substitutePlaceholdersTree normArgs (foldPushRollPick prefOps))
+    wotsPlusBodyOpsTail wotsPlusBodyOpsTailParsed hEmitGP
+    wotsTail_emit_head_notPR_pc parseScript_emitOpsFast_wotsPlusBodyOpsTail
+  have hOkG := runOps_paramGatesForMethod_eq_ok p m initialStack hGates
+  have hCanonOk : runOps (canonOpsExt gates) initialStack = .ok initialStack := by
+    have hC := hCanonG initialStack; rw [hOkG] at hC
+    change (runOps (canonOpsExt gates) initialStack).toOption = some initialStack at hC
+    cases h1 : runOps (canonOpsExt gates) initialStack with
+    | error _ => rw [h1] at hC; cases hC
+    | ok s' => rw [h1] at hC; cases hC; rfl
+  have hRunEq :
+      Pipeline.Soundness.runParsedBytes
+        (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree (gates ++ baseFinal)) ctorArgs).toArray)
+        initialStack =
+      Pipeline.Soundness.runParsedBytes
+        (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree baseFinal) ctorArgs).toArray)
+        initialStack := by
+    rw [hWrapBytes, hBaseBytes]
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hParseWrap, hParseBase]; dsimp only
+    rw [canonOpsExt_append_pc, List.append_assoc, Stack.Eval.runOps_append, hCanonOk]
+  dsimp only
+  rw [hSmOps, hRunEq]
+  exact ⟨hBase.1, hMinW⟩
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Checker 3 (Multi-Method Stateless Dispatch / NestedCall):** -/
+def checkParametricCompileHexStatelessArm (p : ANFProgram) (m : ANFMethod) (sm : StackMethod) : Bool :=
+  let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  let folded := foldPushRollPickFast baseFinal
+  decide (m.params.length ≤ 32767) &&
+  stackOpsEqC sm.ops (Pipeline.paramGatesForMethod p m ++ baseFinal) &&
+  checkCleanStackParsedC (canonOpsTemplateFast folded) m.params.length
+
+def checkParametricCompileHexDispatch (p : ANFProgram) : Bool :=
+  if !(parametricCtorDispatchVerifiedB p || parametricCtorDispatchFuelVerifiedB p) then false
+  else
+    let pubAnf := p.methods.filter (·.isPublic)
+    let stack := compileHexStackOf p
+    let pubStack := Emit.publicMethodsOf stack
+    let preBytes := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
+    decide (2 ≤ pubAnf.length) &&
+    decide (pubAnf.length ≤ 17) &&
+    decide (pubAnf.length = pubStack.length) &&
+    (pubAnf.zip pubStack).all (fun pair => checkParametricCompileHexStatelessArm p pair.1 pair.2) &&
+    !(hasCodePartLenPinBA preBytes)
+
+/-- Helper: check that every op in `ops` contains zero `.placeholder` constructors. -/
+def noPlaceholdersOps : List StackOp → Bool
+  | [] => true
+  | .placeholder _ _ :: _ => false
+  | .ifOp thn none :: rest => noPlaceholdersOps thn && noPlaceholdersOps rest
+  | .ifOp thn (some els) :: rest =>
+      noPlaceholdersOps thn && noPlaceholdersOps els && noPlaceholdersOps rest
+  | _ :: rest => noPlaceholdersOps rest
+
+/-- **Wave 98 Universal Parametric Full-Wrapper Checker 4 & 5 (Stateful Single & Stateful Dispatch):**
+Certifies parametric stateful templates WITH `r010CodeSeparatorPrologue`, `paramGatesForMethod`,
+hoisted `OP_CODESEPARATOR` stripping, active `_codePart` length pin alignment (`checkCompileHexPinAlignedTR`),
+and universal `CLEANSTACK` (`checkCleanStackParsedC (canonOpsTemplateFast ...)`) across ALL
+well-typed constructor arguments (including mixed stateful + stateless dispatch arms)! -/
+def checkParametricCompileHexStatefulArm (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (flag : Option Nat) : Bool :=
+  if !(decide (m.params.length ≤ 32767)) then false
+  else
+    match initialParamTypes? m.params, peelParamGates p m sm.ops with
+    | some Γ0, some uBody =>
+        let usesCode := methodUsesCodePart p.methods p.properties m
+        let initTypes := statefulInitialTypes Γ0 usesCode
+        let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+        let hasHoist := (Lower.lower p).methods.any (·.needsCodeSeparator)
+        match splitAtRawBytes baseFinal, splitAtRawBytes uBody with
+        | some (basePreFin, baseBlob, basePostFin), some (uPre, uBlob, uPost) =>
+            match structureFlatIfs basePreFin, structureFlatIfs basePostFin,
+                  structureFlatIfs uPre, structureFlatIfs uPost with
+            | some basePreS, some basePostS, some uPreS, some uPostS =>
+                let expectedPreS := if hasHoist then Lower.stripCodeSeparators basePreS else basePreS
+                let expectedPostS := if hasHoist then Lower.stripCodeSeparators basePostS else basePostS
+                match checkStackTypesIf (substitutePlaceholdersTree (canonicalCtorArgs p.properties) uPreS) (initTypes, []) with
+                | some (.tBytes :: midTail, []) =>
+                    validPushTxFlagByteB (pushTxFlagByte flag) &&
+                    (baseBlob.data == uBlob.data) &&
+                    allPlaceholdersInReadonlySlots p.properties uPreS &&
+                    stackOpsEqC uPreS expectedPreS &&
+                    stackOpsEqC uPostS expectedPostS &&
+                    checkCleanStackParsedC (canonOpsTemplateFast (foldPushRollPickFast uPostS)) (midTail.length + 1)
+                | _ => false
+            | _, _, _, _ => false
+        | _, _ => false
+    | _, _ => false
+
+def checkParametricCompileHexStateful (p : ANFProgram) : Bool :=
+  if !(parametricCtorStatefulLowSVerifiedB p || parametricCtorStatefulLowSFuelVerifiedB p) then false
+  else if !checkCompileHexPinAlignedTR p then false
+  else
+    match p.methods.filter (·.isPublic) with
+    | [m] =>
+        match splitStatefulBody m.body with
+        | none => false
+        | some sp =>
+            let stack := compileHexStackOf p
+            match Emit.publicMethodsOf stack with
+            | [sm] =>
+                checkParametricCompileHexStatefulArm p m sm sp.flag &&
+                programMinimalSafeC stack
+            | _ => false
+    | _ => false
+
+def checkParametricCompileHexStatefulDispatch (p : ANFProgram) : Bool :=
+  if !(parametricCtorStatefulDispatchLowSVerifiedB p || parametricCtorStatefulDispatchLowSFuelVerifiedB p) then false
+  else if !checkCompileHexPinAlignedTR p then false
+  else
+    let pubAnf := p.methods.filter (·.isPublic)
+    let stack := compileHexStackOf p
+    let pubStack := Emit.publicMethodsOf stack
+    decide (2 ≤ pubAnf.length) &&
+    decide (pubAnf.length ≤ 17) &&
+    decide (pubAnf.length = pubStack.length) &&
+    pubAnf.any (fun m => (splitStatefulBody m.body).isSome) &&
+    (pubAnf.zip pubStack).all (fun pair =>
+      match splitStatefulBody pair.1.body with
+      | some sp => checkParametricCompileHexStatefulArm p pair.1 pair.2 sp.flag
+      | none => checkParametricCompileHexStatelessArm p pair.1 pair.2) &&
+    programMinimalSafeC stack
+
+/-- Unified kernel-verified selector for universal parametric full-wrapper `compileHexSafe`
+hardening (Wave 98, closing F2's `canonical-ctor-example` hardening fallback!). -/
+inductive ParametricStrictVerifyKind where
+  | parametricCf
+  | parametricCfNestedCall
+  | parametricWotsTail
+  | parametricDispatch
+  | parametricDispatchNestedCall
+  | parametricStatefulLowS
+  | parametricStatefulNestedCallLowS
+  | parametricStatefulDispatchLowS
+  | parametricStatefulDispatchNestedCallLowS
+  deriving Repr, DecidableEq, BEq
+
+def ParametricStrictVerifyKind.theoremName : ParametricStrictVerifyKind → String
+  | .parametricCf =>
+      "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_acceptAgreesClean"
+  | .parametricCfNestedCall =>
+      "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean"
+  | .parametricWotsTail =>
+      "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_wotsTail_acceptAgrees"
+  | .parametricDispatch =>
+      "RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_dispatch_splice_acceptAgrees"
+  | .parametricDispatchNestedCall =>
+      "RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_dispatch_nestedCall_splice_acceptAgrees"
+  | .parametricStatefulLowS =>
+      "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_stateful_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees"
+  | .parametricStatefulNestedCallLowS =>
+      "RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_stateful_nestedCall_splice_acceptAgrees_lowS"
+  | .parametricStatefulDispatchLowS =>
+      "RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees"
+  | .parametricStatefulDispatchNestedCallLowS =>
+      "RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS"
+
+def checkParametricStrictVerifyKind (p : ANFProgram) : Option ParametricStrictVerifyKind :=
+  match p.methods.filter (·.isPublic) with
+  | [_] =>
+      if parametricCtorCFVerifiedB p && checkParametricCompileHexCF p then
+        some .parametricCf
+      else if parametricCtorCFFuelVerifiedB p && checkParametricCompileHexCF p then
+        some .parametricCfNestedCall
+      else if checkParametricCompileHexWotsTail p then
+        some .parametricWotsTail
+      else if parametricCtorStatefulLowSVerifiedB p && checkParametricCompileHexStateful p then
+        some .parametricStatefulLowS
+      else if parametricCtorStatefulLowSFuelVerifiedB p && checkParametricCompileHexStateful p then
+        some .parametricStatefulNestedCallLowS
+      else none
+  | _ :: _ :: _ =>
+      if parametricCtorDispatchVerifiedB p && checkParametricCompileHexDispatch p then
+        some .parametricDispatch
+      else if parametricCtorDispatchFuelVerifiedB p && checkParametricCompileHexDispatch p then
+        some .parametricDispatchNestedCall
+      else if parametricCtorStatefulDispatchLowSVerifiedB p && checkParametricCompileHexStatefulDispatch p then
+        some .parametricStatefulDispatchLowS
+      else if parametricCtorStatefulDispatchLowSFuelVerifiedB p && checkParametricCompileHexStatefulDispatch p then
+        some .parametricStatefulDispatchNestedCallLowS
+      else none
+  | [] => none
+
+end ParametricFullWrapper
+
 /-! ## Section 4: Anti-Vacuity `#guard` Witness & Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 private def sampleUnboundWotsWallet : ANFProgram :=
@@ -2535,6 +3412,7 @@ private def sampleUnboundWotsWallet : ANFProgram :=
     ] }
 
 #guard parametricCtorWotsTailVerifiedB sampleUnboundWotsWallet == true
+#guard checkParametricCompileHexWotsTail sampleUnboundWotsWallet == true
 
 #audit_axioms parametricCtor_wotsTail_splice_acceptAgrees
 #audit_axioms parametricCtor_foldOn_cf_splice_acceptAgrees
@@ -2553,6 +3431,10 @@ private def sampleUnboundWotsWallet : ANFProgram :=
 #audit_axioms parametricCtor_stateful_postGenesis_opReturn_acceptAgrees
 #audit_axioms parametricCtor_stateful_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
 #audit_axioms parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
+#audit_axioms substitutePlaceholdersTree_paramGatesForMethod
+#audit_axioms parametricCtor_compileHexSafe_cf_acceptAgreesClean
+#audit_axioms parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean
+#audit_axioms parametricCtor_compileHexSafe_wotsTail_acceptAgrees
 
 end ParametricCtorComplete
 end CompSim
