@@ -139,6 +139,17 @@ describe('PriceBet (Move)', () => {
     expect(makeBet().call('cancel', { aliceSig, bobSig }).success).toBe(false);
   });
 
+  // F-1088: winner authorization is valid and the price positive, so only the
+  // oracle binding can reject; the matching attestation is the control.
+  it('rejects an attestation of a different price', () => {
+    const settle = (attested: bigint) => {
+      const { rabinSig, padding } = signPrice(attested);
+      return makeBet().call('settle', { price: 60000n, rabinSig, padding, aliceSig: ALICE_SIG, bobSig: '' });
+    };
+    expect(settle(60000n).success).toBe(true);
+    expect(settle(70000n).success).toBe(false);
+  });
+
   it('cancel succeeds with both signatures', () => {
     const bet = makeBet();
     const result = bet.call('cancel', {
