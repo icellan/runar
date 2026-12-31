@@ -170,6 +170,18 @@ keeps the script it was created with. This list is not complete.
 - `result.script` holds the script's verdict. `call(name, args, { interpreterOnly: '<reason>' })` skips the script for one
   call.
 
+### End-to-end examples: PriceBet and Blackjack apps and demos
+
+- Both webapps now use a 2048-bit Rabin oracle key (F-0542), and so do the TypeScript and Ruby regtest demos.
+- The TypeScript PriceBet regtest demos check the funding outputs and the oracle attestation before they spend
+  (F-0574, F-1382, F-1845).
+- PriceBet playground: diagnostics with locations and warnings (F-1745); each compile runs in a child process that is
+  killed after 10 seconds, two at once and one per client address (F-0865); the UI is built into the binary and there
+  is a README (F-0861).
+- Both webapps cap request bodies (F-1744) and no longer put the node's raw HTTP reply in errors (F-1746). The
+  PriceBet app bounds each node call (F-1383), and the Blackjack server has connection timeouts.
+- Blackjack: the game state reports whether the round's audit was published (F-0512).
+
 ### Blackjack demo webapp: the contract script accepts the settle spends (F-0211)
 
 - The contract script rejected every settle and cancel spend the demo built, so no round could settle. The preimage and
