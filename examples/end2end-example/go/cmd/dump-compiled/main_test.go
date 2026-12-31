@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	gocompiler "github.com/icellan/runar/compilers/go/compiler"
 )
 
 // captureMain runs main() from the example's root directory (it reads
@@ -115,6 +117,39 @@ func TestDumpCompiledSection6IsArtifactJSON(t *testing.T) {
 	}
 }
 
+// F-0544: section 5 is advertised as the raw locking script bytes. The tool
+// skipped constant folding, the EC optimizer and the peephole pass, so it
+// printed a longer script than the one the compiler deploys.
+func TestDumpCompiledPrintsTheDeployableScript(t *testing.T) {
+	out := captureMain(t)
+	var got strings.Builder
+	for _, m := range regexp.MustCompile(`(?m)^  [0-9a-f]{4}: ([0-9a-f]+)$`).FindAllStringSubmatch(out, -1) {
+		got.WriteString(m[1])
+	}
+	result := gocompiler.CompileFromSourceStrWithResult(mustRead(t, "../../PriceBet.runar.go"), "PriceBet.runar.go",
+		gocompiler.CompileOptions{ConstructorArgs: map[string]interface{}{
+			"alicePubKey":  alicePubKeyHex,
+			"bobPubKey":    bobPubKeyHex,
+			"oraclePubKey": float64(12345),
+			"strikePrice":  float64(50000),
+		}})
+	if !result.Success {
+		t.Fatalf("compile failed: %v", result.Diagnostics)
+	}
+	if got.String() != result.ScriptHex {
+		t.Fatalf("dump prints %d bytes, the compiler deploys %d", got.Len()/2, len(result.ScriptHex)/2)
+	}
+}
+
+func mustRead(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // replayCancel symbolically executes the emitted script's cancel path. The
 // initial stack is the unlocking script for cancel(aliceSig, bobSig): the
 // parameters in declaration order (first one deepest), then the method
@@ -186,10 +221,12 @@ func replayCancel(t *testing.T, asm []string) (rows []traceRow, pairs [][2]strin
 			if v := pop(); v != "true" {
 				t.Fatalf("replay: OP_VERIFY on %s", v)
 			}
-		case tok == "OP_CHECKSIG":
+		case tok == "OP_CHECKSIG" || tok == "OP_CHECKSIGVERIFY":
 			pk, sig := pop(), pop()
 			pairs = append(pairs, [2]string{sig, pk})
-			stack = append(stack, "true")
+			if tok == "OP_CHECKSIG" {
+				stack = append(stack, "true")
+			}
 		case tok == "OP_ELSE" || tok == "OP_ENDIF":
 			// no stack effect; reaching either is an executed step
 		case tok == "OP_IF":
@@ -230,8 +267,7 @@ func replayCancel(t *testing.T, asm []string) (rows []traceRow, pairs [][2]strin
 // section 8 and 9 scriptSig lines use the same order.
 // Does not prove: real signature validity (the replay is symbolic), anything
 // about the settle path, or that the compiled script is what the SDK deploys
-// (this tool skips the peephole pass, so its opcodes differ from the artifact's
-// while their stack effect is the same).
+// (TestDumpCompiledPrintsTheDeployableScript covers that).
 func TestDumpCompiledCancelTraceReplaysTheEmittedPath(t *testing.T) {
 	out := captureMain(t)
 
