@@ -788,6 +788,9 @@ impl RunarContract {
             .map(|fs| fs.as_signer())
             .unwrap_or(signer);
         let address = funding_signer.get_address()?;
+        super::test_key_guard::assert_not_published_test_key(
+            provider.get_network(), &address, &format!("{}.deploy", self.artifact.contract_name),
+        )?;
         let change_address = options
             .change_address
             .as_deref()

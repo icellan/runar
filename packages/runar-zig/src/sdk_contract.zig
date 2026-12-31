@@ -11,6 +11,7 @@ const anf_interp = @import("sdk_anf_interpreter.zig");
 const der_mod = @import("sdk_der.zig");
 const ordinals = @import("sdk_ordinals.zig");
 const errors_mod = @import("sdk_errors.zig");
+const test_key_guard = @import("sdk_test_key_guard.zig");
 const script_utils = @import("sdk_script_utils.zig");
 
 /// The well-known ByteString parameter the SDK fills in with the transaction's
@@ -1020,6 +1021,7 @@ pub const RunarContract = struct {
         const funding_sign = options.funding_signer orelse sign;
         const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
+        try test_key_guard.assertNotPublishedTestKey(prov.getNetwork(), address);
 
         const change_address = options.change_address orelse address;
 

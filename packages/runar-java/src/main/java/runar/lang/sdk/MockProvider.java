@@ -147,6 +147,7 @@ public final class MockProvider implements Provider {
         return lastRejection;
     }
 
+    @Override
     public String getNetwork() {
         return network;
     }

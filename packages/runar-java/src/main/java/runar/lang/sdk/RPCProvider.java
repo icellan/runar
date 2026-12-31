@@ -59,6 +59,7 @@ public final class RPCProvider implements Provider {
         this.transport = transport == null ? HttpTransport.jdkDefault() : transport;
     }
 
+    @Override
     public String getNetwork() {
         return network;
     }

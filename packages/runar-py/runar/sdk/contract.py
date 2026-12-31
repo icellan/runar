@@ -14,6 +14,7 @@ from runar.sdk.types import (
 from runar.sdk.provider import Provider
 from runar.sdk.signer import Signer
 from runar.sdk.errors import assert_script_hex_under_limit, InvalidConstructorArgError, MalformedScriptError, WitnessValueMissingError
+from .test_key_guard import assert_not_published_test_key
 from .unsound_primitives import assert_unsound_primitives_acknowledged
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
 from runar.sdk.deployment import (
@@ -610,6 +611,9 @@ class RunarContract:
             raise ValueError(f"RunarContract.deploy: {FUNDING_SIGNER_NEEDS_CHANGE_ADDRESS}")
         funding_signer = opts.funding_signer or signer
         address = funding_signer.get_address()
+        assert_not_published_test_key(
+            provider.get_network(), address, f"{self.artifact.contract_name}.deploy",
+        )
         change_address = opts.change_address or address
         locking_script = self.get_locking_script()
 

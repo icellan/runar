@@ -98,6 +98,7 @@ public final class TransactionBuilder {
         ScriptUtils.requireChangeAddress("RunarContract.deploy", fundingSigner, changeAddress);
         Signer funder = fundingSigner != null ? fundingSigner : signer;
         String funderAddress = funder.address();
+        TestKeyGuard.assertNotPublished(provider.getNetwork(), funderAddress, "RunarContract.deploy");
         List<UTXO> all = provider.listUtxos(funderAddress);
         if (all.isEmpty()) {
             throw new IllegalStateException(

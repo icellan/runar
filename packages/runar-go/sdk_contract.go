@@ -855,6 +855,9 @@ func (c *RunarContract) Deploy(
 	if err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: getting address: %w", err)
 	}
+	if err := assertNotPublishedTestKey(provider.GetNetwork(), address, c.Artifact.ContractName+".Deploy"); err != nil {
+		return "", nil, err
+	}
 
 	changeAddress := options.ChangeAddress
 	if changeAddress == "" {

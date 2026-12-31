@@ -76,6 +76,7 @@ public final class GorillaPoolProvider implements Provider {
         this.rawFetcher = rawFetcher == null ? GorillaPoolProvider::jdkGetBytes : rawFetcher;
     }
 
+    @Override
     public String getNetwork() {
         return network;
     }

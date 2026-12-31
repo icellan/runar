@@ -104,6 +104,18 @@ keeps the script it was created with. This list is not complete.
   `setMockSequence`. The Go, Rust, Java and Zig Auction tests now refuse a close
   with a final input and one with a timestamp nLockTime.
 
+### All SDKs: a mainnet deploy from a published test key is refused (F-1693)
+
+- **F-1693: a mainnet deploy can no longer be funded from a published test key.**
+  `RunarContract.deploy` in all seven SDKs refuses, before it looks for coins, when
+  the provider is on mainnet and the paying signer's address belongs to one of the
+  test keys that the SDKs ship (Alice, Bob and the others). Anyone can spend from
+  those addresses. Testnet and regtest are not affected, and a call is not refused,
+  so coins can still be moved out. The Java `Provider` interface gains
+  `getNetwork()`, with an empty default for "not known", which is not refused.
+  In Python, Ruby and TypeScript, a custom provider must implement its network method
+  (`get_network` or `getNetwork`): `deploy` calls it now, and fails without it.
+
 ### Examples and preimage-binding suite (F-0851, F-0950)
 
 - Fixed: the Auction examples said that bidding ends at a block height. It does not: a bid is possible until the auctioneer

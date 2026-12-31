@@ -24,6 +24,7 @@ import { WalletProvider } from './providers/wallet-provider.js';
 import { detachUnlockingScript } from './spend-safety.js';
 import { isChecksigFormatOrEmpty } from './der.js';
 import { assertUnsoundPrimitivesAcknowledged } from './unsound-primitives.js';
+import { assertNotPublishedTestKey } from './test-key-guard.js';
 import { isSdkSuppliedParam } from './sdk-params.js';
 
 /**
@@ -763,6 +764,7 @@ export class RunarContract {
     }
     const fundingSigner = options.fundingSigner ?? signer;
     const address = await fundingSigner.getAddress();
+    assertNotPublishedTestKey(provider.getNetwork(), address, `${this.artifact.contractName}.deploy`);
     const changeAddress = options.changeAddress ?? address;
     const deploySatoshis = options.satoshis ?? 1;
     const lockingScript = this.getLockingScript();

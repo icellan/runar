@@ -25,4 +25,12 @@ public interface Provider {
     default long getFeeRate() {
         return 100L;
     }
+
+    /**
+     * The network this provider is connected to: {@code "mainnet"},
+     * {@code "testnet"}, or an empty string when it is not known.
+     */
+    default String getNetwork() {
+        return "";
+    }
 }

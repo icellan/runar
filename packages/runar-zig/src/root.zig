@@ -279,6 +279,7 @@ test {
     _ = @import("base_f1742_onchain_state_test.zig");
     _ = @import("builtins.zig");
     _ = @import("sdk_der.zig"); // F-0668: run sdk_der.zig's own tests
+    _ = @import("sdk_test_key_guard.zig");
     _ = @import("builtins_n111_ec_gates_test.zig");
     _ = @import("builtins_n183_ec_make_point_test.zig");
     _ = @import("builtins_n375_native_gaps_test.zig");
