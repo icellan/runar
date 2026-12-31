@@ -135,6 +135,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "auction-bid-unpaid")) return probeAuctionBidWithContinuation(10000);
     if (std.mem.eql(u8, probe_case, "auction-bid-short")) return probeAuctionBidWithContinuation(10000 + 150 - 1);
     if (std.mem.eql(u8, probe_case, "auction-close-too-early")) return probeAuctionCloseTooEarly();
+    if (std.mem.eql(u8, probe_case, "auction-close-final-sequence")) return probeAuctionCloseFinalSequence();
+    if (std.mem.eql(u8, probe_case, "auction-close-timestamp-locktime")) return probeAuctionCloseTimestampLocktime();
     if (std.mem.eql(u8, probe_case, "auction-close-wrong-sig")) return probeAuctionCloseWrongSig();
     if (std.mem.eql(u8, probe_case, "covenant-vault-wrong-output")) return probeCovenantVaultWrongOutput();
     if (std.mem.eql(u8, probe_case, "covenant-vault-wrong-sig")) return probeCovenantVaultWrongSig();
@@ -231,6 +233,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-256f-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive256f);
     if (std.mem.eql(u8, probe_case, "slhdsa-naive-256s-malformed-sig")) return probeSLHDSANaiveMalformedSig(SLHDSANaive256s);
     if (std.mem.eql(u8, probe_case, "intent-current-block-height-before-deadline")) return probeIntentCurrentBlockHeightBeforeDeadline();
+    if (std.mem.eql(u8, probe_case, "intent-current-block-height-final-sequence")) return probeIntentCurrentBlockHeightFinalSequence();
     if (std.mem.eql(u8, probe_case, "intent-current-block-height-timestamp-locktime")) return probeIntentCurrentBlockHeightTimestampLocktime();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-pkh")) return probeIntentOutputP2PKHWrongPkh();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-amount")) return probeIntentOutputP2PKHWrongAmount();
@@ -314,6 +317,16 @@ fn probeIntentCurrentBlockHeightBeforeDeadline() !void {
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
     _ = runar.setMockBlockHeight(99);
+    var c = IntentCurrentBlockHeight.init(100, 0);
+    c.spend(ctx);
+}
+
+fn probeIntentCurrentBlockHeightFinalSequence() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    _ = runar.setMockBlockHeight(100);
+    _ = runar.setMockSequence(0xffffffff);
     var c = IntentCurrentBlockHeight.init(100, 0);
     c.spend(ctx);
 }
@@ -704,6 +717,23 @@ fn probeAuctionCloseTooEarly() !void {
     defer runtime.deinit();
     const auction = Auction.init(runar.ALICE.pubKey, runar.BOB.pubKey, 150, 500);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{ .locktime = 499 }));
+    auction.close(ctx, runar.signTestMessage(runar.ALICE));
+}
+
+fn probeAuctionCloseFinalSequence() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const auction = Auction.init(runar.ALICE.pubKey, runar.BOB.pubKey, 150, 500);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{ .locktime = 500 }));
+    _ = runar.setMockSequence(0xffffffff);
+    auction.close(ctx, runar.signTestMessage(runar.ALICE));
+}
+
+fn probeAuctionCloseTimestampLocktime() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    const auction = Auction.init(runar.ALICE.pubKey, runar.BOB.pubKey, 150, 500);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{ .locktime = 500000000 }));
     auction.close(ctx, runar.signTestMessage(runar.ALICE));
 }
 

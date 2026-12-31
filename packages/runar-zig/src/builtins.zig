@@ -362,7 +362,8 @@ pub fn extractAmount(preimage: base.SigHashPreimage) base.Bigint {
     return 10000;
 }
 
-/// Returns 0xfffffffe in test mode. That is
+/// Returns 0xfffffffe in test mode, unless a test has set another value with
+/// `setMockSequence`. That is
 /// the SDK's own non-final default (`resolveInputSequence`), the value the
 /// TypeScript TestContract interpreter returns, and the value all the SDK ANF
 /// interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
@@ -370,7 +371,17 @@ pub fn extractAmount(preimage: base.SigHashPreimage) base.Bigint {
 /// nLockTime a consensus no-op on-chain (W7).
 pub fn extractSequence(preimage: base.SigHashPreimage) base.Bigint {
     _ = preimage;
-    return 0xfffffffe;
+    return mock_sequence;
+}
+
+var mock_sequence: base.Bigint = 0xfffffffe;
+
+/// Sets what `extractSequence` returns in test mode and returns the previous
+/// value. 0xffffffff is a final input, for which nLockTime is not enforced.
+pub fn setMockSequence(sequence: base.Bigint) base.Bigint {
+    const prev = mock_sequence;
+    mock_sequence = sequence;
+    return prev;
 }
 
 // ============================================================================

@@ -1,5 +1,11 @@
 package runar.lang.runtime;
 
+import java.math.BigInteger;
+import java.util.HashMap;
+import java.util.Map;
+
+import runar.lang.types.ByteString;
+
 /**
  * Thread-local switch that gates whether {@link runar.lang.Builtins}
  * delegates to the off-chain {@link MockCrypto} simulator implementations
@@ -69,4 +75,36 @@ public final class SimulatorContext {
 
     /** Accessor used by {@link runar.lang.StatefulSmartContract#currentPreimage()}. */
     public static Preimage currentPreimage() { return PREIMAGE.get(); }
+
+    // -----------------------------------------------------------------
+    // Mock witnesses for the intent intrinsics (F-0977). On-chain the
+    // spender supplies them in the unlocking script; a test registers them
+    // here, per thread. Each setter returns the previous value to restore.
+    // -----------------------------------------------------------------
+
+    private static final ByteString EMPTY = new ByteString(new byte[0]);
+    private static final ThreadLocal<Map<BigInteger, ByteString>> PREV_OUTPUT_SCRIPTS =
+        ThreadLocal.withInitial(HashMap::new);
+    private static final ThreadLocal<ByteString> SERIALISED_OUTPUTS = ThreadLocal.withInitial(() -> EMPTY);
+
+    /** Sets the script {@code extractPrevOutputScript(inputIndex, ..)} checks and returns. Empty means none. */
+    public static ByteString setMockPrevOutputScript(long inputIndex, ByteString script) {
+        ByteString previous = PREV_OUTPUT_SCRIPTS.get().put(BigInteger.valueOf(inputIndex), script);
+        return previous == null ? EMPTY : previous;
+    }
+
+    /** The script set with {@link #setMockPrevOutputScript}, or an empty one. */
+    public static ByteString mockPrevOutputScript(BigInteger inputIndex) {
+        return PREV_OUTPUT_SCRIPTS.get().getOrDefault(inputIndex, EMPTY);
+    }
+
+    /** Sets the serialised transaction outputs {@code requireOutputP2PKH} checks. */
+    public static ByteString setMockSerialisedOutputs(ByteString outputs) {
+        ByteString previous = SERIALISED_OUTPUTS.get();
+        SERIALISED_OUTPUTS.set(outputs);
+        return previous;
+    }
+
+    /** The outputs set with {@link #setMockSerialisedOutputs}, or none. */
+    public static ByteString mockSerialisedOutputs() { return SERIALISED_OUTPUTS.get(); }
 }

@@ -212,6 +212,7 @@ pub const requireOutputP2PKH = builtins.requireOutputP2PKH;
 pub const setMockSerialisedOutputs = builtins.setMockSerialisedOutputs;
 pub const currentBlockHeight = builtins.currentBlockHeight;
 pub const setMockBlockHeight = builtins.setMockBlockHeight;
+pub const setMockSequence = builtins.setMockSequence;
 pub const within = builtins.within;
 pub const clamp = builtins.clamp;
 pub const safediv = builtins.safediv;

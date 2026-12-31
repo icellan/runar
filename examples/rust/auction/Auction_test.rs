@@ -81,6 +81,26 @@ fn test_close_before_deadline_fails() {
     new_auction().close(&ALICE.sign_test_message());
 }
 
+/// F-1190: a height at or above the deadline is not enough. close refuses an
+/// nLockTime that is a timestamp, and a final input, for which consensus does
+/// not enforce nLockTime at all.
+#[test]
+fn test_close_locktime_and_sequence() {
+    for (locktime, sequence, closes) in [
+        (1000, 0xfffffffe, true),
+        (499999999, 0xfffffffe, true),
+        (999, 0xfffffffe, false),
+        (500000000, 0xfffffffe, false),
+        (1000, 0xffffffff, false),
+    ] {
+        let prev = (set_mock_locktime(locktime), set_mock_sequence(sequence));
+        let result = std::panic::catch_unwind(|| new_auction().close(&ALICE.sign_test_message()));
+        set_mock_locktime(prev.0);
+        set_mock_sequence(prev.1);
+        assert_eq!(result.is_ok(), closes, "nLockTime {locktime}, nSequence {sequence:#x}");
+    }
+}
+
 #[test]
 fn test_compile() {
     runar::compile_check(include_str!("Auction.runar.rs"), "Auction.runar.rs").unwrap();

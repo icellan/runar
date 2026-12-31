@@ -17,8 +17,9 @@ import runar.lang.types.SigHashPreimage;
  * to inspect the spending transaction's sighash preimage. On-chain the
  * compiler wires it to the opcode-pushed preimage; under the simulator
  * the field resolves to whatever {@link Preimage} was passed into
- * {@link runar.lang.runtime.ContractSimulator#callStateful}, or a
- * zero-initialised default.
+ * {@link runar.lang.runtime.ContractSimulator#callStateful}. In a plain
+ * {@code call} there is none, and every {@code extract*} builtin that reads
+ * the field throws {@link IllegalStateException}.
  */
 public abstract class StatefulSmartContract extends SmartContract {
 

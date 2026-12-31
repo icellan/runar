@@ -112,4 +112,24 @@ class AuctionTest {
         Preimage after = sim.preimageFor("close", Preimage.builder().locktime(2_000_000).build(), SIG);
         sim.callStateful("close", after, SIG);
     }
+
+    /**
+     * F-1190: a height at or above the deadline is not enough. close refuses an
+     * nLockTime that is a timestamp, and a final input, for which consensus does
+     * not enforce nLockTime at all.
+     */
+    @Test
+    void closeRefusesATimestampLocktimeAndAFinalSequence() {
+        long[][] spends = {{500_000_000, 0xfffffffeL}, {2_000_000, 0xffffffffL}};
+        for (long[] spend : spends) {
+            Auction a = new Auction(AUCTIONEER, ALICE, Bigint.of(100), Bigint.of(1_000_000));
+            ContractSimulator sim = ContractSimulator.stateful(a, SOURCE);
+            Preimage pre = sim.preimageFor("close",
+                Preimage.builder().locktime(spend[0]).sequence(spend[1]).build(), SIG);
+            AssertionError e = assertThrows(AssertionError.class, () -> sim.callStateful("close", pre, SIG));
+            assertFalse(String.valueOf(e.getMessage()).startsWith("checkPreimage"),
+                "rejected by close's own rule, not by the preimage check");
+        }
+        // Control: closeRequiresDeadlinePassed closes with 2_000_000 and 0xfffffffe.
+    }
 }

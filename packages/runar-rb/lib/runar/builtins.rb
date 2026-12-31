@@ -477,8 +477,10 @@ module Runar
 
     # -- Mock Preimage Extraction ----------------------------------------------
 
+    # Returns 0 in test mode, unless a test has set
+    # Runar::Builtins.mock_locktime.
     def extract_locktime(_preimage)
-      0
+      Builtins.mock_locktime
     end
 
     # Returns the preimage's hashOutputs field as a hex string in test
@@ -506,14 +508,16 @@ module Runar
       1
     end
 
-    # Returns 0xfffffffe in test mode. That is
+    # Returns 0xfffffffe in test mode, unless a test has set
+    # Runar::Builtins.mock_sequence (0xffffffff is a final input, for which
+    # nLockTime is not enforced). That is
     # the SDK's own non-final default (`resolveInputSequence`), the value the
     # TypeScript TestContract interpreter returns, and the value all the SDK ANF
     # interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
     # one value that makes a #131 finality guard fail off-chain and makes
     # nLockTime a consensus no-op on-chain (W7).
     def extract_sequence(_preimage)
-      0xFFFFFFFE
+      Builtins.mock_sequence
     end
 
     # Returns hash256(72 zero bytes) in test mode.
@@ -534,23 +538,30 @@ module Runar
     end
 
     # -- Intent sub-covenant intrinsics (BSVM Phase 13) ------------------------
-    # Test-mode stubs. On-chain the Ruby compiler desugars these into standard
-    # primitives + auto-injected witness params; the Ruby runtime mock can't
-    # see other inputs/outputs so the returns are no-ops/zeros. See
-    # docs/cross-covenant-pattern.md.
+    # On-chain the spender supplies the witnesses in the unlocking script.
+    # Natively a test sets them, and the same assertions run (F-0977: these used
+    # to return an empty value or do nothing). See docs/cross-covenant-pattern.md.
 
-    # extract_prev_output_script: compiler emits hash256(witness) ==
-    # expectedScriptHash on-chain (2-arg form), or
-    # hash256(substr(witness, 0, prefix_len)) == expectedScriptPrefixHash
-    # (3-arg form, BSVM Crit-2). Mock returns an empty ByteString.
-    def extract_prev_output_script(_input_index, _expected_script_hash, _prefix_len = nil)
-      ''
+    # The script a test put in Runar::Builtins.mock_prev_output_scripts for
+    # `input_index` (empty without one), asserted to hash (hash256) to
+    # `expected_script_hash`. With `prefix_len` only the first `prefix_len` bytes
+    # are hashed. It is not checked to be the script of any real input; neither
+    # does the compiled script.
+    def extract_prev_output_script(input_index, expected_script_hash, prefix_len = nil)
+      witness = Builtins.mock_prev_output_scripts.fetch(input_index, '')
+      hashed = prefix_len.nil? ? witness : left(witness, prefix_len)
+      assert hash256(hashed) == expected_script_hash
+      witness
     end
 
-    # require_output_p2pkh: compiler emits a hashOutputs reconstruction +
-    # substring assertion on-chain. Mock is a no-op.
-    def require_output_p2pkh(_output_index, _pubkey_hash, _amount)
-      nil
+    # Asserts that Runar::Builtins.mock_serialised_outputs (hex, empty unless a
+    # test sets it) starts with a P2PKH output that pays `amount` to
+    # `pubkey_hash`. The compiler accepts output index 0 only. The compiled script
+    # also binds the outputs to the preimage's hashOutputs, which needs a preimage
+    # and is not modelled here.
+    def require_output_p2pkh(output_index, pubkey_hash, amount)
+      assert output_index.zero? && pubkey_hash.length == 40
+      assert Builtins.mock_serialised_outputs.start_with?("#{num2bin(amount, 8)}1976a914#{pubkey_hash}88ac")
     end
 
     # The builtin's canonical spelling, which a contract may use: the PKH token
@@ -559,10 +570,11 @@ module Runar
       require_output_p2pkh(output_index, pubkey_hash, amount)
     end
 
-    # current_block_height: on-chain the compiler desugars to
-    # extract_locktime(tx_preimage). Mock returns 0.
+    # extract_locktime(tx_preimage), asserted to be below 500000000 (a block
+    # height, not a timestamp).
     def current_block_height
-      0
+      assert Builtins.mock_locktime < 500_000_000
+      Builtins.mock_locktime
     end
 
     # continuation_amount: read-only view of the satoshis the call puts in the
@@ -580,8 +592,16 @@ module Runar
     # continuation_amount() == extract_amount(@tx_preimage) + bet sets
     # 10_000 + bet for the paying call and anything else for a non-paying one.
     @mock_continuation_amount = 10_000
+
+    # What extract_locktime / current_block_height and extract_sequence return,
+    # and the witnesses of the intent intrinsics, in test mode.
+    @mock_locktime = 0
+    @mock_sequence = 0xFFFFFFFE
+    @mock_prev_output_scripts = {}
+    @mock_serialised_outputs = ''
     class << self
-      attr_accessor :mock_continuation_amount
+      attr_accessor :mock_continuation_amount, :mock_locktime, :mock_sequence,
+                    :mock_prev_output_scripts, :mock_serialised_outputs
     end
 
     # -- Math Utilities --------------------------------------------------------

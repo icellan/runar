@@ -736,6 +736,18 @@ This applies to every native-tier package — `runar` (Go), `runar::prelude` (Ru
 
 `checkPreimage` is stubbed to `true` in every tier: real preimage verification needs a full transaction context, which an off-chain unit test does not have. Native-tier tests run the contract as plain code in the host language — they verify business logic, not on-chain acceptance.
 
+The preimage extractors of the native tiers return fixed test values, whatever the preimage is, with a few exceptions (`extractOutputHash`, for one, reads the bytes you pass). A test that depends on nLockTime, nSequence or an intent intrinsic sets the value first. Each setter gives the previous value back so that the test can restore it:
+
+| | nLockTime (`currentBlockHeight` too) | nSequence | `extractPrevOutputScript` witness | `requireOutputP2PKH` outputs |
+|---|---|---|---|---|
+| Go | `SetMockLocktime` | `SetMockSequence` | `SetMockPrevOutputScript` | `SetMockSerialisedOutputs` |
+| Rust, Python | `set_mock_locktime` | `set_mock_sequence` | `set_mock_prev_output_script` | `set_mock_serialised_outputs` |
+| Ruby (`Runar::Builtins`) | `mock_locktime=` | `mock_sequence=` | `mock_prev_output_scripts=` | `mock_serialised_outputs=` |
+| Zig | `mockPreimage(.{ .locktime = n })`; `setMockBlockHeight` for `currentBlockHeight` | `setMockSequence` | `setMockPrevOutputScript` | `setMockSerialisedOutputs` |
+| Java | the `Preimage` given to `callStateful` / `callWithSpend` | the same | `SimulatorContext.setMockPrevOutputScript` | `SimulatorContext.setMockSerialisedOutputs` |
+
+The intent intrinsics make the assertion of the compiled script on that value, so they fail when a test sets nothing. Only Java also checks the outputs against the preimage's hashOutputs. In Java every extractor throws `IllegalStateException` when the call has no preimage.
+
 ### What is mocked vs. real in the interpreter
 
 | Builtin | Behavior in interpreter | Notes |

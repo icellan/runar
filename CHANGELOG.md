@@ -89,6 +89,20 @@ keeps the script it was created with. This list is not complete.
   and compiles to the same script. A load test in `examples/python` and
   `examples/ruby` covers every example. Not covered: the Ruby runtime still has no
   `bb_ext4_*` (Baby Bear extension field, a Go-tier family).
+- **F-0977: a native test no longer passes on preimage data that nobody supplied.**
+  Java: every `extract*(SigHashPreimage)` builtin throws `IllegalStateException`
+  when the simulator call has no preimage; it used to answer amount 10000,
+  nLockTime 0, nSequence 0xfffffffe and so on. Go, Rust, Python, Ruby and Java:
+  `extractPrevOutputScript`, `requireOutputP2PKH` and `currentBlockHeight` make the
+  assertion of the compiled script on a witness the test sets, as Zig already did,
+  and fail without one. They used to return an empty value, do nothing, or return
+  0. The other extractors in Go, Rust, Python, Ruby and Zig still return their
+  documented fixed test values.
+- **F-1190: nLockTime and nSequence can be set in native tests.** Go
+  `SetMockLocktime` / `SetMockSequence`, Rust and Python `set_mock_locktime` /
+  `set_mock_sequence`, Ruby `Runar::Builtins.mock_locktime` / `mock_sequence`, Zig
+  `setMockSequence`. The Go, Rust, Java and Zig Auction tests now refuse a close
+  with a final input and one with a timestamp nLockTime.
 
 ### Examples and preimage-binding suite (F-0851, F-0950)
 

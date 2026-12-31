@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strings"
 
 	"golang.org/x/crypto/ripemd160"
 )
@@ -772,8 +773,22 @@ func Sha256Finalize(state, remaining ByteString, msgBitLen int64) ByteString {
 // Mock preimage extraction functions
 // ---------------------------------------------------------------------------
 
-// ExtractLocktime returns 0 in test mode.
-func ExtractLocktime(p SigHashPreimage) int64 { return 0 }
+var (
+	mockLocktime int64
+	mockSequence int64 = 0xfffffffe
+)
+
+// ExtractLocktime returns 0 in test mode, unless a test has set another value
+// with SetMockLocktime.
+func ExtractLocktime(p SigHashPreimage) int64 { return mockLocktime }
+
+// SetMockLocktime sets what ExtractLocktime and CurrentBlockHeight return in
+// test mode and returns a func that restores the previous value.
+func SetMockLocktime(v int64) (restore func()) {
+	prev := mockLocktime
+	mockLocktime = v
+	return func() { mockLocktime = prev }
+}
 
 // ExtractOutputHash returns the preimage's hashOutputs field in test mode:
 // the 32 bytes ending 8 bytes before the end (end-relative, matching the
@@ -797,13 +812,23 @@ func ExtractAmount(p SigHashPreimage) int64 { return 10000 }
 // ExtractVersion returns 1 in test mode.
 func ExtractVersion(p SigHashPreimage) int64 { return 1 }
 
-// ExtractSequence returns 0xfffffffe in test mode. That is
+// ExtractSequence returns 0xfffffffe in test mode, unless a test has set
+// another value with SetMockSequence. That is
 // the SDK's own non-final default (`resolveInputSequence`), the value the
 // TypeScript TestContract interpreter returns, and the value all the SDK ANF
 // interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
 // one value that makes a #131 finality guard fail off-chain and makes
 // nLockTime a consensus no-op on-chain (W7).
-func ExtractSequence(p SigHashPreimage) int64 { return 0xfffffffe }
+func ExtractSequence(p SigHashPreimage) int64 { return mockSequence }
+
+// SetMockSequence sets what ExtractSequence returns in test mode and returns a
+// func that restores the previous value. 0xffffffff is a final input, for which
+// nLockTime is not enforced.
+func SetMockSequence(v int64) (restore func()) {
+	prev := mockSequence
+	mockSequence = v
+	return func() { mockSequence = prev }
+}
 
 // ExtractHashPrevouts returns Hash256(72 zero bytes) in test mode.
 // This is consistent with passing allPrevouts = 72 zero bytes in tests,
@@ -825,32 +850,72 @@ func ExtractOutpoint(p SigHashPreimage) ByteString { return ByteString(make([]by
 // by Spend, not native mocks.
 func ExtractScriptCode(p SigHashPreimage) ByteString { return ByteString("") }
 
-// ExtractPrevOutputScript is the test-mode stub for the cross-input
-// previous-output script witness-bridge intrinsic. The compiler emits
-// hash256(witness) == expectedScriptHash on-chain (2-arg form), or
-// hash256(substr(witness, 0, prefixLen)) == expectedScriptPrefixHash
-// (3-arg prefix-binding form, BSVM Phase 13 Crit-2). The Go-mock cannot
-// see other inputs, so this returns an empty ByteString. Tests that need
-// to drive the intrinsic should set the witness via the SDK's
-// PrevOutScripts map (keyed by inputIndex) before calling.
-//
-// Variadic 3rd arg accepts the optional prefixLen so BSVM contracts can
-// be invoked under `go test` against either form without breaking native
-// Go compilation.
-func ExtractPrevOutputScript(inputIndex int64, expectedScriptHash ByteString, prefixLen ...int64) ByteString {
-	return ByteString("")
+// mockPrevOutputScripts and mockSerialisedOutputs stand for the witnesses that
+// the compiler injects for the two intent intrinsics below. On-chain the
+// spender supplies them in the unlocking script; a test sets them here.
+var (
+	mockPrevOutputScripts = map[int64]ByteString{}
+	mockSerialisedOutputs ByteString
+)
+
+// SetMockPrevOutputScript sets the script that ExtractPrevOutputScript(inputIndex,
+// ...) checks and returns in test mode, and returns a func that restores the
+// previous one. Without it the script is empty.
+func SetMockPrevOutputScript(inputIndex int64, script ByteString) (restore func()) {
+	prev := mockPrevOutputScripts[inputIndex]
+	mockPrevOutputScripts[inputIndex] = script
+	return func() { mockPrevOutputScripts[inputIndex] = prev }
 }
 
-// RequireOutputP2PKH is the test-mode stub for the P2PKH-output-binding
-// intrinsic. The compiler emits a hashOutputs reconstruction +
-// substring assertion on-chain; the Go-mock has no real outputs to
-// inspect, so this is a no-op.
-func RequireOutputP2PKH(outputIndex int64, pubkeyHash ByteString, amount int64) {}
+// SetMockSerialisedOutputs sets the serialised transaction outputs that
+// RequireOutputP2PKH checks in test mode, and returns a func that restores the
+// previous value. Without it there are none.
+func SetMockSerialisedOutputs(outputs ByteString) (restore func()) {
+	prev := mockSerialisedOutputs
+	mockSerialisedOutputs = outputs
+	return func() { mockSerialisedOutputs = prev }
+}
 
-// CurrentBlockHeight is the test-mode stub for the locktime-as-height
-// shorthand. On-chain the compiler desugars to ExtractLocktime(txPreimage)
-// and asserts the value is < 500000000 (a block height, not a timestamp).
-func CurrentBlockHeight() int64 { return 0 }
+// ExtractPrevOutputScript is the native form of the cross-input
+// previous-output script witness-bridge intrinsic. It makes the assertion the
+// compiler emits, on the script set with SetMockPrevOutputScript:
+// hash256(witness) == expectedScriptHash (2-arg form), or
+// hash256(substr(witness, 0, prefixLen)) == expectedScriptPrefixHash
+// (3-arg prefix-binding form, BSVM Phase 13 Crit-2). It does not check that the
+// witness is the script of any real input; neither does the compiled script.
+//
+// It used to return an empty ByteString and assert nothing (F-0977).
+func ExtractPrevOutputScript(inputIndex int64, expectedScriptHash ByteString, prefixLen ...int64) ByteString {
+	witness := mockPrevOutputScripts[inputIndex]
+	hashed := witness
+	if len(prefixLen) > 0 {
+		Assert(prefixLen[0] >= 0 && prefixLen[0] <= int64(len(witness)))
+		hashed = witness[:prefixLen[0]]
+	}
+	Assert(ByteString(Hash256(hashed)) == expectedScriptHash)
+	return witness
+}
+
+// RequireOutputP2PKH is the native form of the P2PKH-output-binding intrinsic:
+// it asserts that the outputs set with SetMockSerialisedOutputs start with a
+// P2PKH output that pays amount to pubkeyHash. The compiler accepts output
+// index 0 only. The compiled script also binds the outputs to the preimage's
+// hashOutputs, which needs a preimage and is not modelled here.
+//
+// It used to do nothing (F-0977).
+func RequireOutputP2PKH(outputIndex int64, pubkeyHash ByteString, amount int64) {
+	Assert(outputIndex == 0 && len(pubkeyHash) == 20)
+	expected := Num2Bin(amount, 8) + "\x19\x76\xa9\x14" + pubkeyHash + "\x88\xac"
+	Assert(strings.HasPrefix(string(mockSerialisedOutputs), string(expected)))
+}
+
+// CurrentBlockHeight is the native form of the locktime-as-height shorthand:
+// ExtractLocktime(txPreimage), asserted to be < 500000000 (a block height, not
+// a timestamp).
+func CurrentBlockHeight() int64 {
+	Assert(mockLocktime < 500000000)
+	return mockLocktime
+}
 
 // ContinuationAmount is the test-mode stub for the read-only view of the
 // satoshis the call puts in the next state UTXO (F-024 / R14). On-chain the

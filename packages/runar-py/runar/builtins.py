@@ -604,8 +604,32 @@ def ripemd160(data) -> bytes:
 
 # -- Mock Preimage Extraction ------------------------------------------------
 
+_mock_locktime = 0
+_mock_sequence = 0xfffffffe
+
+
 def extract_locktime(preimage: bytes) -> int:
-    return 0
+    """Returns 0 in test mode, unless a test has set another value with
+    ``set_mock_locktime``."""
+    return _mock_locktime
+
+
+def set_mock_locktime(locktime: int) -> int:
+    """Set what ``extract_locktime`` and ``current_block_height`` return in test
+    mode, and return the previous value."""
+    global _mock_locktime
+    prev, _mock_locktime = _mock_locktime, locktime
+    return prev
+
+
+def set_mock_sequence(sequence: int) -> int:
+    """Set what ``extract_sequence`` returns in test mode, and return the
+    previous value. 0xffffffff is a final input, for which nLockTime is not
+    enforced."""
+    global _mock_sequence
+    prev, _mock_sequence = _mock_sequence, sequence
+    return prev
+
 
 def extract_output_hash(preimage) -> bytes:
     """Returns the preimage's hashOutputs field in test mode: the 32 bytes
@@ -626,14 +650,15 @@ def extract_version(preimage: bytes) -> int:
     return 1
 
 def extract_sequence(preimage: bytes) -> int:
-    """Returns 0xfffffffe in test mode. That is
+    """Returns 0xfffffffe in test mode, unless a test has set another value
+    with ``set_mock_sequence``. That is
     the SDK's own non-final default (``resolveInputSequence``), the value the
     TypeScript TestContract interpreter returns, and the value all the SDK ANF
     interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
     one value that makes a #131 finality guard fail off-chain and makes
     nLockTime a consensus no-op on-chain (W7).
     """
-    return 0xFFFFFFFE
+    return _mock_sequence
 
 def extract_hash_prevouts(preimage: bytes) -> bytes:
     """Returns hash256(72 zero bytes) in test mode.
@@ -677,31 +702,55 @@ def extract_sig_hash_type(preimage: bytes) -> int:
 
 
 # -- Intent sub-covenant intrinsics (BSVM Phase 13) --------------------------
-# Test-mode stubs for the cross-covenant witness-bridge intrinsics. The
-# compiler emits hash256(witness) == expectedScriptHash on-chain; off-chain
-# Python tests have no other inputs / no real outputs to inspect, so these
-# are essentially no-ops. See docs/cross-covenant-pattern.md.
+# On-chain the spender supplies the witnesses in the unlocking script. Natively
+# a test sets them, and the same assertions run (F-0977: these used to return an
+# empty value or do nothing). See docs/cross-covenant-pattern.md.
+
+_mock_prev_output_scripts: dict[int, bytes] = {}
+_mock_serialised_outputs = b''
+
+
+def set_mock_prev_output_script(input_index: int, script: bytes) -> bytes:
+    """Set the script that ``extract_prev_output_script(input_index, ...)`` checks
+    and returns, and return the previous one. Without it the script is empty."""
+    prev = _mock_prev_output_scripts.get(input_index, b'')
+    _mock_prev_output_scripts[input_index] = _as_bytes(script)
+    return prev
+
+
+def set_mock_serialised_outputs(outputs: bytes) -> bytes:
+    """Set the serialised transaction outputs that ``require_output_p2pkh``
+    checks, and return the previous value. Without it there are none."""
+    global _mock_serialised_outputs
+    prev, _mock_serialised_outputs = _mock_serialised_outputs, _as_bytes(outputs)
+    return prev
+
 
 def extract_prev_output_script(input_index: int, expected_script_hash, prefix_len: int | None = None) -> bytes:
-    """Test-mode stub for the cross-input previous-output script
-    witness-bridge intrinsic. Returns an empty ByteString.
-
-    The optional 3rd arg `prefix_len` (when supplied, must be a positive
-    integer at compile-time) selects the prefix-hash form on-chain:
-    hash256(substr(witness, 0, prefix_len)) === expected_script_hash. The
-    off-chain stub treats it as a no-op since there is no real witness."""
-    return b""
+    """The script set with ``set_mock_prev_output_script``, asserted to hash
+    (hash256) to ``expected_script_hash`` as the compiled script does. With
+    ``prefix_len`` only the first ``prefix_len`` bytes are hashed. The script is
+    not checked to be that of any real input; neither does the compiled script."""
+    witness = _mock_prev_output_scripts.get(input_index, b'')
+    hashed = witness if prefix_len is None else left(witness, prefix_len)
+    assert_(hash256(hashed) == _as_bytes(expected_script_hash))
+    return witness
 
 
 def require_output_p2pkh(output_index: int, pubkey_hash, amount: int) -> None:
-    """Test-mode stub for the P2PKH-output-binding intrinsic. No-op."""
-    return None
+    """Assert that the outputs set with ``set_mock_serialised_outputs`` start with
+    a P2PKH output that pays ``amount`` to ``pubkey_hash``. The compiler accepts
+    output index 0 only. The compiled script also binds the outputs to the
+    preimage's hashOutputs, which needs a preimage and is not modelled here."""
+    assert_(output_index == 0 and len(_as_bytes(pubkey_hash)) == 20)
+    assert_(_mock_serialised_outputs.startswith(build_change_output(pubkey_hash, amount)))
 
 
 def current_block_height() -> int:
-    """Test-mode stub for the locktime-as-height shorthand. On-chain the
-    compiler desugars to extract_locktime(tx_preimage)."""
-    return 0
+    """``extract_locktime(tx_preimage)``, asserted to be below 500000000 (a block
+    height, not a timestamp)."""
+    assert_(_mock_locktime < 500000000)
+    return _mock_locktime
 
 
 def continuation_amount() -> int:
