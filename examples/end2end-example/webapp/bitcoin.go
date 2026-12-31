@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/big"
 	"net/http"
@@ -133,7 +134,10 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 		if bitcoindStatus && jsonErr == nil && rpcResp.Error != nil {
 			return nil, fmt.Errorf("RPC %s HTTP %d: %w", method, resp.StatusCode, rpcResp.Error)
 		}
-		return nil, fmt.Errorf("RPC %s HTTP %d: %s", method, resp.StatusCode, string(respBody))
+		// The body goes to the server log only: these errors reach the
+		// browser (F-1746).
+		log.Printf("RPC %s HTTP %d: %.500q", method, resp.StatusCode, respBody)
+		return nil, fmt.Errorf("RPC %s HTTP %d", method, resp.StatusCode)
 	}
 
 	if jsonErr != nil {

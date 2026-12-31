@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -100,7 +101,14 @@ func rpcCallContext(ctx context.Context, method string, params ...interface{}) (
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("RPC %s HTTP %d: %s", method, resp.StatusCode, string(respBody))
+		// The body goes to the server log only: these errors reach the
+		// browser (F-1746).
+		log.Printf("RPC %s HTTP %d: %.500q", method, resp.StatusCode, respBody)
+		var failed rpcResponse
+		if json.Unmarshal(respBody, &failed) == nil && failed.Error != nil {
+			return nil, fmt.Errorf("RPC %s HTTP %d: %s", method, resp.StatusCode, failed.Error.Message)
+		}
+		return nil, fmt.Errorf("RPC %s HTTP %d", method, resp.StatusCode)
 	}
 
 	var rpcResp rpcResponse
