@@ -270,6 +270,189 @@ theorem runParsedBytes_statefulCleanStack_shape
                                           obtain ⟨hSLen, hANil⟩ := hShape sFinal hR
                                           simp [scriptAcceptsClean, scriptAccepts, hSLen, hANil]
 
+/-- Wave 95 (F7): Binding-variant-parametric static BIP-62 `CLEANSTACK` checker for a peepholed
+stateful method op list splitting around `Lower.checkPreimageBindingBytesFor flag bv`
+(`.lowS` 422B or `.all` 376B). -/
+def checkStatefulCleanStackOpsFor (bv : BindingVariant) (finalOps : List StackOp)
+    (initTypes : List ValType) (flag : Option Nat) : Bool :=
+  if !validPushTxFlagByteB (pushTxFlagByte flag) then false
+  else
+    let blob := Lower.checkPreimageBindingBytesFor flag bv
+    match splitAtRawBytes finalOps with
+    | none => false
+    | some (peepPre, blob', peepPost) =>
+        if !(blob'.data == blob.data) then false
+        else
+          match structureFlatIfs peepPre, structureFlatIfs peepPost with
+          | some preS, some postS =>
+              match checkStackTypesIf preS (initTypes, []) with
+              | some (.tBytes :: midTail, []) =>
+                  let preFold := foldPushRollPick preS
+                  let postFold := foldPushRollPick postS
+                  compEmittableOpsExt preFold &&
+                  compEmittableOpsExt postFold &&
+                  checkCanonPre preFold initTypes.length &&
+                  checkCleanStackOps postFold (.tBytes :: midTail).length
+              | _ => false
+          | _, _ => false
+
+/-- Wave 95 (F7): Binding-variant-parametric method-level static BIP-62 `CLEANSTACK` checker. -/
+def checkStatefulCleanStackMethodFor (bv : BindingVariant) (p : ANFProgram) (m : ANFMethod)
+    (flag : Option Nat) : Bool :=
+  if !distinctNamesS (m.params.map (·.name)) then false
+  else
+    match initialParamTypes? m.params with
+    | none => false
+    | some Γ0 =>
+        let usesCode := methodUsesCodePart p.methods p.properties m
+        let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+        checkStatefulCleanStackOpsFor bv finalOps (statefulInitialTypes Γ0 usesCode) flag
+
+/-- Wave 95 (F7): Binding-variant-parametric `CLEANSTACK` shape theorem for any verified
+`OP_PUSH_TX` binding blob (`bv = .lowS` or `bv = .all`). -/
+theorem runParsedBytes_statefulCleanStack_shape_for
+    (bv : BindingVariant) (finalOps : List StackOp) (initTypes : List ValType) (flag : Option Nat)
+    (decoded : List StackOp) (initialStack : StackState)
+    (hClean : checkStatefulCleanStackOpsFor bv finalOps initTypes flag = true)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor flag bv) decoded)
+    (hMatch0 : StackAltMatch initialStack (initTypes, [])) :
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+    scriptAcceptsClean (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) =
+    scriptAccepts (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) := by
+  unfold checkStatefulCleanStackOpsFor at hClean
+  cases hFlagB : validPushTxFlagByteB (pushTxFlagByte flag) with
+  | false => simp [hFlagB] at hClean
+  | true =>
+      simp only [hFlagB, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hClean
+      let blob := Lower.checkPreimageBindingBytesFor flag bv
+      cases hSplit : splitAtRawBytes finalOps with
+      | none => simp [hSplit] at hClean
+      | some tri =>
+          rcases tri with ⟨peepPre, blob', peepPost⟩
+          simp only [hSplit] at hClean
+          cases hBlobEq : (blob'.data == blob.data) with
+          | false =>
+              dsimp only [blob] at hBlobEq
+              simp [hBlobEq] at hClean
+          | true =>
+              have hBlobEqD := hBlobEq
+              dsimp only [blob] at hBlobEqD
+              simp only [hBlobEqD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hClean
+              have hBlobEq' : blob' = blob := by
+                cases blob'
+                have hData : _ = blob.data := beq_iff_eq.mp hBlobEq
+                cases hB : blob
+                rw [hB] at hData
+                exact congrArg ByteArray.mk hData
+              subst hBlobEq'
+              cases hPreS : structureFlatIfs peepPre with
+              | none => simp [hPreS] at hClean
+              | some preS =>
+                  cases hPostS : structureFlatIfs peepPost with
+                  | none => simp [hPreS, hPostS] at hClean
+                  | some postS =>
+                      simp only [hPreS, hPostS] at hClean
+                      cases hMid : checkStackTypesIf preS (initTypes, []) with
+                      | none => simp [hMid] at hClean
+                      | some res =>
+                          rcases res with ⟨midStk, midAlt⟩
+                          cases midStk with
+                          | nil => simp [hMid] at hClean
+                          | cons t0 midTail =>
+                              cases t0 with
+                              | tInt | tBool => simp [hMid] at hClean
+                              | tBytes =>
+                                  cases midAlt with
+                                  | cons _ _ => simp [hMid] at hClean
+                                  | nil =>
+                                      simp only [hMid, Bool.and_eq_true] at hClean
+                                      obtain ⟨⟨⟨hEmitPre, hEmitPost⟩, hFixPre⟩, hCleanPost⟩ := hClean
+                                      let preFold := foldPushRollPick preS
+                                      let postFold := foldPushRollPick postS
+                                      have hSplitEq := splitAtRawBytes_eq hSplit
+                                      have hEmitEq : Emit.emitOpsFast finalOps =
+                                          Emit.emitOpsFast (preFold ++ decoded ++ postFold) := by
+                                        rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+                                            ← Emit.EmitFastProof.emitOps_eq_emitOpsFast, hSplitEq]
+                                        rw [emitOps_append_sc, emitOps_append_sc,
+                                            emitOps_append_sc, emitOps_append_sc]
+                                        have hRaw : Emit.emitOps [.rawBytes blob] = blob := by
+                                          simp [Emit.emitOps, Emit.emitStackOp, ByteArray.append_empty]
+                                        rw [hRaw, ← emitOps_structureFlatIfs hPreS,
+                                            ← emitOps_structureFlatIfs hPostS,
+                                            ← emitOps_foldPushRollPick preS,
+                                            ← emitOps_foldPushRollPick postS,
+                                            hPushTx.emitEq]
+                                      have hAllEmit : compEmittableOpsExt (preFold ++ decoded ++ postFold) = true := by
+                                        rw [compEmittableOpsExt_append_sc, compEmittableOpsExt_append_sc,
+                                            hEmitPre, hPushTx.emittable, hEmitPost]; rfl
+                                      have hParse : Parse.parseScript (Emit.emitOpsFast finalOps) =
+                                          .ok (canonOpsExt preFold ++ decoded ++ canonOpsExt postFold) := by
+                                        rw [hEmitEq, parseScript_emitOpsFast_of_compEmittableExt _ hAllEmit]
+                                        rw [canonOpsExt_append_sc, canonOpsExt_append_sc, hPushTx.canonFix]
+                                      have hLen0 : initialStack.stack.length = initTypes.length :=
+                                        length_of_stackMatchesTypes_sc hMatch0.1
+                                      have hAlt0 : initialStack.altstack = [] := by
+                                        cases hA : initialStack.altstack with
+                                        | nil => rfl
+                                        | cons _ _ => simp [StackAltMatch, StackMatchesTypes, hA] at hMatch0
+                                      have hRunEq :
+                                          Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack =
+                                          runOps (canonOpsExt preFold ++ decoded ++ canonOpsExt postFold) initialStack := by
+                                        unfold Pipeline.Soundness.runParsedBytes
+                                        rw [hParse]
+                                      have hShape : ∀ sFinal,
+                                          Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack = .ok sFinal →
+                                          sFinal.stack.length = 1 ∧ sFinal.altstack = [] := by
+                                        intro sFinal hOk
+                                        rw [hRunEq, Stack.Eval.runOps_append, Stack.Eval.runOps_append] at hOk
+                                        have hPreRel := runOps_canonOpsExt_rel_of_checkCanonPre preFold initTypes.length
+                                          hFixPre initialStack hLen0 hAlt0
+                                        rw [runOps_foldPushRollPick preS initialStack] at hPreRel
+                                        cases hPreC : runOps (canonOpsExt preFold) initialStack with
+                                        | error e => simp [hPreC] at hOk
+                                        | ok s1 =>
+                                            simp only [hPreC] at hOk
+                                            have hPreS_ok : runOps preS initialStack = .ok s1 := by
+                                              cases hO : runOps preS initialStack with
+                                              | error e => simp [hPreC, hO, OkEqOrBothErr] at hPreRel
+                                              | ok s1O =>
+                                                  simp only [hPreC, hO, OkEqOrBothErr] at hPreRel
+                                                  subst hPreRel; rfl
+                                            have hMidMatch := checkStackTypesIf_preserves preS
+                                              (initTypes, []) (.tBytes :: midTail, [])
+                                              initialStack s1 hMatch0 hMid hPreS_ok
+                                            have hA1 : s1.altstack = [] := by
+                                              cases hA : s1.altstack with
+                                              | nil => rfl
+                                              | cons _ _ => simp [StackAltMatch, StackMatchesTypes, hA] at hMidMatch
+                                            cases hStk1 : s1.stack with
+                                            | nil => simp [StackAltMatch, StackMatchesTypes, hStk1] at hMidMatch
+                                            | cons vTop rest1 =>
+                                                cases vTop with
+                                                | vBigint _ | vBool _ | vOpaque _ | vThis =>
+                                                    simp [StackAltMatch, StackMatchesTypes, hStk1, valMatchesType] at hMidMatch
+                                                | vBytes preBs =>
+                                                    have hPre1 := runOps_preserves_preimage preS initialStack s1 hPreS_ok
+                                                    rw [hPushTx.runSpec preBs rest1 s1 hPre1 hStk1] at hOk
+                                                    cases hCP : ANF.Eval.Crypto.checkPreimageTx initialStack.preimage preBs with
+                                                    | false => simp [hCP] at hOk
+                                                    | true =>
+                                                        simp only [hCP, ↓reduceIte] at hOk
+                                                        have hLen1 : s1.stack.length = (.tBytes :: midTail).length :=
+                                                          length_of_stackMatchesTypes_sc hMidMatch.1
+                                                        exact runOps_canonOpsExt_cleanStack_shape
+                                                          postFold (.tBytes :: midTail).length s1 sFinal
+                                                          hCleanPost hLen1 hA1 hOk
+                                      refine ⟨hShape, ?_⟩
+                                      cases hR : Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack with
+                                      | error e => rfl
+                                      | ok sFinal =>
+                                          obtain ⟨hSLen, hANil⟩ := hShape sFinal hR
+                                          simp [scriptAcceptsClean, scriptAccepts, hSLen, hANil]
+
 /-! ## 3. Single-Method Stateful `CLEANSTACK` & Consensus-Hardened Theorems -/
 
 private theorem compileSafe_single_stateful_bytes_eq

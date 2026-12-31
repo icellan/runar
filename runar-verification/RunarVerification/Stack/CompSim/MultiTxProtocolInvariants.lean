@@ -965,7 +965,12 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
         (TxContext.buildPreimage ctx) =
         .ok [("owner", .vBytes u1.owner), ("balance", .vBigint u1.balance), ("mergeBalance", .vBigint u1.mergeBalance)])
       (hPrevCF : Hash256CollisionFreeAt allPrevouts (serializeAllPrevouts tx.inputs))
-      -- Companion parent transaction linkage (derives `otherBalance = u2.total` & `u2.outpoint.vout = 0`)
+      -- Companion parent transaction linkage (derives `otherBalance = u2.total` & `u2.outpoint.vout = 0`).
+      -- Audit F8 explicit protocol scope note: `FungibleTokenExample.merge` (`FungibleTokenExample.runar.ts:94-160`)
+      -- uses a 1-byte varint scriptSig length reader in its on-chain companion parent parser, restricting
+      -- mergeable companion UTXOs to those whose creating parent tx has 1..3 inputs each with `scriptSig.size < 253`
+      -- (e.g., mint/genesis/P2PKH-funded outputs; outputs created by ~6.5KB `send`/`transfer` spends cannot serve
+      -- as companion parents without upgrading the contract's parent parser to multi-byte Bitcoin varints).
       (hParentTxid : u2.outpoint.txid = txidOf parentTx2)
       (hParentCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx2))
       (hP2InGe1 : 1 ≤ parentTx2.inputs.length) (hP2InLe3 : parentTx2.inputs.length ≤ 3)

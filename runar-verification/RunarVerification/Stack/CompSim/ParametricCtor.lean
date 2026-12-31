@@ -152,7 +152,29 @@ def allowedTagsForAnfType : ANFType → List CanonTag
     | .point | .p256Point | .p384Point | .rabinPubKey | .rabinSig => [.exact]
   | _ => [.exact]
 
-/-- Universal validity predicate on deployed readonly constructor arguments `ctorArgs`. -/
+/-- Wave 94 (F2): Exact width-aware typing predicate for deployed constructor arguments,
+matching `Pipeline.fixedWidthBytes?` / `STATE_FIELD_WIDTHS` (rejects e.g. 2-byte `Addr`). -/
+def pushValHasExactAnfType (pv : PushVal) (ty : ANFType) : Prop :=
+  match ty, pv with
+  | .bigint, .bigint _ => True
+  | .bool, .bool _ => True
+  | .addr, .bytes bs => bs.size = 20
+  | .ripemd160, .bytes bs => bs.size = 20
+  | .sha256, .bytes bs => bs.size = 32
+  | .pubKey, .bytes bs => bs.size = 33
+  | .point, .bytes bs => bs.size = 64
+  | .p256Point, .bytes bs => bs.size = 64
+  | .p384Point, .bytes bs => bs.size = 96
+  | .sig, .bytes bs => 2 ≤ bs.size ∧ bs.size ≤ 255
+  | .rabinPubKey, .bytes bs => 2 ≤ bs.size ∧ bs.size ≤ 255
+  | .rabinSig, .bytes bs => 2 ≤ bs.size ∧ bs.size ≤ 255
+  | .byteString, .bytes bs => bs.size ≤ 255
+  | .sigHashPreimage, .bytes bs => bs.size ≤ 255
+  | _, _ => False
+
+/-- Universal validity predicate on deployed readonly constructor arguments `ctorArgs`
+(Wave 94 / F2: enforces exact declared byte widths for `Addr`/`Ripemd160`/`Sha256`/
+`PubKey`/`Point`/`P256Point`/`P384Point` alongside emittability, `MINIMALDATA`, and `CanonTag`). -/
 def ReadonlyCtorArgsValid (props : List ANFProperty) (ctorArgs : Nat → PushVal) : Prop :=
   ∀ (i : Nat) (pr : ANFProperty),
     (unboundCtorProps props)[i]? = some pr →
@@ -160,7 +182,20 @@ def ReadonlyCtorArgsValid (props : List ANFProperty) (ctorArgs : Nat → PushVal
     pushValHasValType (ctorArgs i) (ctorValTypeAt props i) ∧
     compEmittablePushValExt (ctorArgs i) = true ∧
     pushValMinimalSafe (ctorArgs i) = true ∧
-    ∃ t ∈ allowedTagsForAnfType pr.type, pushValCanonTag? (ctorArgs i) = some t
+    (∃ t ∈ allowedTagsForAnfType pr.type, pushValCanonTag? (ctorArgs i) = some t) ∧
+    pushValHasExactAnfType (ctorArgs i) pr.type
+
+/-- Wave 94 (F2) negative witness: a 2-byte `Addr` (`0x1122`) is PROVABLY rejected by
+`ReadonlyCtorArgsValid` (closing audit Appendix C). -/
+theorem shortAddr_not_readonlyCtorArgsValid :
+    ¬ ReadonlyCtorArgsValid
+        [{ name := "pubKeyHash", type := .addr, readonly := true, initialValue := none }]
+        (fun _ => .bytes (ByteArray.mk #[0x11, 0x22])) := by
+  intro hValid
+  have h0 := hValid 0 { name := "pubKeyHash", type := .addr, readonly := true, initialValue := none }
+    rfl rfl
+  have hW : (ByteArray.mk #[0x11, 0x22]).size = 20 := h0.2.2.2.2
+  simp [ByteArray.size] at hW
 
 /-- Check that every unbound readonly property has a supported `ValType`. -/
 def allUnboundReadonlySupported (props : List ANFProperty) : Bool :=
@@ -283,6 +318,18 @@ private theorem canonicalPushValForType_tag_mem (ty : ANFType) :
       unfold canonicalPushValForType
       exact ⟨.exact, by simp [allowedTagsForAnfType], bytes_canonTag_exact (by simp [ByteArray.size])⟩
 
+private theorem canonicalPushValForType_exactType (ty : ANFType) (t : ValType)
+    (h : anfTypeToValType ty = some t) :
+    pushValHasExactAnfType (canonicalPushValForType ty) ty := by
+  cases ty with
+  | bigint | bool => trivial
+  | byteString | sigHashPreimage =>
+      simp [canonicalPushValForType, pushValHasExactAnfType, ByteArray.size]
+  | addr | ripemd160 | sha256 | pubKey | sig
+    | point | p256Point | p384Point | rabinPubKey | rabinSig =>
+      simp [canonicalPushValForType, pushValHasExactAnfType, ByteArray.size]
+  | array _ => simp [anfTypeToValType] at h
+
 theorem canonicalCtorArgs_valid (props : List ANFProperty)
     (hSup : allUnboundReadonlySupported props = true) :
     ReadonlyCtorArgsValid props (canonicalCtorArgs props) := by
@@ -293,13 +340,16 @@ theorem canonicalCtorArgs_valid (props : List ANFProperty)
   simp only [hRo, Bool.not_true, Bool.false_or] at hPr
   rw [Option.isSome_iff_exists] at hPr
   obtain ⟨t, ht⟩ := hPr
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · unfold canonicalCtorArgs ctorValTypeAt
     simp only [hGet, ht, Option.getD_some]
     exact canonicalPushValForType_hasType pr.type t ht
   · unfold canonicalCtorArgs; simp only [hGet]; exact canonicalPushValForType_emittable pr.type
   · unfold canonicalCtorArgs; simp only [hGet]; exact canonicalPushValForType_minimalSafe pr.type
   · unfold canonicalCtorArgs; simp only [hGet]; exact canonicalPushValForType_tag_mem pr.type
+  · unfold canonicalCtorArgs
+    simp only [hGet]
+    exact canonicalPushValForType_exactType pr.type t ht
 
 theorem normalizeReadonlyCtorArgs_hasType (props : List ANFProperty) (ctorArgs : Nat → PushVal)
     (hValid : ReadonlyCtorArgsValid props ctorArgs) (i : Nat) :
@@ -3546,7 +3596,7 @@ theorem normalizeReadonlyCtorArgs_tag_in_slotAllowed (props : List ANFProperty)
       cases hRo : pr.readonly with
       | true =>
           simp only [↓reduceIte]
-          obtain ⟨t, htMem, htEq⟩ := (hValid i pr hGet hRo).2.2.2
+          obtain ⟨t, htMem, htEq⟩ := (hValid i pr hGet hRo).2.2.2.1
           exact ⟨t, htEq, by simp [slotAllowedTags, hRo, htMem]⟩
       | false =>
           simp only [Bool.false_eq_true, ↓reduceIte]

@@ -49,13 +49,45 @@ open RunarVerification.Stack.CompSim.CorpusInvariantBindings
 /-! ## Part 1: Well-Typed Constructor Binding & Consistent Entry States (F6) -/
 
 /-- Exact typing compatibility between a constructor constant value (`ConstValue`) and its
-declared `ANFType`. -/
+declared `ANFType` (base sort check). -/
 def constValMatchesType (c : ConstValue) (ty : ANFType) : Bool :=
   match c, anfTypeToBaseType ty with
   | .int _, .bigint => true
   | .bool _, .bool => true
   | .bytes _, .bytes => true
   | _, _ => false
+
+/-- Wave 94 (F2): Width-exact compatibility between a deployed constructor `ConstValue` and its
+declared `ANFType` (`Addr`/`Ripemd160` = 20B, `Sha256` = 32B, `PubKey` = 33B, `Point`/`P256Point`
+= 64B, `P384Point` = 96B). Rejects truncated addresses such as `#[0x11, 0x22]`. -/
+def constValMatchesExactAnfType (c : ConstValue) (ty : ANFType) : Bool :=
+  match ty, c with
+  | .bigint, .int _ => true
+  | .bool, .bool _ => true
+  | .addr, .bytes bs => bs.size == 20
+  | .ripemd160, .bytes bs => bs.size == 20
+  | .sha256, .bytes bs => bs.size == 32
+  | .pubKey, .bytes bs => bs.size == 33
+  | .point, .bytes bs => bs.size == 64
+  | .p256Point, .bytes bs => bs.size == 64
+  | .p384Point, .bytes bs => bs.size == 96
+  | .byteString, .bytes _ => true
+  | .sig, .bytes bs => bs.size ≥ 2
+  | .sigHashPreimage, .bytes _ => true
+  | .rabinPubKey, .bytes bs => bs.size ≥ 2
+  | .rabinSig, .bytes bs => bs.size ≥ 2
+  | _, _ => false
+
+/-- Width-exact deployed-bound predicate (Wave 94 / F2): every property is bound to a
+`ConstValue` matching both its base sort AND exact fixed byte width. -/
+def allPropsDeployedBoundExact (props : List ANFProperty) : Bool :=
+  props.all fun pr =>
+    match pr.initialValue with
+    | some c => constValMatchesExactAnfType c pr.type
+    | none => false
+
+#guard allPropsDeployedBoundExact
+  [{ name := "pubKeyHash", type := .addr, readonly := true, initialValue := some (.bytes (ByteArray.mk #[0x11, 0x22])) }] == false
 
 /-- Convert a `ConstValue` to its runtime `ANF.Eval.Value`. -/
 def constValToValue : ConstValue → Value

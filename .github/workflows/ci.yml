@@ -1488,10 +1488,15 @@ jobs:
           ./runar-verification/scripts/run-pipeline-conformance.sh | tee /tmp/pconf.out
           total=$(grep -oE 'PipelineConformance: [0-9]+ fixtures' /tmp/pconf.out | grep -oE '[0-9]+' | head -n1)
           direct_verified=$(grep -oE '^  VERIFIED +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
+          canonical_ctor=$(grep -oE '[0-9]+ canonical-ctor' /tmp/pconf.out | grep -oE '^[0-9]+' | head -n1)
           echo "pconf_total=${total}" >> "$GITHUB_OUTPUT"
           echo "pconf_modulo_codegen=${direct_verified}" >> "$GITHUB_OUTPUT"
           if [ "${direct_verified:-0}" -lt $((total - 1)) ]; then
-            echo "FAIL: direct zero-axiom VERIFIED (${direct_verified:-0}) dropped below $((total - 1))/${total}"
+            echo "FAIL: universal zero-axiom VERIFIED (${direct_verified:-0}) dropped below $((total - 1))/${total}"
+            exit 1
+          fi
+          if [ "${canonical_ctor:-1}" -ne 0 ]; then
+            echo "FAIL: canonical-ctor fallback count (${canonical_ctor:-missing}) must be 0 (100% direct + parametric-ctor)"
             exit 1
           fi
       - name: Verify byte-exact regression gate (102/103 live + regen-live fixtures)

@@ -304,8 +304,8 @@ private theorem wotsMeta_op_bin2num : WotsMetaIndep [op "OP_BIN2NUM"] :=
   wotsMetaIndep_opcode "OP_BIN2NUM" (fun s base => by
     cases s with | mk stk alt outs prs pre =>
       cases stk with | nil => rfl | cons v vs =>
-        change (match Stack.Eval.asBytes? v with | some bs => _ | none => match v with | .vBigint i => _ | _ => _) =
-               Except.map _ (match Stack.Eval.asBytes? v with | some bs => _ | none => match v with | .vBigint i => _ | _ => _)
+        change (match Stack.Eval.asBytes? v with | some bs => _ | none => match v with | .vBigint i => _ | .vBool b => _ | _ => _) =
+               Except.map _ (match Stack.Eval.asBytes? v with | some bs => _ | none => match v with | .vBigint i => _ | .vBool b => _ | _ => _)
         cases Stack.Eval.asBytes? v with
         | some bs => rfl
         | none => cases v <;> rfl)

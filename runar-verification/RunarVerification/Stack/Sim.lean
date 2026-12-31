@@ -754,6 +754,7 @@ theorem runOpcode_BIN2NUM_def (s : StackState) :
            | none =>
                match v with
                | .vBigint i => .ok (s'.push (.vBigint i))
+               | .vBool b => .ok (s'.push (.vBigint (if b then 1 else 0)))
                | _ => .error (.typeError "OP_BIN2NUM: not bytes")) := rfl
 
 theorem runOpcode_NUM2BIN_def (s : StackState) :

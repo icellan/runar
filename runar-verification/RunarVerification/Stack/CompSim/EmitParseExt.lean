@@ -2371,6 +2371,7 @@ private def bin2numRes (s : StackState) (r : List ANF.Eval.Value) :
   | .vBytes b => .ok ({ s with stack := r }.push (.vBigint (decodeMinimalLE b)))
   | .vOpaque b => .ok ({ s with stack := r }.push (.vBigint (decodeMinimalLE b)))
   | .vBigint i => .ok ({ s with stack := r }.push (.vBigint i))
+  | .vBool b => .ok ({ s with stack := r }.push (.vBigint (if b then 1 else 0)))
   | _ => .error (.typeError "OP_BIN2NUM: not bytes")
 
 private theorem decodeMinimalLE_empty_eq : decodeMinimalLE ByteArray.empty = 0 := by
@@ -2933,14 +2934,14 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                         | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                         | vOpaque _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                         | vBigint _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
-                                        | vBool _ => trivial
+                                        | vBool _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                         | vThis => trivial
                                       · rcases hV1 with rfl | ⟨rfl, rfl⟩
                                         · cases vp1 with
                                           | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vOpaque _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vBigint _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
-                                          | vBool _ => trivial
+                                          | vBool _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vThis => trivial
                                         · exact ⟨⟨by simp [CanonValRel, decodeMinimalLE_empty_eq], hR1⟩, hAlt, hOut, hProps, hPre⟩
                                       · rcases hV1 with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
@@ -2948,7 +2949,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                           | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vOpaque _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vBigint _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
-                                          | vBool _ => trivial
+                                          | vBool _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vThis => trivial
                                         · exact ⟨⟨by simp [CanonValRel, hDec], hR1⟩, hAlt, hOut, hProps, hPre⟩
                                       · rcases hV1 with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
@@ -2956,7 +2957,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                           | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vOpaque _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vBigint _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
-                                          | vBool _ => trivial
+                                          | vBool _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                                           | vThis => trivial
                                         · exact ⟨⟨by simp [CanonValRel, hDec], hR1⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_SPLIT

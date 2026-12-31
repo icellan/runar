@@ -2248,6 +2248,251 @@ theorem parametricCtor_stateful_postGenesis_opReturn_acceptAgrees
   rw [runPostGenesisBytes_code_opReturn_state_eq _ stateTail initialStack hClean]
   exact hBase
 
+/-! ## Section 3b (Wave 97, Deep-#1 & Deep-#2): Tx-Bound `runBsvConsensusBytes` + `sdkGetLockingScript` Parametric Stateful Capstones
+
+Eliminates the `PushTxOracleConsistentFor` premise from universal parametric stateful
+constructor-splicing capstones by discharging it directly from `AuthBackendTxBound ecdsaVerify`
++ `EcdsaVerifySoundForTxHash`, and composes directly with `DeployedLockingScriptCapstone.sdkGetLockingScript`
++ `sdkSerializeState` under `runBsvConsensusBytes` (real `txBoundCheckSig`, post-Genesis `OP_RETURN`,
+numeric `MINIMALDATA`, `SIGHASH_FORKID`, BIP-146 `NULLFAIL`, BIP-147 `NULLDUMMY`). -/
+
+/-- **Wave 97 Capstone 1 (Single-Method Parametric Stateful `sdkGetLockingScript` → `runBsvConsensusBytes`, ZERO `PushTxOracleConsistentFor`, Deep-#1 & Deep-#2):**
+For ANY single-method stateful template `p` accepted by `parametricCtorStatefulLowSVerifiedB p = true`,
+ANY well-typed readonly constructor argument assignment `ctorArgs`, ANY spending transaction `tx`,
+ANY `ecdsaVerify` satisfying `AuthBackendTxBound` + `EcdsaVerifySoundForTxHash`, and ANY deployed
+locking script `deployedBytes` produced by `sdkGetLockingScript` from `sdkBuildCodeScript` +
+`sdkSerializeState fields lookupVal`:
+1. `splitTopLevelOpReturn deployedBytes = (codeBytes, some stateTail)` (clean state split),
+2. `checkMinimalDataBytes codeBytes.toList = true` (BIP-62 `MINIMALDATA`), AND
+3. `acceptAgrees` holds directly between `ANF.Eval.evalBindingsPS` and `runBsvConsensusBytes env deployedBytes initialStack`
+   (where `env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags` runs real `txBoundCheckSig`),
+   with **ZERO `PushTxOracleConsistentFor` hypothesis**! -/
+theorem parametricCtor_stateful_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (fields : List SdkStateField) (lookupVal : String → Option SdkStateVal)
+    (stateTail deployedBytes : ByteArray)
+    (p : ANFProgram) (m : ANFMethod)
+    (ctorArgs : Nat → PushVal)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hPG : flags.postGenesis = true)
+    (hForkId : ((pushTxFlagByte sp.flag) &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag)
+      (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPreKey : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hFieldsNe : fields ≠ [])
+    (hState : sdkSerializeState fields lookupVal = some stateTail)
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs none (some stateTail) = some deployedBytes)
+    (hVer : parametricCtorStatefulLowSVerifiedB p = true)
+    (hSingle : p.methods.filter (·.isPublic) = [m])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hEntry : StatefulEntryInv (bindReadonlyCtorProgram p ctorArgs) m
+      (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hSdkMatchesSpliced :
+      let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+      sdkBuildCodeScript artifact encodedCtorArgs none = some codeBytes)
+    (hClean :
+      let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+      codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hAligned :
+      let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+      let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      BsvConsensusLifting.BsvConsensusBytesAligned env codeBytes initialStack) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+    let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    splitTopLevelOpReturn deployedBytes = (codeBytes, some stateTail) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs) = true ∧
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS (bindReadonlyCtorProps p.properties ctorArgs)
+        (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+      (BsvConsensusLifting.runBsvConsensusBytes env deployedBytes initialStack) := by
+  dsimp only at hSdkMatchesSpliced hClean hAligned ⊢
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag) := by
+    rw [hPreKey]
+    exact (Bip143TxDerivation.pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) realPre
+      hForkId hEcdsa hTxBound hRealPre).1
+  have hBase := parametricCtor_stateful_splice_acceptAgrees_lowS p m ctorArgs Γ0 codePart sp
+    initialAnf initialStack hVer hSingle hSplit hValid hΓ0 hOracle hEntry
+  have hSplitEq := sdkGetLockingScript_withDerivedState_splits_codePart_and_state
+    artifact encodedCtorArgs none fields lookupVal _ stateTail deployedBytes
+    hFieldsNe hState hSdkMatchesSpliced hSdk hClean (fun _ h => by cases h)
+  have hStatePos := sdkSerializeState_size_pos fields lookupVal stateTail hFieldsNe hState
+  have hDepEq : deployedBytes =
+      ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree
+        (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)) ctorArgs).toArray ++
+      ByteArray.mk #[0x6a] ++ stateTail := by
+    unfold sdkGetLockingScript sdkGetCodePart at hSdk
+    simp only [hSdkMatchesSpliced, Bind.bind, Option.bind, hStatePos, ↓reduceIte, Option.some.injEq] at hSdk
+    exact hSdk.symm
+  have hRunEq : BsvConsensusLifting.runBsvConsensusBytes
+      (BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+      deployedBytes initialStack =
+      Pipeline.Soundness.runParsedBytes
+        (ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree
+          (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)) ctorArgs).toArray)
+        initialStack := by
+    conv => lhs; arg 2; rw [hDepEq]
+    exact BsvConsensusLifting.runBsvConsensusBytes_eq_runParsedBytes_of_aligned
+      (BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+      _ (some stateTail) initialStack hPG hClean hAligned
+  exact ⟨hSplitEq, hBase.2, by rw [hRunEq]; exact hBase.1⟩
+
+/-- **Wave 97 Capstone 2 (Multi-Method Parametric Stateful Dispatch `sdkGetLockingScript` → `runBsvConsensusBytes`, ZERO `PushTxOracleConsistentFor`, Deep-#1 & Deep-#2):**
+Composes universal multi-method parametric stateful dispatch (`parametricCtorStatefulDispatchLowSVerifiedB`)
+with `sdkGetLockingScript` + `sdkSerializeState` directly under `runBsvConsensusBytes`, eliminating
+`PushTxOracleConsistentFor` and proving BOTH selected-arm `acceptAgrees` AND out-of-range selector rejection! -/
+theorem parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (fields : List SdkStateField) (lookupVal : String → Option SdkStateVal)
+    (stateTail deployedBytes : ByteArray)
+    (p : ANFProgram) (ctorArgs : Nat → PushVal)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hPG : flags.postGenesis = true)
+    (hForkId : ((pushTxFlagByte sp.flag) &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag)
+      (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPreKey : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hFieldsNe : fields ≠ [])
+    (hState : sdkSerializeState fields lookupVal = some stateTail)
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs none (some stateTail) = some deployedBytes)
+    (hVer : parametricCtorStatefulDispatchLowSVerifiedB p = true)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hEntry : StatefulEntryInv (bindReadonlyCtorProgram p ctorArgs)
+      ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack)
+    (hSdkMatchesSpliced :
+      let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+        let sm := Lower.lowerMethod p.methods p.properties x
+        { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+      let templateOps := dispatchOps 0 pubStack
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+      sdkBuildCodeScript artifact encodedCtorArgs none = some codeBytes)
+    (hClean :
+      let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+        let sm := Lower.lowerMethod p.methods p.properties x
+        { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+      let templateOps := dispatchOps 0 pubStack
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+      codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hAligned :
+      let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+        let sm := Lower.lowerMethod p.methods p.properties x
+        { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+      let templateOps := dispatchOps 0 pubStack
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+      let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      BsvConsensusLifting.BsvConsensusBytesAligned env codeBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) :
+    let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+      let sm := Lower.lowerMethod p.methods p.properties x
+      { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+    let templateOps := dispatchOps 0 pubStack
+    let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+    let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    splitTopLevelOpReturn deployedBytes = (codeBytes, some stateTail) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs) = true ∧
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS (bindReadonlyCtorProps p.properties ctorArgs)
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (BsvConsensusLifting.runBsvConsensusBytes env deployedBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+    (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+      ∀ st : StackState,
+        BsvConsensusLifting.BsvConsensusBytesAligned env codeBytes
+          { st with stack := .vBigint badSel :: st.stack } →
+        scriptAccepts
+          (BsvConsensusLifting.runBsvConsensusBytes env deployedBytes
+            { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  dsimp only at hSdkMatchesSpliced hClean hAligned ⊢
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag) := by
+    rw [hPreKey]
+    exact (Bip143TxDerivation.pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) realPre
+      hForkId hEcdsa hTxBound hRealPre).1
+  have hBase := parametricCtor_statefulDispatch_splice_acceptAgrees_lowS p ctorArgs sel hSel
+    Γ0 codePart sp initialAnf initialStack hVer hValid hSplit hΓ0 hOracle hEntry
+  have hFuelVer : parametricCtorStatefulDispatchLowSFuelVerifiedB p = true := by
+    unfold parametricCtorStatefulDispatchLowSVerifiedB at hVer
+    unfold parametricCtorStatefulDispatchLowSFuelVerifiedB
+    cases hWF : WF.programIsWF p <;> simp [hWF] at hVer ⊢
+    cases hDist : distinctNamesPC (p.properties.map (·.name)) <;> simp [hDist] at hVer ⊢
+    cases hSup : allUnboundReadonlySupported p.properties <;> simp [hSup] at hVer ⊢
+    rcases hVer with ⟨⟨hLo, hHi⟩, ⟨⟨w, hwMem, hwPub, hwOk⟩, hAll⟩⟩
+    refine ⟨⟨hLo, hHi⟩, ⟨⟨w, hwMem, hwPub, ?_⟩, ?_⟩⟩
+    · unfold checkParametricStatefulMethodLowS at hwOk; exact (Bool.and_eq_true _ _ |>.mp hwOk).2
+    · intro x hx
+      rcases hAll x hx with hFalse | hX
+      · exact Or.inl hFalse
+      · right
+        unfold checkParametricStatefulDispatchArm at hX
+        unfold checkParametricStatefulDispatchArmFuel
+        cases hS : splitStatefulBody x.body with
+        | some _ => simp only [hS, checkParametricStatefulMethodLowS, Bool.and_eq_true] at hX ⊢; exact hX.2
+        | none => simp only [hS, checkParametricPublicMethod, Bool.and_eq_true] at hX ⊢; exact hX.2
+  have hSplitEq := sdkGetLockingScript_withDerivedState_splits_codePart_and_state
+    artifact encodedCtorArgs none fields lookupVal _ stateTail deployedBytes
+    hFieldsNe hState hSdkMatchesSpliced hSdk hClean (fun _ h => by cases h)
+  have hStatePos := sdkSerializeState_size_pos fields lookupVal stateTail hFieldsNe hState
+  let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+    let sm := Lower.lowerMethod p.methods p.properties x
+    { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+  let templateOps := dispatchOps 0 pubStack
+  let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+  have hDepEq : deployedBytes = codeBytes ++ ByteArray.mk #[0x6a] ++ stateTail := by
+    unfold sdkGetLockingScript sdkGetCodePart at hSdk
+    simp only [hSdkMatchesSpliced, Bind.bind, Option.bind, hStatePos, ↓reduceIte, Option.some.injEq] at hSdk
+    exact hSdk.symm
+  have hRunEq : BsvConsensusLifting.runBsvConsensusBytes
+      (BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+      deployedBytes { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } =
+      Pipeline.Soundness.runParsedBytes codeBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } := by
+    conv => lhs; arg 2; rw [hDepEq]
+    exact BsvConsensusLifting.runBsvConsensusBytes_eq_runParsedBytes_of_aligned
+      (BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+      codeBytes (some stateTail) _ hPG hClean hAligned
+  refine ⟨hSplitEq, hBase.2, by rw [hRunEq]; exact hBase.1, ?_⟩
+  intro badSel hBad st hBadAlign
+  have hBadEq : BsvConsensusLifting.runBsvConsensusBytes
+      (BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+      deployedBytes { st with stack := .vBigint badSel :: st.stack } =
+      Pipeline.Soundness.runParsedBytes codeBytes { st with stack := .vBigint badSel :: st.stack } := by
+    conv => lhs; arg 2; rw [hDepEq]
+    exact BsvConsensusLifting.runBsvConsensusBytes_eq_runParsedBytes_of_aligned
+      (BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+      codeBytes (some stateTail) _ hPG hClean hBadAlign
+  rw [hBadEq]
+  exact parametricCtor_statefulDispatch_splice_invalid_selector_rejects p ctorArgs badSel hBad st hFuelVer hValid
+
 /-! ## Section 4: Anti-Vacuity `#guard` Witness & Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 private def sampleUnboundWotsWallet : ANFProgram :=
@@ -2306,6 +2551,8 @@ private def sampleUnboundWotsWallet : ANFProgram :=
 #audit_axioms checkCleanStackParsed_canon_subst
 #audit_axioms parametricCtor_cf_splice_acceptAgreesClean
 #audit_axioms parametricCtor_stateful_postGenesis_opReturn_acceptAgrees
+#audit_axioms parametricCtor_stateful_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
+#audit_axioms parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
 
 end ParametricCtorComplete
 end CompSim
