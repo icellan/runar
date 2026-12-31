@@ -22,14 +22,14 @@ import static runar.lang.Builtins.verifyRabinSig;
  * and {@code examples/end2end-example/go/PriceBet.runar.go}. Demonstrates
  * the full Rúnar end-to-end flow with a Java SDK consumer.
  *
- * <p>Oracle replay note: The oracle signs only {@code num2bin(price, 8)}
- * — raw price bytes with no domain separation. Any valid oracle
- * signature for a given price can be reused across all PriceBet
- * contracts that share the same {@code oraclePubKey}. This is acceptable
- * when oracle attestations represent reusable global facts (e.g., "BTC
- * price at block N"). Production contracts requiring per-instance
- * isolation should include domain fields such as a contract ID, UTXO
- * outpoint, or expiry timestamp in the signed message.
+ * <p>Oracle replay note: The oracle signs only num2bin(price, 8) — raw price
+ * bytes with no domain separation. Any valid oracle signature for a given
+ * price can be reused across all PriceBet contracts that share the same
+ * {@code oraclePubKey}. The attestation says only "this price, under this key": it
+ * carries no block, timestamp or feed identifier, so it cannot say when or
+ * where the price was observed. A deployment that needs that scope must supply
+ * it, by how it manages the oracle key or by signing more fields (a contract ID,
+ * UTXO outpoint or expiry timestamp).
  */
 class PriceBet extends SmartContract {
 
