@@ -218,3 +218,26 @@ test "RFC 6979 canonical vector: priv=1, msg=\"Satoshi Nakamoto\" — nonce k an
     _ = try std.fmt.hexToBytes(&expected_der, "3045022100934b1ea10a4b3c1757e2b0c017d0b6143ce3c9a7e6a4a49860d7a6ab210ee3d802202442ce9d2b916064108014783e923ec36b49743e2ffa1c4496f01a512aafd9e5");
     try std.testing.expectEqualSlices(u8, &expected_der, der);
 }
+
+// F-1196: with key 1 the product r*d is r, so the vector above cannot see a
+// wrong key in s. This is the published secp256k1 vector for "Alan Turing"; k,
+// r and s were also computed with a separate plain-integer implementation of
+// RFC 6979 in Python (hashlib and hmac only).
+test "RFC 6979 vector: a full-size key, msg=\"Alan Turing\"" {
+    var priv: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&priv, "f8b8af8ce3c7cca5e300d33939540c10d45ce001b8f252bfbc57ba0342904181");
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("Alan Turing", &digest, .{});
+
+    var drbg = Rfc6979Drbg.init(priv, bits2octets(digest));
+    var expected_k: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected_k, "525a82b70e67874398067543fd84c83d30c175fdc45fdeee082fe13b1d7cfdf1");
+    try std.testing.expectEqualSlices(u8, &expected_k, &drbg.next().toBytes(.big));
+
+    var der_buf: [72]u8 = undefined;
+    const der = try signDigestLowSDer(priv, digest, &der_buf);
+    var expected_der: [70]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected_der, "30440220" ++ "7063ae83e7f62bbb171798131b4a0564b956930092b33b07b395615d9ec7e15c" ++
+        "0220" ++ "58dfcc1e00a35e1572f366ffe34ba0fc47db1e7189759b9fb233c5b05ab388ea");
+    try std.testing.expectEqualSlices(u8, &expected_der, der);
+}

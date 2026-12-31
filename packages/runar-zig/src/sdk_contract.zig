@@ -7418,7 +7418,7 @@ const N163 = struct {
             defer ns.deinit();
             std.debug.print("N-163: {s} with a wide operand returned count={any}\n", .{ what, ns.get("count") });
             return error.TestUnexpectedResult;
-        } else |_| {}
+        } else |err| try std.testing.expectEqual(error.ScriptNumberError, err);
     }
 };
 

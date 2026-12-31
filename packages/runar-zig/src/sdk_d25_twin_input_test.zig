@@ -162,6 +162,44 @@ fn hash256Hex(a: std.mem.Allocator, hex: []const u8) ![64]u8 {
     return sha256Hex(a, &once);
 }
 
+fn leHex(comptime T: type, v: T) [@sizeOf(T) * 2]u8 {
+    var b: [@sizeOf(T)]u8 = undefined;
+    std.mem.writeInt(T, &b, v, .little);
+    return std.fmt.bytesToHex(b, .lower);
+}
+
+/// The BIP-143 preimage of input 0, from the tx bytes alone. `mode` is
+/// ALL|FORKID (0x41) or SINGLE|FORKID (0x43).
+fn preimageByHand(a: std.mem.Allocator, h: []const u8, script_code: []const u8, sats: u64, mode: u32) ![]u8 {
+    var prevouts: std.ArrayListUnmanaged(u8) = .empty;
+    defer prevouts.deinit(a);
+    var sequences: std.ArrayListUnmanaged(u8) = .empty;
+    defer sequences.deinit(a);
+    var cur: usize = 4;
+    const n_in = varInt(h, &cur);
+    for (0..n_in) |_| {
+        try prevouts.appendSlice(a, h[cur * 2 ..][0..72]);
+        cur += 36;
+        const slen = varInt(h, &cur); // moves cur
+        cur += slen;
+        try sequences.appendSlice(a, h[cur * 2 ..][0..8]);
+        cur += 4;
+    }
+    const tx = parseTx(h);
+    const single = mode == 0x43;
+    const hash_prevouts = try hash256Hex(a, prevouts.items);
+    const hash_sequence = if (single) [_]u8{'0'} ** 64 else try hash256Hex(a, sequences.items);
+    const hash_outputs = try hash256Hex(a, if (single) tx.outputs[0].raw else tx.outputs_raw);
+    const n = script_code.len / 2;
+    const len_hex = if (n < 0xfd) try a.dupe(u8, &leHex(u8, @intCast(n))) else try std.mem.concat(a, u8, &.{ "fd", &leHex(u16, @intCast(n)) });
+    defer a.free(len_hex);
+    return std.mem.concat(a, u8, &.{
+        h[0..8],             &hash_prevouts,       &hash_sequence, prevouts.items[0..72], len_hex,
+        script_code,         &leHex(u64, sats),    sequences.items[0..8],
+        &hash_outputs,       h[h.len - 8 ..],      &leHex(u32, mode),
+    });
+}
+
 // ---------------------------------------------------------------------------
 // harness
 // ---------------------------------------------------------------------------
@@ -252,6 +290,10 @@ fn callAndCheck(
     defer a.free(pre.sig_hex);
     const p = pre.preimage_hex;
     try std.testing.expect(std.mem.indexOf(u8, tx.input0_unlock, p) != null);
+    // F-1196: that call is the SDK's own, so check it against BIP-143 by hand.
+    const by_hand = try preimageByHand(a, tx_hex, spent_script[@intCast((code_sep + 1) * 2)..], @intCast(spent_sats), want.mode);
+    defer a.free(by_hand);
+    try std.testing.expectEqualStrings(by_hand, p);
     // Its fields: sighash type, the spent outpoint, hashOutputs.
     var mode_le: [8]u8 = undefined;
     _ = try std.fmt.bufPrint(&mode_le, "{x:0>2}000000", .{want.mode});

@@ -163,7 +163,16 @@ test "continuation-satoshis (P1): inc() builds a 1000-sat continuation from addO
     try std.testing.expectEqual(@as(i64, 1000), outs[0].satoshis);
     // It is the contract's own continuation script (codePart + OP_RETURN + state),
     // not a P2PKH change output.
-    try std.testing.expect(std.mem.indexOf(u8, outs[0].script, "6a") != null);
+    // F-1196: the deployed script with count 1 in place of count 0. A search for
+    // "6a" passes on code bytes alone.
+    const deployed = try parseOutputs(allocator, txs[0]);
+    defer allocator.free(deployed);
+    const state_0 = "6a" ++ "0000000000000000";
+    const state_1 = "6a" ++ "0100000000000000";
+    try std.testing.expect(std.mem.endsWith(u8, deployed[0].script, state_0));
+    const want = try std.mem.concat(allocator, u8, &.{ deployed[0].script[0 .. deployed[0].script.len - state_0.len], state_1 });
+    defer allocator.free(want);
+    try std.testing.expectEqualStrings(want, outs[0].script);
 
     // The SDK tracks the continuation UTXO at its real 1000-sat value.
     const cu = contract.getCurrentUtxo().?;

@@ -304,9 +304,42 @@ test "LocalSigner signs and returns hex sig" {
     const subscript = "76a914" ++ "0000000000000000000000000000000000000000" ++ "88ac";
     const sig = try s.sign(allocator, minimal_tx, 0, subscript, 1000, null);
     defer allocator.free(sig);
-    try std.testing.expect(sig.len > 0);
     // Signature ends with sighash byte 0x41 (ALL|FORKID)
     try std.testing.expect(std.mem.endsWith(u8, sig, "41"));
+
+    // F-1196: and it verifies, with Zig's own ECDSA, over the BIP-143 digest
+    // built here by hand.
+    const h = struct {
+        fn hash256(comptime hex: []const u8) [32]u8 {
+            var raw: [hex.len / 2]u8 = undefined;
+            _ = std.fmt.hexToBytes(&raw, hex) catch unreachable;
+            var d: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(&raw, &d, .{});
+            std.crypto.hash.sha2.Sha256.hash(&d, &d, .{});
+            return d;
+        }
+    };
+    var pre: std.ArrayListUnmanaged(u8) = .empty;
+    defer pre.deinit(allocator);
+    try pre.appendSlice(allocator, &[_]u8{ 1, 0, 0, 0 }); // version
+    try pre.appendSlice(allocator, &h.hash256("11" ** 32 ++ "00000000")); // hashPrevouts
+    try pre.appendSlice(allocator, &h.hash256("ffffffff")); // hashSequence
+    try pre.appendSlice(allocator, &([_]u8{0x11} ** 32 ++ [_]u8{0} ** 4)); // outpoint
+    try pre.appendSlice(allocator, &([_]u8{ 25, 0x76, 0xa9, 0x14 } ++ [_]u8{0} ** 20 ++ [_]u8{ 0x88, 0xac })); // scriptCode
+    try pre.appendSlice(allocator, &[_]u8{ 0xe8, 3, 0, 0, 0, 0, 0, 0 }); // value 1000
+    try pre.appendSlice(allocator, &[_]u8{0xff} ** 4); // nSequence
+    try pre.appendSlice(allocator, &h.hash256("e803000000000000" ++ "0151")); // hashOutputs
+    try pre.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0, 0x41, 0, 0, 0 }); // nLockTime, type
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(pre.items, &digest, .{});
+    std.crypto.hash.sha2.Sha256.hash(&digest, &digest, .{});
+
+    const Ecdsa = std.crypto.sign.ecdsa.EcdsaSecp256k1Sha256;
+    var der: [72]u8 = undefined;
+    const der_bytes = try std.fmt.hexToBytes(&der, sig[0 .. sig.len - 2]);
+    var sec1: [33]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&sec1, pub_key);
+    try (try Ecdsa.Signature.fromDer(der_bytes)).verifyPrehashed(digest, try Ecdsa.PublicKey.fromSec1(&sec1));
 }
 
 // F-040: an empty subscript (what WoC's getUtxos used to return) is the

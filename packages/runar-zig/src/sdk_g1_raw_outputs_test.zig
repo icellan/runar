@@ -171,7 +171,16 @@ test "G1 (P1): sendToScript builds [raw(1000)][state(0)][change] in source order
     // [1] state continuation: 0 sats, codePart + OP_RETURN (6a) + serialized count.
     try std.testing.expectEqual(@as(i64, 0), outs[1].satoshis);
     try std.testing.expect(!std.mem.eql(u8, outs[1].script, RAW_SCRIPT));
-    try std.testing.expect(std.mem.indexOf(u8, outs[1].script, "6a") != null);
+    // F-1196: the deployed script with count 1 in place of count 0. A search for
+    // "6a" passes on code bytes alone.
+    const deployed = try parseOutputs(allocator, txs[0]);
+    defer allocator.free(deployed);
+    const state_0 = "6a" ++ "0000000000000000";
+    const state_1 = "6a" ++ "0100000000000000";
+    try std.testing.expect(std.mem.endsWith(u8, deployed[0].script, state_0));
+    const want = try std.mem.concat(allocator, u8, &.{ deployed[0].script[0 .. deployed[0].script.len - state_0.len], state_1 });
+    defer allocator.free(want);
+    try std.testing.expectEqualStrings(want, outs[1].script);
 
     // The SDK tracks the continuation at its REAL index (1) and real 0-sats value.
     const cu = contract.getCurrentUtxo().?;

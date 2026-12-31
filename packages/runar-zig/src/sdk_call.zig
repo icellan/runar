@@ -464,33 +464,90 @@ test "buildCallTransaction keeps exact-cover (change == 0) as an omit (issue #11
     // exactly 0. Fee is deterministic here: one input with a 1-byte unlocking
     // script "51" → input0_size = 32+4+1+1+4 = 42; one 1-byte continuation
     // output "51" → 8+1+1 = 10; no change output (null address). estimated_size
-    // = 10 + 42 + 10 = 62; fee = (62*100 + 999) / 1000 = 7. With new_satoshis
-    // 1000 and a 1007-sat input, change = 1007 - 1000 - 7 = 0. The change < 0
+    // = 10 + 42 + 10 = 62; at 1000 sat/KB the fee is 62. With new_satoshis
+    // 1000 and a 1062-sat input, change = 1062 - 1000 - 62 = 0. The change < 0
     // guard MUST NOT fire on this path — it stays an omit (change_amount == 0),
     // matching the continuation covenant that hashes [continuation] only when
     // change is exactly 0.
-    const contract_utxo = types.UTXO{
-        .txid = "aa" ** 32,
-        .output_index = 0,
-        .satoshis = 1007,
-        .script = "5100",
-    };
+    //
+    // F-1196: `change_amount` reports a negative change as 0 too, so the case
+    // with one more satoshi is what pins the fee from above.
+    for ([_]i64{ 0, 1 }) |surplus| {
+        var result = try buildCallTransaction(
+            allocator,
+            .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 1062 + surplus, .script = "5100" },
+            "51", // 1-byte unlocking script
+            "51", // 1-byte continuation locking script
+            1000, // new_satoshis
+            null, // no change address → no change output
+            &.{},
+            1000,
+            null,
+        );
+        defer result.deinit(allocator);
 
+        try std.testing.expectEqual(surplus, result.change_amount);
+        var tx = try parseTxHex(allocator, result.tx_hex);
+        defer tx.deinit(allocator);
+        try std.testing.expectEqual(@as(usize, 1), tx.outputs.len);
+        try std.testing.expectEqual(@as(i64, 1000), tx.outputs[0].satoshis);
+    }
+}
+
+fn parseTxHex(allocator: std.mem.Allocator, tx_hex: []const u8) !bsvz.transaction.Transaction {
+    const raw = try bsvz.primitives.hex.decode(allocator, tx_hex);
+    defer allocator.free(raw);
+    return bsvz.transaction.Transaction.parse(allocator, raw);
+}
+
+// F-1196: the full layout. The covenant hashes the outputs in this order, and
+// the extra contract input comes before the funding inputs.
+//
+// Proves: count, order, scripts and amounts of the inputs and outputs, and the
+// exact change. Does NOT prove: that the covenant accepts them.
+test "buildCallTransaction places data outputs, extra contract inputs and change (F-1196)" {
+    const allocator = std.testing.allocator;
+    const change_script = "76a914" ++ "cd" ** 20 ++ "88ac";
+    const opts = CallBuildOptions{
+        .data_outputs = &.{.{ .satoshis = 3, .script = "6a" }},
+        .additional_contract_inputs = &.{.{
+            .utxo = .{ .txid = "bb" ** 32, .output_index = 1, .satoshis = 2000, .script = "5100" },
+            .unlocking_script = "5151",
+        }},
+    };
     var result = try buildCallTransaction(
         allocator,
-        contract_utxo,
-        "51", // 1-byte unlocking script
-        "51", // 1-byte continuation locking script
-        1000, // new_satoshis
-        null, // no change address → no change output
-        &.{},
-        100,
-        null,
+        .{ .txid = "aa" ** 32, .output_index = 0, .satoshis = 1000, .script = "5100" },
+        "51",
+        "52",
+        2500,
+        "cd" ** 20,
+        &.{.{ .txid = "cc" ** 32, .output_index = 2, .satoshis = 5000, .script = change_script }},
+        1000,
+        &opts,
     );
     defer result.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), result.input_count);
 
-    try std.testing.expect(result.tx_hex.len > 0);
-    try std.testing.expectEqual(@as(i64, 0), result.change_amount);
+    var tx = try parseTxHex(allocator, result.tx_hex);
+    defer tx.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), tx.inputs.len);
+    for (tx.inputs, [_]u8{ 0xaa, 0xbb, 0xcc }, [_][]const u8{ "\x51", "\x51\x51", "" }, 0..) |in, txid_byte, unlock, i| {
+        try std.testing.expectEqual(txid_byte, in.previous_outpoint.txid.bytes[0]);
+        try std.testing.expectEqual(@as(u32, @intCast(i)), in.previous_outpoint.index);
+        try std.testing.expectEqualSlices(u8, unlock, in.unlocking_script.bytes);
+    }
+
+    // 10 + inputs (42 + 43 + 148) + outputs (10 + 10 + 34) = 297 bytes, so 297
+    // satoshis at 1000 sat/KB; 8000 - 2500 - 3 - 297 = 5200.
+    var p2pkh: [25]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&p2pkh, change_script);
+    try std.testing.expectEqual(@as(i64, 5200), result.change_amount);
+    try std.testing.expectEqual(@as(usize, 3), tx.outputs.len);
+    for (tx.outputs, [_]i64{ 2500, 3, 5200 }, [_][]const u8{ "\x52", "\x6a", &p2pkh }) |out, sats, script| {
+        try std.testing.expectEqual(sats, out.satoshis);
+        try std.testing.expectEqualSlices(u8, script, out.locking_script.bytes);
+    }
 }
 
 // F-0392: a pubkey hash given as the change address pays the same change

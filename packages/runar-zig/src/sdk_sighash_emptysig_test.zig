@@ -92,7 +92,7 @@ test "SDK sighash: default (0x41) == unparameterised computeOpPushTx" {
     try std.testing.expectEqual(@as(u8, 0x41), preimageSigHashByte(d.preimage_hex));
 }
 
-test "SDK sighash: SINGLE(0x43) and ANYONECANPAY(0xC1) carry the flag + diverge from default" {
+test "SDK sighash: SINGLE(0x43) and ANYONECANPAY(0xC1) carry the flag + zero their BIP-143 fields" {
     const a = std.testing.allocator;
     var base = try oppushtx.computeOpPushTxWithSigHash(a, test_tx_hex, 0, test_subscript, 1000, -1, 0x41);
     defer base.deinit(a);
@@ -102,8 +102,15 @@ test "SDK sighash: SINGLE(0x43) and ANYONECANPAY(0xC1) carry the flag + diverge 
         defer r.deinit(a);
         try std.testing.expectEqual(@as(u8, flag), sigTrailingByte(r.sig_hex));
         try std.testing.expectEqual(@as(u8, flag), preimageSigHashByte(r.preimage_hex));
-        // The preimage must differ from ALL|FORKID (zeroed BIP-143 fields).
-        try std.testing.expect(!std.mem.eql(u8, r.preimage_hex, base.preimage_hex));
+        // F-1196: the ALL|FORKID preimage with exactly these fields zeroed.
+        // hashPrevouts is bytes 4-36, hashSequence 36-68. The tx has one input
+        // and one output, so hashOutputs does not change.
+        const want = try a.dupe(u8, base.preimage_hex);
+        defer a.free(want);
+        const zero_from: usize = if (flag == 0x43) 36 else 4;
+        @memset(want[zero_from * 2 .. 68 * 2], '0');
+        _ = try std.fmt.bufPrint(want[want.len - 8 .. want.len - 6], "{x:0>2}", .{@as(u8, flag)});
+        try std.testing.expectEqualStrings(want, r.preimage_hex);
     }
 }
 
