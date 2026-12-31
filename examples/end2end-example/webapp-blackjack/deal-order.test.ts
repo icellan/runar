@@ -82,7 +82,7 @@ describe('F-0077 blackjack dealt-card order', () => {
 
   it('flags an honest-shaped hit round whose committed deck had two cards swapped', () => {
     const tampered = deck.slice();
-    [tampered[4], tampered[5]] = [tampered[5], tampered[4]];
+    [tampered[4], tampered[5]] = [tampered[5]!, tampered[4]!];
     const audit = {
       deckOrder: tampered,
       players: [{ name: 'P1', hand: [deck[0], deck[1], deck[4]] }],
