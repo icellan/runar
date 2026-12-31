@@ -158,6 +158,7 @@ describe('F-0901: abi.methods[].bindingVariant in all seven compilers', () => {
       const got = compile(readFileSync(src, 'utf8'), { fileName: src }).artifact!;
       expect(got.script).toBe(artifact.script);
       expect(got.abi).toEqual(artifact.abi);
+      expect(validateArtifact(artifact)).toMatchObject({ valid: true });
     });
     for (const tier of TIERS.filter((t) => t.cmd !== null)) {
       it(`${tier.id}: ${name} has the recorded ABI and script`, () => {
