@@ -26,7 +26,7 @@
  *   - pubKey: 33-byte compressed ECDSA public key
  *
  * ## Script Size
- *   ~10 KB — dominated by the inline WOTS+ verification logic.
+ *   ~20 KB — dominated by the inline WOTS+ verification logic.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -100,10 +100,10 @@ describe('PostQuantumWallet', () => {
     expect(artifact.script.length).toBeGreaterThan(0);
   });
 
-  it('should produce a script of approximately 10 KB', () => {
+  it('should produce a script of approximately 20 KB', () => {
     const artifact = compileContract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts');
     const scriptBytes = artifact.script.length / 2;
-    // WOTS+ scripts are typically ~10 KB
+    // WOTS+ scripts are typically ~20 KB
     expect(scriptBytes).toBeGreaterThan(5000);
     expect(scriptBytes).toBeLessThan(50000);
   });
@@ -153,7 +153,7 @@ describe('PostQuantumWallet', () => {
   });
 
   // The three tests below broadcast a real spending transaction, so the node
-  // executes the ~10 KB locking script. They prove the compiled verifyWOTS
+  // executes the ~20 KB locking script. They prove the compiled verifyWOTS
   // accepts an honest signature and refuses the two forgeries tried here.
   // They do not prove WOTS+ is unforgeable in general, and the signer is this
   // suite's own helpers/crypto.ts, not an independent implementation.

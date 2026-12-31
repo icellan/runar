@@ -40,7 +40,7 @@ module RubyLsp
 
         # Post-quantum signature verification
         'verify_wots' => '`verify_wots(msg, sig, pub_key) -> Boolean` — Verify a WOTS+ ' \
-          'one-time signature (~10 KB compiled script). Experimental post-quantum primitive.',
+          'one-time signature (~20 KB compiled script). Experimental post-quantum primitive.',
         'verify_slh_dsa_sha2_128s' => '`verify_slh_dsa_sha2_128s(msg, sig, pub_key) -> Boolean`' \
           ' — Verify an SLH-DSA-SHA2-128s signature (FIPS 205). Experimental post-quantum.',
         'verify_slh_dsa_sha2_128f' => '`verify_slh_dsa_sha2_128f(msg, sig, pub_key) -> Boolean`' \

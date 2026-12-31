@@ -63,7 +63,7 @@ describe('F-1213: the statements the use limits cite exist', () => {
   });
 
   // Review round 2: the sizes are checked against compiled artifacts and the committed baseline, not
-  // against the companions' own (stale) "~10 KB" header text.
+  // against the companions' own "~20 KB" header text.
   it('the script sizes in the note match the compiled companions and the size baseline', () => {
     const sizes = JSON.parse(read('conformance/script-size-baseline.json')).fixtures as Record<string, number>;
     const compiled = (file: string, name: string, off: boolean) =>
