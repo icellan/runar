@@ -17,9 +17,9 @@ import {
  * ECDSA signatures over the real spend preimage and real Rabin attestations.
  * The per-language suites beside each source run native code or the
  * interpreter; none of them executes the locking script, its method dispatch
- * or the unlocking argument order (F-1129).
+ * or the unlocking argument order (F-1129, F-1164).
  *
- * Proves, for each listed source: the winner's signature alone settles
+ * Proves, for each of the nine sources: the winner's signature alone settles
  * above, below and at the strike; the loser's alone does not; the oracle
  * attestation is bound to the submitted price and to 0 <= padding < 65536;
  * cancel needs both signatures. Does not prove: anything about outputs (the
@@ -34,6 +34,7 @@ const VARIANTS: readonly string[] = [
   'go/PriceBet.runar.go',
   'rust/PriceBet.runar.rs',
   'python/PriceBet.runar.py',
+  'zig/PriceBet.runar.zig',
   'ruby/PriceBet.runar.rb',
   'java/src/main/java/runar/end2end/PriceBet.runar.java',
 ];
