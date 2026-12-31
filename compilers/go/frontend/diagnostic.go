@@ -295,6 +295,21 @@ const GoLineBreakMsg = "Go ends the statement at the line break before this toke
 // F-0717: two statements on one line of .runar.go without a `;` between them.
 const GoGluedStatementsMsg = "expected ';' or a line break between statements"
 
+// F-0717: a `return` in .runar.go with its value on a later line.
+const GoReturnLineBreakMsg = "Go ends the return statement at the line break: put the value on the same line as return"
+
+// F-0793: a `const` declaration inside a .runar.go method.
+const GoLocalConstMsg = "const is not supported in a .runar.go method: declare the value with := or var"
+
+// F-0038: `var ( ... )` inside a .runar.go method.
+const GoVarGroupMsg = "var ( ... ) is not supported in a .runar.go method: write one var statement per name"
+
+// F-0717: a `,` before the closing `)` or `]` in .runar.sol. Solidity refuses it.
+const SolTrailingCommaMsg = "a trailing comma is not allowed in .runar.sol"
+
+// F-0793: `for (let i = ...`, `for (let int i = ...` or `for (const i = ...` in .runar.sol.
+const SolForTypeMsg = "declare the loop variable with its type, as in for (int i = 0; ...)"
+
 // PyNoneValueMsg is X-0014's refusal of `None` used as a value in .runar.py
 // (`fee = None`, `f(None)`, `return None`, `x == None`, a property `= None`).
 // Rúnar has no null value; mapping `None` to 0 turned

@@ -124,7 +124,7 @@ for (int i = 0; i < 5; i++) {
 }
 ```
 
-The update clause must be `i++`, `++i`, `i--` or `--i`. Any other step, for example `i += 1` or `i += 2`, is an error.
+Declare the loop variable with its type, without `let`. The update clause must be `i++`, `++i`, `i--` or `--i`. Any other step, for example `i += 1` or `i += 2`, is an error.
 
 ### Operators
 

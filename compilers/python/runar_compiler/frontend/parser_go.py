@@ -29,6 +29,9 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     GO_GLUED_STATEMENTS,
     GO_LINE_BREAK,
+    GO_LOCAL_CONST,
+    GO_RETURN_LINE_BREAK,
+    GO_VAR_GROUP,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     go_bare_string_literal_message,
@@ -996,16 +999,38 @@ class _GoParser:
                             j += 1
             i += 1
 
+    def _check_line_breaks(self) -> None:
+        """F-0717: refuse a line that starts by continuing the line above, and a
+        statement on the line of the ``}`` before it. F-0793, F-0038: refuse
+        ``const`` and ``var (`` inside a method."""
+        depth = 0
+        for i in range(1, len(self.tokens)):
+            before, tok = self.tokens[i - 1], self.tokens[i]
+            word = tok.kind == TOK_IDENT
+            message = None
+            if (
+                before.inserted and i > 1 and self.tokens[i - 2].kind == TOK_IDENT
+                and self.tokens[i - 2].value == "return" and tok.kind not in (TOK_RBRACE, TOK_EOF)
+            ):
+                message = GO_RETURN_LINE_BREAK
+            elif before.inserted and tok.kind in (
+                TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_AMP, TOK_CARET, TOK_LPAREN, TOK_LBRACKET,
+            ):
+                message = GO_LINE_BREAK
+            elif depth > 0 and word and tok.value == "const":
+                message = GO_LOCAL_CONST
+            elif depth > 0 and before.kind == TOK_IDENT and before.value == "var" and tok.kind == TOK_LPAREN:
+                message = GO_VAR_GROUP
+            elif before.kind == TOK_RBRACE and word and tok.value != "else":
+                message = GO_GLUED_STATEMENTS
+            if message is not None:
+                self.errors.append(lex_error(message, self.file_name, tok.line, tok.col))
+            depth += (tok.kind == TOK_LBRACE) - (tok.kind == TOK_RBRACE)
+
     def parse_file(self) -> ContractNode | None:
         """Parse a complete Go source file and extract the contract."""
         self._check_package_scope_predeclared()
-        # F-0717: a statement that starts, after a line break, with a token that
-        # could continue the line above.
-        for before, tok in zip(self.tokens, self.tokens[1:]):
-            if before.inserted and tok.kind in (
-                TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_AMP, TOK_CARET, TOK_LPAREN, TOK_LBRACKET,
-            ):
-                self.errors.append(lex_error(GO_LINE_BREAK, self.file_name, tok.line, tok.col))
+        self._check_line_breaks()
         self.skip_semicolons()
 
         # Skip 'package' declaration
@@ -1846,13 +1871,10 @@ class _GoParser:
         if self.check_ident("return"):
             return self._parse_return(location)
 
-        # var declaration: var name Type = expr
-        if self.check_ident("var"):
+        # var declaration: var name Type = expr. A ``const`` was refused by
+        # _check_line_breaks and is read as a ``var``.
+        if self.check_ident("var") or self.check_ident("const"):
             return self._parse_var_decl(location)
-
-        # const declaration: const name = expr (or const name Type = expr)
-        if self.check_ident("const"):
-            return self._parse_const_decl(location)
 
         # Expression statement, assignment, short variable declaration, or inc/dec
         return self._parse_expr_statement(location)
@@ -1988,7 +2010,7 @@ class _GoParser:
         return ReturnStmt(value=value, source_location=loc)
 
     def _parse_var_decl(self, loc: SourceLocation) -> Statement:
-        self.expect_ident("var")
+        self.advance()  # var
         name_tok = self.expect(TOK_IDENT)
         self._check_receiver_shadow(name_tok)
         var_name = self.declare(name_tok.value)
@@ -2015,28 +2037,6 @@ class _GoParser:
             name=var_name,
             type=type_node,
             mutable=True,
-            init=init,
-            source_location=loc,
-        )
-
-    def _parse_const_decl(self, loc: SourceLocation) -> Statement:
-        self.expect_ident("const")
-        name_tok = self.expect(TOK_IDENT)
-        self._check_receiver_shadow(name_tok)
-        var_name = self.declare(name_tok.value)
-
-        type_node: TypeNode | None = None
-        if not self.check(TOK_ASSIGN):
-            type_node = self.parse_type()
-
-        self.expect(TOK_ASSIGN)
-        init = self._parse_expression()
-
-        self.match(TOK_SEMICOLON)
-        return VariableDeclStmt(
-            name=var_name,
-            type=type_node,
-            mutable=False,
             init=init,
             source_location=loc,
         )

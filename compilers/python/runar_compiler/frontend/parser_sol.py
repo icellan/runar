@@ -24,8 +24,10 @@ from runar_compiler.frontend.input_limits import NestingCounter, assert_ast_nest
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     OUTSIDE_CONTRACT,
+    SOL_FOR_TYPE,
     SOL_REQUIRE_ARGS,
     SOL_SECOND_VISIBILITY,
+    SOL_TRAILING_COMMA,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -406,7 +408,17 @@ class _SolParser:
 
     # -- Contract parsing ----------------------------------------------------
 
+    def _check_tokens(self) -> None:
+        """F-0717, F-0793: refuse a trailing comma and a ``for`` header without a type."""
+        for i in range(1, len(self.tokens)):
+            prev, tok = self.tokens[i - 1], self.tokens[i]
+            if prev.kind == TOK_COMMA and tok.kind in (TOK_RPAREN, TOK_RBRACKET):
+                self.errors.append(lex_error(SOL_TRAILING_COMMA, self.file_name, tok.line, tok.col))
+            elif prev.kind == TOK_LPAREN and i > 1 and self.tokens[i - 2].value == "for" and tok.value in ("let", "const"):
+                self.errors.append(lex_error(SOL_FOR_TYPE, self.file_name, tok.line, tok.col))
+
     def parse_contract(self) -> ContractNode:
+        self._check_tokens()
         # Skip pragma
         if self.check_ident("pragma"):
             while not self.check(TOK_SEMICOLON) and not self.check(TOK_EOF):

@@ -18,7 +18,7 @@ import type {
   BinaryOp,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, SOL_FOR_TYPE, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, SOL_TRAILING_COMMA, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -259,7 +259,21 @@ class SolParser {
     return { file: this.file, line: t.line, column: t.column };
   }
 
+  /** F-0717, F-0793: refuse a trailing comma and a `for` header without a type. */
+  private checkTokens(): void {
+    this.tokens.forEach((t, i) => {
+      const prev = this.tokens[i - 1]?.type;
+      const refused = prev === ',' && (t.type === ')' || t.type === ']') ? SOL_TRAILING_COMMA
+        : prev === '(' && this.tokens[i - 2]?.type === 'for' && (t.type === 'let' || t.value === 'const') ? SOL_FOR_TYPE
+        : undefined;
+      if (refused !== undefined) {
+        this.errors.push(makeDiagnostic(refused, 'error', { file: this.file, line: t.line, column: t.column }));
+      }
+    });
+  }
+
   parse(): ParseResult {
+    this.checkTokens();
     // Skip pragma
     if (this.peek().type === 'pragma') {
       while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();

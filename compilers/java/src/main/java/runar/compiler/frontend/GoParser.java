@@ -107,8 +107,6 @@ public final class GoParser {
         ContractNode contract = SourceNesting.guard(state::parseFile, ParseException::new);
         String collision = state.idents.message();
         if (contract != null && collision != null) state.errors.add(collision);
-        // F-0793: a `const` local cannot be reassigned.
-        state.errors.addAll(ConstReassign.check(contract, state.constDecls, filename));
         if (contract == null) {
             if (state.errors.isEmpty()) {
                 throw new ParseException(GO_NO_CONTRACT_MESSAGE);
@@ -962,9 +960,6 @@ public final class GoParser {
         java.util.regex.Pattern.compile("[ \t][A-Za-z0-9_| \t]*");
 
     private static final class ParserState {
-        /** The `const` locals, by identity, for ConstReassign (F-0793). */
-        final java.util.Set<VariableDeclStatement> constDecls =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         final String fileName;
         final List<Token> tokens;
         int pos = 0;
@@ -1150,19 +1145,40 @@ public final class GoParser {
             }
         }
 
+        /**
+         * F-0717: refuse a line that starts by continuing the line above, and
+         * a statement on the line of the {@code }} before it. F-0793, F-0038:
+         * refuse {@code const} and {@code var (} inside a method.
+         */
+        void checkLineBreaks() {
+            int depth = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                Token before = tokens.get(i - 1);
+                Token tok = tokens.get(i);
+                boolean word = tok.kind == Tok.IDENT;
+                String message = null;
+                if (before.inserted && i > 1 && tokens.get(i - 2).kind == Tok.IDENT
+                    && tokens.get(i - 2).value.equals("return") && tok.kind != Tok.RBRACE && tok.kind != Tok.EOF) {
+                    message = LexDiag.GO_RETURN_LINE_BREAK;
+                } else if (before.inserted && List.of(Tok.PLUS, Tok.MINUS, Tok.STAR, Tok.AMP, Tok.CARET,
+                    Tok.LPAREN, Tok.LBRACKET).contains(tok.kind)) {
+                    message = LexDiag.GO_LINE_BREAK;
+                } else if (depth > 0 && word && tok.value.equals("const")) {
+                    message = LexDiag.GO_LOCAL_CONST;
+                } else if (depth > 0 && before.kind == Tok.IDENT && before.value.equals("var") && tok.kind == Tok.LPAREN) {
+                    message = LexDiag.GO_VAR_GROUP;
+                } else if (before.kind == Tok.RBRACE && word && !tok.value.equals("else")) {
+                    message = LexDiag.GO_GLUED_STATEMENTS;
+                }
+                if (message != null) addError(LexDiag.at(fileName, tok.line, tok.col, message));
+                if (tok.kind == Tok.LBRACE) depth++;
+                else if (tok.kind == Tok.RBRACE) depth--;
+            }
+        }
+
         ContractNode parseFile() {
             checkPackageScopePredeclared();
-            // F-0717: a statement that starts, after a line break, with a
-            // token that could continue the line above.
-            for (int i = 1; i < tokens.size(); i++) {
-                Token tok = tokens.get(i);
-                if (!tokens.get(i - 1).inserted) continue;
-                switch (tok.kind) {
-                    case PLUS, MINUS, STAR, AMP, CARET, LPAREN, LBRACKET ->
-                        addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.GO_LINE_BREAK));
-                    default -> { }
-                }
-            }
+            checkLineBreaks();
             skipSemicolons();
             if (matchIdent("package")) {
                 expect(Tok.IDENT);
@@ -2043,8 +2059,8 @@ public final class GoParser {
             if (checkIdent("if")) return parseIf(location);
             if (checkIdent("for")) return parseFor(location);
             if (checkIdent("return")) return parseReturn(location);
-            if (checkIdent("var")) return parseVarDecl(location);
-            if (checkIdent("const")) return parseConstDecl(location);
+            // A `const` was refused by checkLineBreaks and is read as a `var`.
+            if (checkIdent("var") || checkIdent("const")) return parseVarDecl(location);
             return parseExprStatement(location, true);
         }
 
@@ -2145,7 +2161,7 @@ public final class GoParser {
         }
 
         Statement parseVarDecl(SourceLocation loc) {
-            expectIdent("var");
+            advance(); // var
             Token nameTok = expect(Tok.IDENT);
             checkReceiverShadow(nameTok);
             String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
@@ -2165,24 +2181,6 @@ public final class GoParser {
 
             match(Tok.SEMICOLON);
             return new VariableDeclStatement(varName, typeNode, init, loc);
-        }
-
-        Statement parseConstDecl(SourceLocation loc) {
-            expectIdent("const");
-            Token nameTok = expect(Tok.IDENT);
-            checkReceiverShadow(nameTok);
-            String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
-
-            TypeNode typeNode = null;
-            if (!check(Tok.ASSIGN)) typeNode = parseType();
-
-            expect(Tok.ASSIGN);
-            Expression init = parseExpression();
-
-            match(Tok.SEMICOLON);
-            VariableDeclStatement decl = new VariableDeclStatement(varName, typeNode, init, loc);
-            constDecls.add(decl);
-            return decl;
         }
 
         Statement parseExprStatement(SourceLocation loc, boolean consumeSemis) {

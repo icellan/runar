@@ -95,6 +95,7 @@ public final class SolParser {
         if (!lex.isEmpty()) throw new ParseException(String.join("; ", lex));
         p.pos = 0;
         // F-213: measures (A) and (B) — before the recursive prop rewrite.
+        p.checkTokens();
         ContractNode contract = SourceNesting.guard(p::parseContract, ParseException::new);
         rewriteContractProps(contract);
         if (!p.errors.isEmpty()) {
@@ -560,6 +561,20 @@ public final class SolParser {
         }
 
         // ---- Contract parsing -----------------------------------------
+
+        /** F-0717, F-0793: refuse a trailing comma and a {@code for} header without a type. */
+        void checkTokens() {
+            for (int i = 1; i < tokens.size(); i++) {
+                Token prev = tokens.get(i - 1);
+                Token tok = tokens.get(i);
+                if (prev.kind == TOK_COMMA && (tok.kind == TOK_RPAREN || tok.kind == TOK_RBRACKET)) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.SOL_TRAILING_COMMA));
+                } else if (i > 1 && prev.kind == TOK_LPAREN && "for".equals(tokens.get(i - 2).value)
+                    && ("let".equals(tok.value) || "const".equals(tok.value))) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.SOL_FOR_TYPE));
+                }
+            }
+        }
 
         ContractNode parseContract() throws ParseException {
             // Skip pragma

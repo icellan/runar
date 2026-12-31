@@ -34,6 +34,7 @@ func parseSolSurface(source []byte, fileName string) *ParseResult {
 	p.tokens = tokens
 	p.pos = 0
 
+	p.checkTokens()
 	contract, err := p.parseContract()
 	if err != nil {
 		return &ParseResult{Errors: []Diagnostic{{Message: err.Error(), Severity: SeverityError}}}
@@ -42,6 +43,21 @@ func parseSolSurface(source []byte, fileName string) *ParseResult {
 		return &ParseResult{Contract: contract, Errors: p.errors}
 	}
 	return &ParseResult{Contract: contract}
+}
+
+// checkTokens refuses a trailing comma (F-0717) and a `for` header without a
+// type (F-0793).
+func (p *solParser) checkTokens() {
+	for i := 1; i < len(p.tokens); i++ {
+		prev, t := p.tokens[i-1], p.tokens[i]
+		if prev.kind == solTokComma && (t.kind == solTokRParen || t.kind == solTokRBracket) {
+			p.errors = append(p.errors, lexDiag(SolTrailingCommaMsg, p.fileName, t.line, t.col))
+		}
+		if i > 1 && p.tokens[i-2].kind == solTokIdent && p.tokens[i-2].value == "for" && prev.kind == solTokLParen &&
+			t.kind == solTokIdent && (t.value == "let" || t.value == "const") {
+			p.errors = append(p.errors, lexDiag(SolForTypeMsg, p.fileName, t.line, t.col))
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

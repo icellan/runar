@@ -116,12 +116,12 @@ describe('F-0548: .runar.zig @mod is floored', () => {
 
   // A copied divisor triples the tree per level, so a refused one must not be
   // copied: 3^60 nodes would hang the compiler or exhaust its memory.
-  it('refuses 60 @mods nested in the divisor within 10 seconds per tier', () => {
+  it('refuses 60 @mods nested in the divisor before the tier timeout', () => {
     const nested = (depth: number): string => (depth === 0 ? 'b' : `@mod(a, ${nested(depth - 1)})`);
     const path = join(dir, 'Divisor.runar.zig');
     writeFileSync(path, source(nested(60)));
     for (const tier of TIERS) {
-      const p = spawnSync(tier.cmd!, [...tier.prefix, ...tier.argsFor(path)], { cwd: tier.cwd, encoding: 'utf8', timeout: 10_000 });
+      const p = spawnSync(tier.cmd!, [...tier.prefix, ...tier.argsFor(path)], { cwd: tier.cwd, encoding: 'utf8', timeout: tier.timeoutMs });
       expect(p.error, tier.id).toBeUndefined();
       expect(p.status, tier.id).not.toBe(0);
       expect(p.stdout + p.stderr, tier.id).toContain('the divisor of @mod must not contain a call or another @mod');

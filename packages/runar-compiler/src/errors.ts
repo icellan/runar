@@ -339,6 +339,21 @@ export const GO_LINE_BREAK = 'Go ends the statement at the line break before thi
  */
 export const GO_GLUED_STATEMENTS = 'expected \';\' or a line break between statements';
 
+/** F-0717: a `return` in .runar.go with its value on a later line. */
+export const GO_RETURN_LINE_BREAK = 'Go ends the return statement at the line break: put the value on the same line as return';
+
+/** F-0793: a `const` declaration inside a .runar.go method. */
+export const GO_LOCAL_CONST = 'const is not supported in a .runar.go method: declare the value with := or var';
+
+/** F-0038: `var ( ... )` inside a .runar.go method. */
+export const GO_VAR_GROUP = 'var ( ... ) is not supported in a .runar.go method: write one var statement per name';
+
+/** F-0717: a `,` before the closing `)` or `]` in .runar.sol. Solidity refuses it. */
+export const SOL_TRAILING_COMMA = 'a trailing comma is not allowed in .runar.sol';
+
+/** F-0793: `for (let i = ...`, `for (let int i = ...` or `for (const i = ...` in .runar.sol. */
+export const SOL_FOR_TYPE = 'declare the loop variable with its type, as in for (int i = 0; ...)';
+
 /**
  * X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
  * `return None`, `x == None`, a property `= None`) is refused. Rúnar has no

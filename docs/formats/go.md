@@ -119,7 +119,8 @@ Go's `++` and `--` statements and assignment work as expected for mutable proper
 ### Line Breaks
 
 As in Go, a line break ends a statement that could end there. Put a binary operator, a `.` or a `(` at the end of the
-line above. A line that starts with one is a compile error, and so are two statements on one line without a `;`.
+line above. A line that starts with one is a compile error, and so are two statements on one line without a `;`, also
+after a `}`. The value of a `return` starts on the same line.
 
 ### Variable Declarations
 
@@ -127,6 +128,8 @@ line above. A line that starts with one is a compile error, and so are two state
 msg := runar.Num2Bin(price, 8)     // short variable declaration (let)
 var msg runar.ByteString = expr     // explicit type (const if never reassigned)
 ```
+
+A `const` declaration or a `var ( ... )` group inside a method is a compile error. Use `:=` or one `var` per name.
 
 Short variable declarations (`:=`) map to `let` bindings. The compiler infers mutability: if the variable is never reassigned, it is treated as `const`.
 

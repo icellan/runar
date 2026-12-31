@@ -631,7 +631,7 @@ keeps the script it was created with. This list is not complete.
   `Bigint<T>` in `.runar.java`, `u64<T>` in `.runar.move` and `Vec<u8>` in `.runar.rs` compiled in some compilers as the
   type without its arguments, so an array became one scalar.
 
-### Compilers: syntax the host language refuses is refused (F-0717)
+### Compilers: dropped conditions and syntax that the compilers read differently are refused (F-0717)
 
 - **BREAKING: a comparison used as a statement is a compile error in every format:** `a == b;`, `a < b;`, `!(a == b);`,
   `ok && a == b;`. The error is `comparison has no effect; did you mean assert(a == b)?`. The compilers dropped the
@@ -639,20 +639,31 @@ keeps the script it was created with. This list is not complete.
   return value and still compiles.
 - **BREAKING (`.runar.go`, `.runar.java`, `.runar.zig`): any other condition used as a statement is a compile error:**
   `!ok;`, `a && b;`.
+- These two rules also refuse valid host code: `_ = a == b;` in Zig and `a.eq(b);` in Java. Both check nothing.
 - **BREAKING (`.runar.go`): a line cannot start with an operator, `(`, `[` or `.` that continues the line above.** Go
   ends the statement at the line break. For `b := a` with `- 1` below it, TypeScript, Rust, Ruby and Zig compiled `a - 1`
-  and Go, Python and Java compiled `a`. Two statements on one line need a `;`, and `~a` is refused (Go spells it `^a`).
+  and Go, Python and Java compiled `a`. `~a` is refused (Go spells it `^a`).
+- **BREAKING (`.runar.go`): two statements on one line need a `;`,** also after a `}`: `if a > 0 { x = 2 } b := 1`. The
+  same holds for two methods on one line. The Go compiler already refused these after a `}`.
+- **BREAKING (`.runar.go`): the value of a `return` must start on the same line.** Go ends the statement there.
+  TypeScript, Rust, Zig and Ruby compiled the value on the next line.
 - **BREAKING (`.runar.zig`): `/* */` comments and a missing `;` are refused.** Zig has neither.
 - `.runar.sol` and `.runar.move` need the `;` after a declaration, an assignment and an assertion. `.runar.sol`,
   `.runar.move` and `.runar.rs` need the `,` between arguments, parameters and array elements.
+  In `.runar.move` this includes an `assert!` at the end of a block, where Move itself accepts it without the `;`.
+- **BREAKING (`.runar.sol`): a trailing comma is refused,** as in `min(a, k,)`. Solidity refuses it too.
 - An unterminated `/*` is refused in every format. `?:` in `.runar.move` and `===` in `.runar.sol` are refused.
 
 ### Compilers: constant locals (F-0793)
 
 - **BREAKING (Rust compiler, `.runar.sol`): `const x = 1;`, `let x = 1;` and `let x: int = 1;` are refused,** as in the
   six other compilers. The Rust compiler let a `const` be assigned again. Write `int x = 1;`.
-- **BREAKING (`.runar.go`): assigning to a `const` local is refused** in Go, Rust, Python and Java too. The three other
-  compilers have no `const` locals.
+- **BREAKING (`.runar.sol`): `for (let i = 0; ...)` and `for (let int i = 0; ...)` are refused.** Write
+  `for (int i = 0; ...)`. The Zig compiler accepted the first form, and the Rust and Ruby compilers the second.
+- **BREAKING (`.runar.go`): a `const` inside a method is refused.** Write `x := 1`. The Go, Rust, Python and Java compilers
+  accepted it, and the three others refused it with an error that did not mention `const`. `var ( ... )` inside a method,
+  which only the Go compiler accepted, is refused as well.
+- `var x = a` in a `.runar.go` method compiles in the TypeScript and Ruby compilers too.
 - **BREAKING (Java compiler, `.runar.java`): a `final` local is refused,** as in the six other compilers.
 
 ### Compilers: parse errors name the token (F-0944)

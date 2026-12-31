@@ -246,12 +246,7 @@ def _parse_source_dispatch(source: str, file_name: str) -> ParseResult:
         return parse_move(source, file_name)
     elif lower.endswith(".runar.go"):
         from runar_compiler.frontend.parser_go import parse_go
-        result = parse_go(source, file_name)
-        # F-0793: a ``const`` local cannot be reassigned.
-        if result.contract is not None:
-            from runar_compiler.frontend.const_reassign import check_const_reassignment
-            result.errors.extend(check_const_reassignment(result.contract))
-        return result
+        return parse_go(source, file_name)
     elif lower.endswith(".runar.rs"):
         from runar_compiler.frontend.parser_rust import parse_rust
         result = parse_rust(source, file_name)

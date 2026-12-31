@@ -42,7 +42,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, GO_GLUED_STATEMENTS, GO_LINE_BREAK, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, GO_GLUED_STATEMENTS, GO_LINE_BREAK, GO_LOCAL_CONST, GO_RETURN_LINE_BREAK, GO_VAR_GROUP, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_go_directive_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -1239,8 +1239,9 @@ impl<'a> GoParser<'a> {
         }
     }
 
-    /// F-0717: refuse a line that starts by continuing the line above
-    /// (GO_LINE_BREAK).
+    /// F-0717: refuse a line that starts by continuing the line above, and a
+    /// statement on the line of the `}` before it. F-0793, F-0038: refuse
+    /// `const` and `var (` inside a method.
     fn check_line_breaks(&mut self) {
         let mut depth = 0i64;
         // Per open `(` or `[`: is it a call's, whose missing `,` the argument
@@ -1268,6 +1269,29 @@ impl<'a> GoParser<'a> {
                 if ends && (goes_on || closes) {
                     let loc = Self::loc_at(&self.file, t.line, t.col);
                     self.errors.push(Diagnostic::error(GO_LINE_BREAK, Some(loc)));
+                }
+            }
+            if i > 0 {
+                let (prev, t) = (&self.tokens[i - 1], &self.tokens[i]);
+                let word = matches!(t.typ, TokenType::Package | TokenType::Import | TokenType::Type | TokenType::Struct
+                    | TokenType::Func | TokenType::If | TokenType::For | TokenType::Return | TokenType::Var | TokenType::Const
+                    | TokenType::True | TokenType::False | TokenType::Ident(_));
+                let refused = if matches!(prev.typ, TokenType::Return) && t.line > prev.line
+                    && !matches!(t.typ, TokenType::RBrace | TokenType::Semi | TokenType::Eof)
+                {
+                    Some(GO_RETURN_LINE_BREAK)
+                } else if depth > 0 && matches!(t.typ, TokenType::Const) {
+                    Some(GO_LOCAL_CONST)
+                } else if depth > 0 && matches!(prev.typ, TokenType::Var) && matches!(t.typ, TokenType::LParen) {
+                    Some(GO_VAR_GROUP)
+                } else if matches!(prev.typ, TokenType::RBrace) && t.line == prev.line && word {
+                    Some(GO_GLUED_STATEMENTS)
+                } else {
+                    None
+                };
+                if let Some(message) = refused {
+                    let loc = Self::loc_at(&self.file, t.line, t.col);
+                    self.errors.push(Diagnostic::error(message, Some(loc)));
                 }
             }
             match self.tokens[i].typ {
@@ -2399,8 +2423,8 @@ impl<'a> GoParser<'a> {
             }
 
             TokenType::Var | TokenType::Const => {
-                // var/const Name Type = Expr
-                let is_var = matches!(self.current().typ, TokenType::Var);
+                // var Name Type = Expr. A `const` was refused by
+                // check_line_breaks and is read as a `var`.
                 self.advance();
                 let name_loc = self.loc();
                 let name_raw = match self.binding_name() {
@@ -2427,7 +2451,7 @@ impl<'a> GoParser<'a> {
                 Some(Statement::VariableDecl {
                     name,
                     var_type,
-                    mutable: is_var,
+                    mutable: true,
                     init,
                     source_location: loc,
                 })

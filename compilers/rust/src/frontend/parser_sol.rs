@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_FOR_TYPE, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, SOL_TRAILING_COMMA, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -543,7 +543,25 @@ impl<'a> SolParser<'a> {
     // Top-level contract
     // -----------------------------------------------------------------------
 
+    /// F-0717, F-0793: refuse a trailing comma and a `for` header without a type.
+    fn check_tokens(&mut self) {
+        for i in 1..self.tokens.len() {
+            let (prev, t) = (&self.tokens[i - 1], &self.tokens[i]);
+            let refused = if *prev == Token::Comma && matches!(t, Token::RParen | Token::RBracket) {
+                SOL_TRAILING_COMMA
+            } else if i > 1 && self.tokens[i - 2] == Token::For && *prev == Token::LParen && matches!(t, Token::Let | Token::Const) {
+                SOL_FOR_TYPE
+            } else {
+                continue;
+            };
+            let (line, column) = self.positions[i];
+            let loc = SourceLocation { file: self.file.to_string(), line, column };
+            self.errors.push(Diagnostic::error(refused, Some(loc)));
+        }
+    }
+
     fn parse_contract(&mut self) -> Option<ContractNode> {
+        self.check_tokens();
         // Skip to 'contract'. F-0424: only one pragma may stand there. An
         // import is refused, because the compilers do not read the file it names.
         let mut outside: Option<SourceLocation> = None;
@@ -1388,11 +1406,8 @@ impl<'a> SolParser<'a> {
         self.advance(); // consume 'for'
         self.expect(&Token::LParen);
 
-        // Init: accept `let Type name = expr;` or
-        // Solidity-style `Type name = expr;` (no leading keyword).
-        let init = if *self.peek() == Token::Let {
-            self.parse_var_decl()
-        } else if self.is_type_then_name() {
+        // Init: `Type name = expr;`
+        let init = if self.is_type_then_name() {
             self.parse_typed_var_decl()
         } else {
             self.errors
@@ -2476,7 +2491,7 @@ contract Loop is SmartContract {
 
     function run() public {
         let bigint sum = 0;
-        for (let bigint i = 0; i < this.n; i++) {
+        for (bigint i = 0; i < this.n; i++) {
             sum += i;
         }
         require(sum > 0);

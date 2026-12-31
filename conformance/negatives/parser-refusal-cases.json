@@ -1727,7 +1727,7 @@
       "item": "F-0793",
       "name": "go const local assigned",
       "file": "C.runar.go",
-      "want": null,
+      "want": "const is not supported in a .runar.go method",
       "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nconst x = 1\n\tx = 2\n\trunar.Assert(a + x == c.K)\n}\n"
     },
     {
@@ -1820,6 +1820,153 @@
       "file": "C.runar.go",
       "want": null,
       "src": "package contract\nimport \"github.com/icellan/runar/packages/runar-go\"\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\nfunc (c *C) Unlock(a runar.Int) {\nrunar.Assert((a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go return value on the next line",
+      "file": "C.runar.go",
+      "want": "Go ends the return statement at the line break",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) help(a runar.Int) runar.Int {\n\treturn\n\t\ta + 1\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tx := c.help(a)\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go return value after a comment with a line break",
+      "file": "C.runar.go",
+      "want": "Go ends the return statement at the line break",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) help(a runar.Int) runar.Int {\n\treturn /*\n*/ a + 1\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tx := c.help(a)\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go negative return value on the next line",
+      "file": "C.runar.go",
+      "want": "Go ends the return statement at the line break",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) help(a runar.Int) runar.Int {\n\treturn\n\t\t-a\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tx := c.help(a)\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go statement after an if on one line",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tif a > 0 {} b := 1\n\trunar.Assert(a + b == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go statement after an else on one line",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tif a > 0 { runar.Assert(a > 1) } else { runar.Assert(a < 1) } runar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go statement after a for on one line",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tfor i := runar.Int(0); i < 2; i++ { runar.Assert(a > i) } runar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go method after a method on one line",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\trunar.Assert(a == c.K)\n} func (c *C) Other(a runar.Int) {\n\trunar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go method after the struct on one line",
+      "file": "C.runar.go",
+      "want": null,
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n} func (c *C) Unlock(a runar.Int) {\n\trunar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "go const local only read",
+      "file": "C.runar.go",
+      "want": "const is not supported in a .runar.go method",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tconst x = 1\n\trunar.Assert(a + x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "go const local with a type",
+      "file": "C.runar.go",
+      "want": "const is not supported in a .runar.go method",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tconst x runar.Int = 1\n\trunar.Assert(a + x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "go const group in a method",
+      "file": "C.runar.go",
+      "want": "const is not supported in a .runar.go method",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tconst (\n\t\tx = 1\n\t)\n\trunar.Assert(a + x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0038",
+      "name": "go var group in a method",
+      "file": "C.runar.go",
+      "want": "is not supported in a .runar.go method: write one var statement",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tvar (\n\t\tb = a\n\t)\n\trunar.Assert(b == c.K)\n}\n"
+    },
+    {
+      "item": "F-0038",
+      "name": "go var group on one line",
+      "file": "C.runar.go",
+      "want": "is not supported in a .runar.go method: write one var statement",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tvar ( b runar.Int = a )\n\trunar.Assert(b == c.K)\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol for header with let and no type",
+      "file": "C.runar.sol",
+      "want": "declare the loop variable with its type",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { for (let i = 0; i < 2; i++) { require(a > 0); } require(a == k); }\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol for header with let and a type",
+      "file": "C.runar.sol",
+      "want": "declare the loop variable with its type",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { for (let int i = 0; i < 2; i++) { require(a > 0); } require(a == k); }\n}\n"
+    },
+    {
+      "item": "F-0793",
+      "name": "sol for header with const",
+      "file": "C.runar.sol",
+      "want": "declare the loop variable with its type",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { for (const i = 0; i < 2; i++) { require(a > 0); } require(a == k); }\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "sol trailing comma in a call",
+      "file": "C.runar.sol",
+      "want": "a trailing comma is not allowed in .runar.sol",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { require(min(a, k,) == k); }\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "sol trailing comma in a helper call",
+      "file": "C.runar.sol",
+      "want": "a trailing comma is not allowed in .runar.sol",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { require(h(a,) == k); } function h(int b,) private returns (int) { return b; }\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "sol trailing comma in parameters",
+      "file": "C.runar.sol",
+      "want": "a trailing comma is not allowed in .runar.sol",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a,) public { require(a == k); }\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "sol trailing comma in constructor parameters",
+      "file": "C.runar.sol",
+      "want": "a trailing comma is not allowed in .runar.sol",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k,) { k = _k; }\n    function unlock(int a) public { require(a == k); }\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "sol trailing comma in the return types",
+      "file": "C.runar.sol",
+      "want": "a trailing comma is not allowed in .runar.sol",
+      "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { require(h(a) == k); } function h(int b) private returns (int,) { return b; }\n}\n"
     }
   ],
   "accept": [
@@ -2263,6 +2410,41 @@
       "file": "C.runar.sol",
       "hex": "8b009c",
       "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { let int x = 1; require(a + x == this.k); }\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go return with a call open at the line break",
+      "file": "C.runar.go",
+      "hex": "51a3009c",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) help(a runar.Int) runar.Int {\n\treturn runar.Min(\n\t\ta, 1)\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tx := c.help(a)\n\trunar.Assert(x == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go statement after an if and a semicolon",
+      "file": "C.runar.go",
+      "hex": "7600a0637651a06968009c",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tif a > 0 { runar.Assert(a > 1) }; runar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go else if on one line",
+      "file": "C.runar.go",
+      "hex": "7600a0637651a0696776009f6376519f696776009d6868009c",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tif a > 0 { runar.Assert(a > 1) } else if a < 0 { runar.Assert(a < 1) } else { runar.Assert(a == 0) }\n\trunar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0717",
+      "name": "go comment with a line break after an if",
+      "file": "C.runar.go",
+      "hex": "7600a0637651a06968009c",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tif a > 0 { runar.Assert(a > 1) } /* x\n*/ \trunar.Assert(a == c.K)\n}\n"
+    },
+    {
+      "item": "F-0038",
+      "name": "go var without a type",
+      "file": "C.runar.go",
+      "hex": "009c",
+      "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tvar b = a\n\trunar.Assert(b == c.K)\n}\n"
     }
   ]
 }

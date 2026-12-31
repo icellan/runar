@@ -90,18 +90,35 @@ pub fn parseSol(allocator: Allocator, source: []const u8, file_name: []const u8)
     // is reported even where the parser stopped before reaching it.
     var t = Tokenizer.init(source);
     var guard: usize = 0;
+    var before = [_]enum { other, @"for", lparen, comma }{ .other, .other };
+    var trailing_comma: ?lex_diag.Pos = null;
+    var for_type: ?lex_diag.Pos = null;
     while (guard <= source.len) : (guard += 1) {
-        if (t.next().kind == .eof) break;
+        const tok = t.next();
+        if (tok.kind == .eof) break;
+        // F-0717, F-0793: a trailing comma and a `for` header without a type.
+        const at: lex_diag.Pos = .{ .line = tok.line, .col = tok.col };
+        if (before[1] == .comma and (tok.kind == .rparen or tok.kind == .rbracket) and trailing_comma == null) trailing_comma = at;
+        if (before[0] == .@"for" and before[1] == .lparen and for_type == null and tok.kind == .ident and
+            (std.mem.eql(u8, tok.text, "let") or std.mem.eql(u8, tok.text, "const"))) for_type = at;
+        const seen: @TypeOf(before[0]) = switch (tok.kind) {
+            .comma => .comma,
+            .lparen => .lparen,
+            .ident => if (std.mem.eql(u8, tok.text, "for")) .@"for" else .other,
+            else => .other,
+        };
+        before = .{ before[1], seen };
     }
     // N-019: a terminated quoted literal is refused as an unexpected character
     // (as the TS reference); the earlier of the two diagnostics comes first.
     const quoted_msg: []const u8 = if (t.quoted_char == '"') "Unexpected character '\"'" else "Unexpected character '''";
     const quoted_first = if (t.quoted) |q| (if (t.unterminated) |u| (q.line < u.line or (q.line == u.line and q.col < u.col)) else true) else false;
+    const later = lex_diag.prepend(allocator, lex_diag.prepend(allocator, r.errors, file_name, lex_diag.SOL_TRAILING_COMMA, trailing_comma), file_name, lex_diag.SOL_FOR_TYPE, for_type);
     const errs = if (quoted_first) blk: {
-        const e1 = lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+        const e1 = lex_diag.prepend(allocator, later, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
         break :blk lex_diag.prepend(allocator, e1, file_name, quoted_msg, t.quoted);
     } else blk: {
-        const e1 = lex_diag.prepend(allocator, r.errors, file_name, quoted_msg, t.quoted);
+        const e1 = lex_diag.prepend(allocator, later, file_name, quoted_msg, t.quoted);
         break :blk lex_diag.prepend(allocator, e1, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     };
     return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, t.unexpected) };
@@ -1620,7 +1637,7 @@ const Parser = struct {
         var big_bound_ep: ?loop_condition.Endpoint = null;
         var bound_oversize: ?[]const u8 = null;
 
-        // Initializer: Type varname = expr OR let/const varname = expr
+        // Initializer: Type varname = expr
         if (self.current.kind == .ident and self.isTypeStart()) {
             // Solidity style: int i = 0
             _ = self.bump(); // skip type
@@ -1629,32 +1646,6 @@ const Parser = struct {
                 var_name = self.bump().text;
                 // F-0260: `for (int i; ...)` is refused, as in statement
                 // position; it used to unroll from 0 silently.
-                if (self.current.kind != .assign) {
-                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
-                }
-                if (self.current.kind == .assign) {
-                    _ = self.bump();
-                    if (self.current.kind == .number) {
-                        // F-0189: a start that does not fit in an i64 is
-                        // refused below; it used to be read as 0.
-                        const ep = loop_condition.readEndpoint(self.bump().text, 0, false);
-                        start_ep = ep;
-                        init_value = ep.value orelse 0;
-                    } else if (self.parseExpression()) |e| {
-                        // N-138: keep a negated literal instead of discarding it.
-                        if (loopStartLiteral(e)) |v| init_value = v else {
-                            init_is_const = false;
-                        }
-                    }
-                }
-            }
-        } else if (self.checkIdent("let") or self.checkIdent("const")) {
-            _ = self.bump();
-            if (self.current.kind == .ident) {
-                const decl_loc = self.currentSourceLoc();
-                var_name = self.bump().text;
-                // F-0260 round 2: `for (let i; ...)` / `for (const i; ...)`
-                // likewise used to unroll from 0 silently.
                 if (self.current.kind != .assign) {
                     types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
                 }

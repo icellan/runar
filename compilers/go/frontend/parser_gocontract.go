@@ -58,25 +58,44 @@ func ParseGoContract(source []byte, fileName string) *ParseResult {
 // checkGoLineBreaks refuses a statement that starts, after a line break, with a
 // token that could continue the line above (GoLineBreakMsg, F-0717). go/parser
 // refuses the operators that are only binary; `- 1` parses as a statement, and
-// so does `* c`, which this parser refuses.
+// so does `* c`, which this parser refuses. It also refuses a `return` whose
+// value is on a later line, and `const` inside a method (F-0793).
 func checkGoLineBreaks(source []byte, fileName string) []Diagnostic {
 	var diags []Diagnostic
 	var s scanner.Scanner
 	fset := token.NewFileSet()
 	s.Init(fset.AddFile("", fset.Base(), len(source)), source, func(token.Position, string) {}, 0)
-	broke := false
+	broke, returned := false, false
+	depth, prev := 0, token.ILLEGAL
 	for {
 		pos, tok, lit := s.Scan()
+		msg := ""
 		switch tok {
 		case token.EOF:
 			return diags
+		case token.LBRACE:
+			depth++
+		case token.RBRACE:
+			depth--
+		case token.CONST:
+			if depth > 0 {
+				msg = GoLocalConstMsg
+			}
 		case token.SUB, token.ADD, token.XOR, token.AND, token.LPAREN, token.LBRACK:
 			if broke {
-				at := fset.Position(pos)
-				diags = append(diags, lexDiag(GoLineBreakMsg, fileName, at.Line, at.Column-1))
+				msg = GoLineBreakMsg
 			}
 		}
+		if returned && tok != token.RBRACE {
+			msg = GoReturnLineBreakMsg
+		}
+		if msg != "" {
+			at := fset.Position(pos)
+			diags = append(diags, lexDiag(msg, fileName, at.Line, at.Column-1))
+		}
 		broke = tok == token.SEMICOLON && lit == "\n"
+		returned = broke && prev == token.RETURN
+		prev = tok
 	}
 }
 
@@ -1258,7 +1277,7 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		// outer b. Refused rather than lowered: the other six tiers refuse
 		// these forms on .runar.go, and Go binds all names after evaluating
 		// all values, which a statement-by-statement lowering would not.
-		if genDecl.Tok == token.VAR || genDecl.Tok == token.CONST {
+		if genDecl.Tok == token.VAR {
 			multiple := len(genDecl.Specs) > 1
 			for _, spec := range genDecl.Specs {
 				if vs, ok := spec.(*ast.ValueSpec); ok && (len(vs.Names) > 1 || len(vs.Values) > 1) {
@@ -1267,8 +1286,11 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 			}
 			if multiple {
 				p.addError(fmt.Sprintf(
-					"unsupported multiple declaration at %s:%d:%d — a `%s` statement must declare exactly one name with exactly one value in Rúnar contract; write one declaration per statement",
-					p.fileName, pos.Line, p.locAt(pos).Column, genDecl.Tok.String()))
+					"unsupported multiple declaration at %s:%d:%d — a `var` statement must declare exactly one name with exactly one value in Rúnar contract; write one declaration per statement",
+					p.fileName, pos.Line, p.locAt(pos).Column))
+			} else if genDecl.Lparen.IsValid() {
+				at := p.locAt(pos)
+				p.errors = append(p.errors, lexDiag(GoVarGroupMsg, p.fileName, at.Line, at.Column))
 			}
 		}
 		for _, spec := range genDecl.Specs {
@@ -1282,7 +1304,6 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 				if init == nil {
 					return nil
 				}
-				mutable := genDecl.Tok == token.VAR
 				var typeNode TypeNode
 				if valueSpec.Type != nil {
 					typeNode = p.resolveType(valueSpec.Type)
@@ -1290,7 +1311,7 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 				return VariableDeclStmt{
 					Name:           name,
 					Type:           typeNode,
-					Mutable:        mutable,
+					Mutable:        true,
 					Init:           init,
 					SourceLocation: loc,
 				}

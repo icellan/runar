@@ -144,6 +144,20 @@ fn continuesLineAbove(before: ?Token, tok: Token, closes: bool) bool {
     };
 }
 
+/// The diagnostic for a `return` value on a later line, a statement on the line
+/// of the `}` before it (F-0717), and `const` (F-0793) or `var (` (F-0038)
+/// inside a method.
+fn refusedAfter(before: ?Token, tok: Token, depth: i32) ?[]const u8 {
+    const word = if (tok.kind == .ident) tok.text else "";
+    if (depth > 0 and std.mem.eql(u8, word, "const")) return lex_diag.GO_LOCAL_CONST;
+    const p = before orelse return null;
+    const p_word = if (p.kind == .ident) p.text else "";
+    if (std.mem.eql(u8, p_word, "return") and tok.line > p.line and tok.kind != .rbrace and tok.kind != .semicolon) return lex_diag.GO_RETURN_LINE_BREAK;
+    if (depth > 0 and std.mem.eql(u8, p_word, "var") and tok.kind == .lparen) return lex_diag.GO_VAR_GROUP;
+    if (p.kind == .rbrace and tok.line == p.line and tok.kind == .ident and !std.mem.eql(u8, word, "else")) return lex_diag.GO_GLUED_STATEMENTS;
+    return null;
+}
+
 pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) ParseResult {
     // DoS-bound size guard, enforced at every exported parser entry,
     // not just runPipeline's Pass 0. N-136.
@@ -168,6 +182,8 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
     var t = Tokenizer.init(source);
     var guard: usize = 0;
     var line_break: ?lex_diag.Pos = null;
+    var refused: ?[]const u8 = null;
+    var refused_at: ?lex_diag.Pos = null;
     var prev: ?Token = null;
     var depth: i32 = 0;
     // Per open `(` or `[`: is it a call's, whose missing `,` the argument
@@ -181,7 +197,10 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
             calls.append(allocator, tok.kind == .lparen and prev != null and prev.?.kind == .ident and !leavesOpen(prev.?.text)) catch {};
         }
         const closes = (tok.kind == .rparen or tok.kind == .rbracket) and !(calls.pop() orelse false) and depth > 0;
-        if (line_break == null and continuesLineAbove(prev, tok, closes)) line_break = .{ .line = tok.line, .col = tok.col };
+        const at: lex_diag.Pos = .{ .line = tok.line, .col = tok.col };
+        if (line_break == null and continuesLineAbove(prev, tok, closes)) line_break = at;
+        if (refused == null) refused_at = at;
+        if (refused == null) refused = refusedAfter(prev, tok, depth);
         if (tok.kind == .lbrace) depth += 1;
         if (tok.kind == .rbrace) depth -= 1;
         prev = tok;
@@ -189,6 +208,7 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
     var errs = lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     errs = lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
     errs = lex_diag.prepend(allocator, errs, file_name, lex_diag.GO_LINE_BREAK, line_break);
+    if (refused) |msg| errs = lex_diag.prepend(allocator, errs, file_name, msg, refused_at);
     // N-437: a string-literal escape Go refuses is refused here too.
     if (t.bad_escape) |be| {
         const msg = std.fmt.allocPrint(allocator, lex_diag.INVALID_ESCAPE_SEQUENCE_FMT, .{be.text}) catch lex_diag.UNTERMINATED_STRING_LITERAL;
@@ -2352,8 +2372,9 @@ const Parser = struct {
         // return statement
         if (self.checkIdent("return")) return self.parseReturnStmt();
 
-        // var declaration: var name Type = value
-        if (self.checkIdent("var")) return self.parseVarDecl();
+        // var declaration: var name Type = value. A `const` was refused by
+        // refusedAfter and is read as a `var`.
+        if (self.checkIdent("var") or self.checkIdent("const")) return self.parseVarDecl();
 
         // Expression statement (including := short decl, assignments, calls)
         return self.parseExpressionStatement();

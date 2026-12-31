@@ -933,8 +933,9 @@ module RunarCompiler
         end
       end
 
-      # F-0717: refuse a line that starts by continuing the line above
-      # (GO_LINE_BREAK).
+      # F-0717: refuse a line that starts by continuing the line above, and a
+      # statement on the line of the `}` before it. F-0793, F-0038: refuse
+      # `const` and `var (` inside a method.
       def check_line_breaks
         ends = [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE]
         goes_on = [
@@ -959,6 +960,18 @@ module RunarCompiler
              (goes_on.include?(t.kind) || closes)
             @errors << Frontend.lex_error(GO_LINE_BREAK, @file_name, t.line, t.col)
           end
+          word = t.kind == TOK_IDENT ? t.value : nil
+          prev_word = prev&.kind == TOK_IDENT ? prev.value : nil
+          refused = if prev_word == "return" && t.line > prev.line && ![TOK_RBRACE, TOK_SEMICOLON, TOK_EOF].include?(t.kind)
+                      GO_RETURN_LINE_BREAK
+                    elsif depth.positive? && word == "const"
+                      GO_LOCAL_CONST
+                    elsif depth.positive? && prev_word == "var" && t.kind == TOK_LPAREN
+                      GO_VAR_GROUP
+                    elsif prev&.kind == TOK_RBRACE && t.line == prev.line && word && word != "else"
+                      GO_GLUED_STATEMENTS
+                    end
+          @errors << Frontend.lex_error(refused, @file_name, t.line, t.col) if refused
           depth += 1 if t.kind == TOK_LBRACE
           depth -= 1 if t.kind == TOK_RBRACE
           prev = t
@@ -1673,11 +1686,12 @@ module RunarCompiler
           return parse_for_statement
         end
 
-        # var declaration: var name Type = expr
-        if check_ident("var")
+        # var declaration: var name Type = expr, or var name = expr. A `const`
+        # was refused by check_line_breaks and is read as a `var`.
+        if check_ident("var") || check_ident("const")
           advance
           var_name = declare_local(expect(TOK_IDENT))
-          var_type = parse_go_type
+          var_type = check(TOK_ASSIGN) ? nil : parse_go_type
           expect(TOK_ASSIGN)
           init = parse_expression
           return VariableDeclStmt.new(
