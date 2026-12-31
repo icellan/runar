@@ -15,7 +15,10 @@ import { AssertionFailureError, OnChainUnverifiableError, executeOnChainAuthorit
 // is refused; a method with a continuation is refused, because the interpreter
 // cannot rebuild its outputs; so is a preimage that carries another script
 // than the artifact and the constructor arguments give, or any without the
-// artifact.
+// artifact. A preimage whose sighash type or version the method's check does
+// not use is refused, and so is a signature over another digest than the
+// supplied one, and a method with an asm() span. A parameter and a property of
+// one name are two values.
 
 type Json = null | boolean | string | Json[] | { [k: string]: Json };
 interface VectorCase {
@@ -24,7 +27,7 @@ interface VectorCase {
   state: Record<string, Json>;
   args: Record<string, Json>;
   sighash: string;
-  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument' | 'build';
+  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument' | 'build' | 'recompile' | 'digest' | 'version' | 'asm';
   scriptCodeParams?: Json;
 }
 interface Program {
@@ -40,6 +43,7 @@ const vectors = JSON.parse(readFileSync(
   spentOutput: { script: string; satoshis: number | string };
   spends: Record<string, string>;
   stateless: Program;
+  asm: Program;
 } & Program;
 
 const revive = (v: Json): unknown => {
@@ -87,7 +91,7 @@ describe('F-0227 vectors: the recorded transactions', () => {
   }
 });
 
-for (const [title, program] of [['stateful', vectors], ['stateless', vectors.stateless]] as const) {
+for (const [title, program] of [['stateful', vectors], ['stateless', vectors.stateless], ['asm', vectors.asm]] as const) {
   describe(`F-0227: executeOnChainAuthoritative over a compiled ${title} method`, () => {
     for (const c of program.cases) {
       it(`${c.method}: ${c.name}: ${c.refused === null ? 'accepted' : `refused (${c.refused})`}`, () => {
@@ -101,12 +105,16 @@ for (const [title, program] of [['stateful', vectors], ['stateless', vectors.sta
         try { run(program, c); } catch (e) { err = e; }
         expect(err).toBeInstanceOf(Error);
         expect(err instanceof AssertionFailureError).toBe(c.refused !== 'abort');
-        expect(err instanceof OnChainUnverifiableError).toBe(['state', 'continuation', 'script', 'argument', 'build'].includes(c.refused));
+        expect(err instanceof OnChainUnverifiableError).toBe(!['assert', 'abort'].includes(c.refused));
         expect((err as Error).message).toMatch({
           assert: /assert failed/, abort: /abort/, state: /does not carry the state/,
           continuation: /cannot be rebuilt off-chain/, script: /is not the script of this contract/,
           argument: /is not a SigHashPreimage argument of the method/,
           build: /script cannot be built/,
+          recompile: /compile the contract again with a current compiler/,
+          digest: /covers another digest than the supplied sighash/,
+          version: /needs a transaction with nVersion greater than 1/,
+          asm: /asm\(\) span .* cannot be checked off-chain/,
         }[c.refused]);
       });
     }

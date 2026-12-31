@@ -153,17 +153,28 @@ locking script, only the on-chain VM catches it.
     code or another owner, would pass. An inscription in the script is taken over
     from the preimage: it is data, not code. Without the artifact there is
     nothing to compare with, so the call is refused. So is a call where the
-    artifact does not say which separator the method checks the preimage at;
+    artifact does not say which separator the method checks the preimage at. An
+    artifact of an earlier compiler can lack that: compile the contract again. The
+    new artifact serves an output already on chain only when the script is the same;
   - every `SigHashPreimage` argument with that hash is compared, each from the
     separator the method checks it at. An argument of another type with the same
     bytes is not;
   - a readonly property takes its initial value or its constructor argument.
     `currentState` cannot set it, because it is part of the script. It is read
     from there only when `constructorArgs` does not reach it;
-  - a non-empty signature whose last byte is not the sighash type of the preimage
-    aborts `checkSig` and `checkMultiSig`. ECDSA alone does not see that byte. In
-    a method without a preimage argument, such as P2PKH, the type of the digest is
-    unknown and the byte is not checked;
+  - `checkPreimage` is false when the sighash type of the preimage is not the one
+    the method uses (`@sighash`, default `ALL|FORKID`). For a method with
+    `@bindingVariant all` the call is refused unless the preimage has an `nVersion`
+    greater than 1;
+  - the mode has one digest, that of the preimage at the point where the method
+    checks it. A non-empty signature that covers another one cannot be verified,
+    so `checkSig` and `checkMultiSig` refuse the call: when the last byte of the
+    signature is not the sighash type of the preimage, and when the method checks
+    the signature before the preimage. In a method without a preimage argument,
+    such as P2PKH, the type of the digest is unknown and the byte is not checked;
+  - a method that reaches an `asm()` span is refused, because the span is not
+    interpreted;
+  - a parameter and a property of the same name are two values, in every mode;
   - the operand of every `checkPreimage` must be such an argument, directly or
     through a local, a branch or a private helper. Another value with the same
     bytes, such as one built in the method body, is refused: that check may cover

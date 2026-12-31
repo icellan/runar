@@ -45,6 +45,11 @@ export class OnChainProbe extends StatefulSmartContract {
     assert(this.spentAmount() === amount);
   }
 
+  // On chain the parameter and the state value of the same name are two values.
+  public closeSum(count: bigint) {
+    assert(this.count + count === 12n);
+  }
+
   public fields(
     version: bigint, hashPrevouts: Sha256, hashSequence: Sha256, outpoint: ByteString, vout: bigint,
     scriptCodeLength: bigint, amount: bigint, sequence: bigint, hashOutputs: Sha256, locktime: bigint,

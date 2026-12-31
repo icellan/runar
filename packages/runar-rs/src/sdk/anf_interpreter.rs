@@ -361,6 +361,10 @@ pub(crate) struct StrictCtx {
     /// The argument whose hash256 is the sighash, once `bind_preimage` has
     /// checked its scriptCode.
     pub(crate) preimage: Option<Vec<u8>>,
+    /// A `checkPreimage` of that argument has passed in this run.
+    pub(crate) preimage_checked: std::cell::Cell<bool>,
+    /// A non-empty signature has been checked in this run.
+    pub(crate) signed: std::cell::Cell<bool>,
 }
 
 /// Rust port of the TS reference's `detectAutoInjectedPrologueAsserts`
@@ -732,6 +736,8 @@ pub fn execute_strict(
         witness: None,
         mocked_prologue_asserts: std::collections::HashSet::new(),
         preimage: None,
+        preimage_checked: Default::default(),
+        signed: Default::default(),
     };
     match run_method(
         anf,
@@ -782,6 +788,8 @@ pub fn execute_on_chain_authoritative(
         witness: None,
         mocked_prologue_asserts: std::collections::HashSet::new(),
         preimage: None,
+        preimage_checked: Default::default(),
+        signed: Default::default(),
     };
     match run_method(
         anf,
@@ -929,6 +937,8 @@ pub fn execute_with_witness(
         witness: Some(witness.clone()),
         mocked_prologue_asserts: std::collections::HashSet::new(),
         preimage: None,
+        preimage_checked: Default::default(),
+        signed: Default::default(),
     };
     match run_method(
         &anf_clone,
@@ -1144,6 +1154,10 @@ fn eval_bindings(
                     binding.name
                 ),
             });
+        }
+        // A ByteString that an operation makes is not the argument whose name it takes.
+        if matches!(val, Val::Bytes(_)) && matches!(binding.value["kind"].as_str(), Some("call" | "bin_op" | "unary_op")) {
+            script_bytes.remove(&binding.name);
         }
         env.insert(binding.name.clone(), val);
     }
@@ -1507,15 +1521,13 @@ fn eval_value(
             let real_crypto = strict.and_then(|c| c.real_crypto.as_ref());
             if let Some(rc) = real_crypto.filter(|_| func == "checkPreimage") {
                 let bound = arg_names.first().is_some_and(|n| script_bytes.contains_key(n));
-                return check_bound_preimage(args.first(), bound, rc, strict, binding_name);
+                return strict
+                    .map_or(Ok(false), |ctx| check_bound_preimage(args.first(), bound, rc, ctx, &serde_json::Value::Null))
+                    .map(Val::Bool)
+                    .map_err(|r| on_chain_refusal(strict, binding_name, r));
             }
-            if matches!(func.as_str(), "checkSig" | "checkMultiSig")
-                && !signature_types_match(args.first(), strict.and_then(|c| c.preimage.as_deref()))
-            {
-                return Err(AssertionFailureError {
-                    method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
-                    binding_name: binding_name.to_string(),
-                });
+            if let Some(ctx) = strict.filter(|_| real_crypto.is_some() && matches!(func.as_str(), "checkSig" | "checkMultiSig")) {
+                check_signature_digest(args.first(), ctx).map_err(|r| on_chain_refusal(strict, binding_name, r))?;
             }
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
@@ -1859,11 +1871,13 @@ fn eval_value(
         // true unless a real-crypto context is active) — same mock/real
         // split, regardless of whether a witness context is also present.
         "check_preimage" => {
-            match strict.and_then(|c| c.real_crypto.as_ref()) {
-                Some(rc) => {
+            match strict.and_then(|c| c.real_crypto.as_ref().map(|rc| (c, rc))) {
+                Some((ctx, rc)) => {
                     let preimage = str_field(value, "preimage");
                     let bound = script_bytes.contains_key(&preimage);
-                    check_bound_preimage(env.get(&preimage), bound, rc, strict, binding_name)?
+                    check_bound_preimage(env.get(&preimage), bound, rc, ctx, value)
+                        .map(Val::Bool)
+                        .map_err(|r| on_chain_refusal(strict, binding_name, r))?
                 }
                 None => Val::Bool(true),
             }
@@ -1888,6 +1902,10 @@ fn eval_value(
         // no value (a check, like a lenient-mode assert); with out_arity >= 1
         // its result cannot be computed off-chain, so it is refused.
         "raw_script" => {
+            if strict.is_some_and(|c| c.real_crypto.is_some()) {
+                let reason = "an asm() span of the method cannot be checked off-chain";
+                return Err(on_chain_refusal(strict, binding_name, reason.to_string()));
+            }
             let out_arity = &value["out_arity"];
             if out_arity.as_u64() == Some(0) {
                 Val::Undefined
@@ -2065,41 +2083,64 @@ fn check_preimage_script(
     Ok(())
 }
 
-/// The preimage ends with the sighash type of the digest, so a non-empty
-/// signature with another type byte cannot verify on chain, and NULLFAIL aborts.
-/// ECDSA alone does not see that byte. Without a preimage the type is unknown and
-/// is not checked.
-fn signature_types_match(sigs: Option<&Val>, preimage: Option<&[u8]>) -> bool {
-    let Some(preimage) = preimage else { return true };
+/// Why `check_signature_digest` and `check_bound_preimage` refuse.
+const OTHER_DIGEST: &str = "a signature covers another digest than the supplied sighash: \
+     it is checked at another point of the script than the preimage, or has another sighash type";
+
+/// On chain each check hashes the transaction with the script from the last
+/// OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode has
+/// one digest: that of the preimage, where the method checks it. Refuse a
+/// non-empty signature that has another one, before that check or of another type.
+/// Without a preimage the type is unknown and is not checked.
+fn check_signature_digest(sigs: Option<&Val>, ctx: &StrictCtx) -> Result<(), String> {
     let sigs = match sigs {
         Some(Val::Array(items)) => items.as_slice(),
         Some(sig) => std::slice::from_ref(sig),
         None => &[],
     };
-    sigs.iter().filter_map(val_to_bytes).all(|sig| match sig.last() {
-        Some(t) => preimage.ends_with(&[*t, 0, 0, 0]),
-        None => true,
-    })
+    for sig_type in sigs.iter().filter_map(val_to_bytes).filter_map(|sig| sig.last().copied()) {
+        ctx.signed.set(true);
+        if ctx.preimage.as_ref().is_some_and(|p| !(ctx.preimage_checked.get() && has_sighash_type(p, sig_type))) {
+            return Err(OTHER_DIGEST.to_string());
+        }
+    }
+    Ok(())
 }
 
-/// `checkPreimage` on chain: false when the hash differs. `bound`: the operand is
-/// an argument that `bind_preimage` compared with the contract's script. Equal
-/// bytes from elsewhere are not enough: this check may cover another part of it.
+/// The last four bytes of a BIP-143 preimage are its sighash type, little-endian.
+fn has_sighash_type(preimage: &[u8], sighash_type: u8) -> bool {
+    preimage.ends_with(&[sighash_type, 0, 0, 0])
+}
+
+/// `checkPreimage` on chain: false when the hash differs, or the sighash type is
+/// not the one the script appends to its signature (`node`, the `check_preimage`
+/// value: `sighashFlag`, default 0x41). `bound`: the operand is an argument that
+/// `bind_preimage` compared with the contract's script. Equal bytes from elsewhere
+/// are not enough: this check may cover another part of it.
 fn check_bound_preimage(
     preimage: Option<&Val>,
     bound: bool,
     rc: &OnChainCryptoContext,
-    strict: Option<&StrictCtx>,
-    binding_name: &str,
-) -> Result<Val, AssertionFailureError> {
-    if !preimage.is_some_and(|p| verify_preimage_real(p, &rc.sighash)) {
-        return Ok(Val::Bool(false));
+    ctx: &StrictCtx,
+    node: &serde_json::Value,
+) -> Result<bool, String> {
+    if ctx.signed.get() {
+        return Err(OTHER_DIGEST.to_string());
     }
+    let Some(bytes) = preimage.filter(|p| verify_preimage_real(p, &rc.sighash)).and_then(val_to_bytes) else {
+        return Ok(false);
+    };
     if !bound {
-        let reason = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
-        return Err(on_chain_refusal(strict, binding_name, reason.to_string()));
+        return Err("the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked".to_string());
     }
-    Ok(Val::Bool(true))
+    if !has_sighash_type(&bytes, node["sighashFlag"].as_u64().unwrap_or(0x41) as u8) {
+        return Ok(false);
+    }
+    if node["bindingVariant"] == "all" && i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) <= 1 {
+        return Err("the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1".to_string());
+    }
+    ctx.preimage_checked.set(true);
+    Ok(true)
 }
 
 /// Refuse unless the state section of the script, after its last OP_RETURN, is the

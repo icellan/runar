@@ -1,4 +1,4 @@
-import { SmartContract, assert, cat, checkMultiSig, checkPreimage } from 'runar-lang';
+import { SmartContract, assert, cat, checkMultiSig, checkPreimage, checkSig } from 'runar-lang';
 import type { ByteString, PubKey, Sig, SigHashPreimage } from 'runar-lang';
 
 /** Stateless methods for the on-chain mode of the SDK interpreters: each has its own OP_CODESEPARATOR. */
@@ -61,6 +61,38 @@ export class OnChainStateless extends SmartContract {
     this.checkIt(preimage);
     assert(x === this.limit);
     assert(this.owner !== '00');
+  }
+
+  /** @sighash SINGLE|ANYONECANPAY|FORKID */
+  public singled(x: bigint, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(x === this.limit);
+    assert(this.owner !== '00');
+  }
+
+  /** @bindingVariant all */
+  public compact(x: bigint, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(x === this.limit);
+    assert(this.owner !== '00');
+  }
+
+  // The signature covers the whole script, the preimage only the part from its check on.
+  public signedBefore(sig: Sig, preimage: SigHashPreimage) {
+    const signed: boolean = checkSig(sig, this.owner);
+    assert(checkPreimage(preimage));
+    assert(signed || this.limit === 5n);
+  }
+
+  private plusLimit(limit: bigint): bigint {
+    return this.limit + limit;
+  }
+
+  // On chain the parameter and the property of the same name are two values.
+  public sum(limit: bigint, preimage: SigHashPreimage) {
+    assert(checkPreimage(preimage));
+    assert(this.limit + limit === 12n);
+    assert(this.plusLimit(limit) === 12n);
   }
 
   // As checkedTwice, but the second preimage is no argument. Must stay the last

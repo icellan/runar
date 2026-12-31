@@ -258,8 +258,17 @@ keeps the script it was created with. This list is not complete.
   and so is one where the artifact does not say which part of the script the method checks it against. In Rust,
   `OnChainCryptoContext` has a new public field, so a struct literal needs `artifact: None`.
 - Fixed: `checkSig` and `checkMultiSig` accepted a signature whose sighash byte differs from the sighash type of the
-  preimage. A node refuses that spend; the mode now aborts. In a method without a preimage argument, such as P2PKH, the
-  type is unknown and the byte is still not checked.
+  preimage. The mode now refuses the call. In a method without a preimage argument, such as P2PKH, the type is unknown
+  and the byte is still not checked.
+- Fixed: in a stateless method, `checkPreimage` accepted a preimage whose sighash type is not the one the method uses
+  (`@sighash`, default `ALL|FORKID`). It is now false, as in the script. A preimage with `nVersion` 1 or lower is refused
+  for a method with `@bindingVariant all`.
+- Fixed: a method that checks a signature before the preimage was accepted with a signature that a node refuses, and
+  refused with the right one. The two checks cover different parts of the script, and the mode has only one digest, so
+  it now refuses the call unless the signature is empty.
+- Changed: a method that reaches an `asm()` span is refused. The span was skipped, with any check in it.
+- Changed: when the artifact does not say which part of the script the preimage is checked against, the message says to
+  compile the contract again.
 - Fixed: `checkPreimage` accepted any value with the bytes of a checked preimage argument, such as one built in the method
   body. A second check covers another part of the script, so each one must now take a checked argument.
 - Fixed: a readonly property took its value from the given state when it was there, so an assert or `checkSig` could pass

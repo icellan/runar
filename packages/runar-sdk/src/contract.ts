@@ -3186,7 +3186,10 @@ export class RunarContract {
     const stateful = parentClass !== undefined ? parentClass === 'StatefulSmartContract' : !!stateFields?.length;
     if (this.recordedSeparator(index, 'SigHashPreimage', slots) === undefined
         && (scriptCodeParams?.length || (codeSeparatorIndices?.length ?? 0) > (stateful ? methods.length : 1))) {
-      throw new Error(`the artifact does not record which part of the script '${methodName}' checks '${param}' against`);
+      throw new Error(
+        `the artifact does not record which part of the script '${methodName}' checks '${param}' against` +
+          '; compile the contract again with a current compiler',
+      );
     }
     return this.covenantSubscript(this.getCodePartHex() + tail, index, slots);
   }

@@ -40,6 +40,7 @@ test "F-0227: on-chain mode accepts exactly the preimage of the contract's scrip
     const doc = (try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{})).object;
     try replay(a, doc);
     try replay(a, doc.get("stateless").?.object);
+    try replay(a, doc.get("asm").?.object);
 }
 
 fn replay(a: std.mem.Allocator, doc: std.json.ObjectMap) !void {
@@ -116,6 +117,14 @@ fn replay(a: std.mem.Allocator, doc: std.json.ObjectMap) !void {
                 "the contract's script cannot be built"
             else if (std.mem.eql(u8, refused, "argument"))
                 "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked"
+            else if (std.mem.eql(u8, refused, "recompile"))
+                "the artifact does not record which part of the script the preimage is checked against; compile the contract again with a current compiler"
+            else if (std.mem.eql(u8, refused, "digest"))
+                "a signature covers another digest than the supplied sighash: it is checked at another point of the script than the preimage, or has another sighash type"
+            else if (std.mem.eql(u8, refused, "version"))
+                "the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1"
+            else if (std.mem.eql(u8, refused, "asm"))
+                "an asm() span of the method cannot be checked off-chain"
             else
                 break :ok false;
             break :ok err == error.AssertionFailure and std.mem.eql(u8, info.reason, reason);

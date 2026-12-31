@@ -349,6 +349,10 @@ interface RealCrypto {
   artifact?: RunarArtifact;
   /** The argument whose hash256 is `sighash`, once its scriptCode is checked. */
   preimage?: number[];
+  /** A `checkPreimage` of that argument has passed in this run. */
+  preimageChecked?: boolean;
+  /** A non-empty signature has been checked in this run. */
+  signed?: boolean;
 }
 
 interface StrictCtx {
@@ -597,6 +601,8 @@ function evalBindings(
       binding.value, env, stateDelta, dataOutputs, rawOutputs, outputs, anf, strict, binding.name, scriptBytes,
     );
     env[binding.name] = val;
+    // A ByteString that an operation makes is not the argument whose name it takes.
+    if (typeof val === 'string' && ['call', 'bin_op', 'unary_op'].includes(binding.value.kind)) delete scriptBytes[binding.name];
   }
 }
 
@@ -740,8 +746,8 @@ function evalValue(
           env[value.args[0] ?? ''], (value.args[0] ?? '') in scriptBytes, strict.realCrypto, strict.methodName, bindingName,
         );
       }
-      if (value.func === 'checkSig' || value.func === 'checkMultiSig') {
-        checkSignatureTypes(value.func, env[value.args[0] ?? ''], strict?.realCrypto?.preimage);
+      if (strict?.realCrypto && (value.func === 'checkSig' || value.func === 'checkMultiSig')) {
+        checkSignatureDigest(env[value.args[0] ?? ''], strict.realCrypto, strict.methodName, bindingName);
       }
       return evalCall(
         value.func,
@@ -948,6 +954,7 @@ function evalValue(
       if (!strict?.realCrypto) return true;
       return checkBoundPreimage(
         env[value.preimage], value.preimage in scriptBytes, strict.realCrypto, strict.methodName, bindingName,
+        value.sighashFlag, value.bindingVariant,
       );
     }
 
@@ -969,6 +976,9 @@ function evalValue(
     // (a check, like a lenient-mode assert); with out_arity >= 1 its result
     // cannot be computed off-chain, so it falls through to the refusal.
     case 'raw_script':
+      if (strict?.realCrypto) {
+        throw new OnChainUnverifiableError(strict.methodName, bindingName, 'an asm() span of the method cannot be checked off-chain');
+      }
       if (value.out_arity === 0) return undefined;
       throw new Error(
         `ANF interpreter does not model the ANF binding kind 'raw_script' (binding '${bindingName}', ` +
@@ -2335,40 +2345,58 @@ function verifyPreimage(preimageVal: unknown, sighash: number[]): boolean {
   return true;
 }
 
+/** Why {@link checkSignatureDigest} and {@link checkBoundPreimage} refuse. */
+const OTHER_DIGEST =
+  'a signature covers another digest than the supplied sighash: ' +
+  'it is checked at another point of the script than the preimage, or has another sighash type';
+
 /**
- * The preimage ends with the sighash type of the digest, so a non-empty
- * signature with another type byte cannot verify on chain, and NULLFAIL aborts
- * (see `checkSig` in `evalCall`). ECDSA alone does not see that byte. Without a
- * preimage the type is unknown and is not checked.
+ * On chain each check hashes the transaction with the script from the last
+ * OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode has
+ * one digest: that of the preimage, where the method checks it. Refuse a
+ * non-empty signature that has another one, before that check or of another type.
+ * Without a preimage the type is unknown and is not checked.
  */
-function checkSignatureTypes(func: string, sigs: unknown, preimage: number[] | undefined): void {
-  if (!preimage) return;
-  const type = Utils.toHex(preimage.slice(-4));
+function checkSignatureDigest(sigs: unknown, realCrypto: RealCrypto, methodName: string, bindingName: string): void {
   for (const sig of Array.isArray(sigs) ? sigs : [sigs]) {
     const bytes = toByteArray(sig);
-    if (bytes?.length && Utils.toHex([bytes[bytes.length - 1]!, 0, 0, 0]) !== type) {
-      throw new Error(
-        `${func}: a signature's sighash type is not that of the preimage, so it cannot verify — ` +
-          'a node aborts the script under NULLFAIL (BIP146)',
-      );
+    if (!bytes?.length) continue;
+    realCrypto.signed = true;
+    const { preimage, preimageChecked } = realCrypto;
+    if (preimage && !(preimageChecked && hasSighashType(preimage, bytes[bytes.length - 1]!))) {
+      throw new OnChainUnverifiableError(methodName, bindingName, OTHER_DIGEST);
     }
   }
 }
 
+/** The last four bytes of a BIP-143 preimage are its sighash type, little-endian. */
+function hasSighashType(preimage: number[], type: number): boolean {
+  return Utils.toHex(preimage.slice(-4)) === Utils.toHex([type, 0, 0, 0]);
+}
+
 /**
- * `checkPreimage` on chain: false when the hash differs. `bound`: the operand is
- * an argument that `bindPreimage` compared with the contract's script. Equal
- * bytes from elsewhere are not enough: this check may cover another part of it.
+ * `checkPreimage` on chain: false when the hash differs, or the sighash type is
+ * not the one the script appends to its signature. `bound`: the operand is an
+ * argument that `bindPreimage` compared with the contract's script. Equal bytes
+ * from elsewhere are not enough: this check may cover another part of it.
  */
 function checkBoundPreimage(
   preimage: unknown, bound: boolean, realCrypto: RealCrypto, methodName: string, bindingName: string,
+  sighashType = 0x41, bindingVariant?: string,
 ): boolean {
+  const refuse = (reason: string): never => { throw new OnChainUnverifiableError(methodName, bindingName, reason); };
+  if (realCrypto.signed) refuse(OTHER_DIGEST);
   if (!verifyPreimage(preimage, realCrypto.sighash)) return false;
   if (!bound) {
-    throw new OnChainUnverifiableError(
-      methodName, bindingName, 'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
-    );
+    refuse('the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked');
   }
+  const bytes = toByteArray(preimage)!;
+  if (!hasSighashType(bytes, sighashType)) return false;
+  // nVersion is a signed 32-bit number.
+  if (bindingVariant === 'all' && !(bytes[3]! < 0x80 && (bytes[0]! > 1 || bytes[1]! + bytes[2]! + bytes[3]! > 0))) {
+    refuse('the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1');
+  }
+  realCrypto.preimageChecked = true;
   return true;
 }
 

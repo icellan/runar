@@ -3702,7 +3702,8 @@ impl RunarContract {
                     || artifact.code_separator_indices.as_ref().is_some_and(|i| i.len() > limit)
                 {
                     return Err(format!(
-                        "the artifact does not record which part of the script '{method_name}' checks '{param}' against"
+                        "the artifact does not record which part of the script '{method_name}' checks '{param}' against\
+                         ; compile the contract again with a current compiler"
                     ));
                 }
                 self.get_code_sep_index(index, Some(&slots))

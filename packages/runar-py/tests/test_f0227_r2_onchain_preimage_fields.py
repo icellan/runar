@@ -197,16 +197,16 @@ def test_term_close_with_matching_preimage_passes():
 def test_each_extractor_reads_the_bound_preimage():
     script = _code('Fields', 'unlock')
     pre = _preimage(script=script, amount=123_456, sequence=0xFFFFFFF0, hash_outputs=b'\x66' * 32,
-                    locktime=0xFFFFFFFE, sighash_type=0xC1)
+                    locktime=0xFFFFFFFE)
     args = {
         'version': 2, 'hp': '11' * 32, 'hs': '22' * 32, 'op': '33' * 32 + '03000000', 'idx': 3,
         'sc': (_compact_size(len(script)) + script).hex(), 'amount': 123_456, 'seq': 0xFFFFFFF0,
-        'ho': '66' * 32, 'lt': 0xFFFFFFFE, 'sht': 0xC1,
+        'ho': '66' * 32, 'lt': 0xFFFFFFFE, 'sht': 0x41,
     }
     assert _run('Fields', 'unlock', {}, args, pre) == ({}, [], [])
     for field, wrong in [('version', 1), ('hp', '00' * 32), ('op', '33' * 36), ('idx', 0),
                          ('sc', '00'), ('amount', 0), ('seq', 0), ('ho', '00' * 32),
-                         ('lt', 0), ('sht', 0x41)]:
+                         ('lt', 0), ('sht', 0xC1)]:
         with pytest.raises(AssertionFailureError):
             _run('Fields', 'unlock', {}, dict(args, **{field: wrong}), pre)
 

@@ -283,6 +283,9 @@ pub const ContractError = error{
     /// more than one part of the locking script, so no single digest covers
     /// them; the text is in `sdk_errors.lastScriptCodeMessage()`.
     NoSingleScriptCode,
+    /// The artifact does not say which part of the script the param is checked
+    /// against (`preimageScript`). A current compiler records it.
+    ScriptCodeNotRecorded,
     /// F-0204: the artifact's `scriptCodeParams` names an OP_CODESEPARATOR the
     /// script does not have; same text side channel.
     CodeSeparatorNotFound,
@@ -5112,7 +5115,7 @@ pub const RunarContract = struct {
                 for (self.artifact.abi.methods) |m| limit += @intFromBool(m.is_public);
             }
             const entries = if (self.artifact.script_code_params) |p| p.len else 0;
-            if (entries > 0 or self.artifact.code_separator_indices.len > limit) return ContractError.NoSingleScriptCode;
+            if (entries > 0 or self.artifact.code_separator_indices.len > limit) return ContractError.ScriptCodeNotRecorded;
             break :legacy try self.getCodeSepIndex(index);
         };
         const code = try self.getCodePartHex();

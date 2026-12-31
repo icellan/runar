@@ -2892,6 +2892,7 @@ class RunarContract:
         ):
             raise ValueError(
                 f"the artifact does not record which part of the script '{method_name}' checks '{param}' against"
+                '; compile the contract again with a current compiler'
             )
         return (self._get_code_part_hex() + tail)[(self._get_code_sep_index(index, slots) + 1) * 2:]
 

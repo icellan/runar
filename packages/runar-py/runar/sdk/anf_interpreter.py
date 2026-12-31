@@ -317,27 +317,43 @@ def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str,
         script_bytes[slot] = _BoundPreimage(strict.preimage)
 
 
-def _check_signature_types(func: str, sigs: Any, preimage: Optional[bytes]) -> None:
-    """The preimage ends with the sighash type of the digest, so a non-empty
-    signature with another type byte cannot verify on chain, and NULLFAIL aborts.
-    ECDSA alone does not see that byte. Without a preimage the type is unknown
-    and is not checked."""
-    if preimage is None:
-        return
+_OTHER_DIGEST = (
+    'a signature covers another digest than the supplied sighash: '
+    'it is checked at another point of the script than the preimage, or has another sighash type'
+)
+
+
+def _check_signature_digest(sigs: Any, strict: '_StrictCtx', binding_name: str) -> None:
+    """On chain each check hashes the transaction with the script from the last
+    OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode has
+    one digest: that of the preimage, where the method checks it. Refuse a
+    non-empty signature that has another one, before that check or of another type.
+    Without a preimage the type is unknown and is not checked."""
     for sig in sigs if isinstance(sigs, list) else [sigs]:
         sig_bytes = _to_byte_array(sig)
-        if sig_bytes and bytes([sig_bytes[-1], 0, 0, 0]) != preimage[-4:]:
-            raise ValueError(
-                f"{func}: a signature's sighash type is not that of the preimage, so it cannot verify — "
-                'a node aborts the script under NULLFAIL (BIP146)'
-            )
+        if not sig_bytes:
+            continue
+        strict.signed = True
+        if strict.preimage is not None and not (
+            strict.preimage_checked and _has_sighash_type(strict.preimage, sig_bytes[-1])
+        ):
+            raise OnChainUnverifiableError(strict.method_name, binding_name, _OTHER_DIGEST)
 
 
-def _check_bound_preimage(preimage_val: Any, bound: bool, strict: '_StrictCtx', binding_name: str) -> bool:
-    """``checkPreimage`` on chain: ``False`` when the hash differs. ``bound``: the
+def _has_sighash_type(preimage: Any, sighash_type: int) -> bool:
+    """The last four bytes of a BIP-143 preimage are its sighash type, little-endian."""
+    return bytes(preimage[-4:]) == bytes([sighash_type, 0, 0, 0])
+
+
+def _check_bound_preimage(preimage_val: Any, bound: bool, strict: '_StrictCtx', binding_name: str,
+                          sighash_type: int = 0x41, binding_variant: Optional[str] = None) -> bool:
+    """``checkPreimage`` on chain: ``False`` when the hash differs, or the sighash
+    type is not the one the script appends to its signature. ``bound``: the
     operand is an argument that ``_bind_preimage`` compared with the contract's
     script. Equal bytes from elsewhere are not enough: this check may cover
     another part of it."""
+    if strict.signed:
+        raise OnChainUnverifiableError(strict.method_name, binding_name, _OTHER_DIGEST)
     if not _verify_preimage(preimage_val, strict.real_crypto.sighash):
         return False
     if not bound:
@@ -345,6 +361,15 @@ def _check_bound_preimage(preimage_val: Any, bound: bool, strict: '_StrictCtx', 
             strict.method_name, binding_name,
             'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
         )
+    raw = _to_byte_array(preimage_val)
+    if not _has_sighash_type(raw, sighash_type):
+        return False
+    if binding_variant == 'all' and int.from_bytes(bytes(raw[:4]), 'little', signed=True) <= 1:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            'the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1',
+        )
+    strict.preimage_checked = True
     return True
 
 
@@ -358,7 +383,9 @@ class _StrictCtx:
     authoritative mode used by :func:`execute_on_chain_authoritative`).
     """
 
-    __slots__ = ("method_name", "real_crypto", "mocked_prologue_asserts", "preimage")
+    __slots__ = (
+        "method_name", "real_crypto", "mocked_prologue_asserts", "preimage", "preimage_checked", "signed",
+    )
 
     def __init__(
         self,
@@ -379,6 +406,10 @@ class _StrictCtx:
         # The argument whose hash256 is the sighash, once ``_bind_preimage``
         # has checked its scriptCode.
         self.preimage: Optional[bytes] = None
+        # A ``checkPreimage`` of that argument has passed in this run.
+        self.preimage_checked = False
+        # A non-empty signature has been checked in this run.
+        self.signed = False
 
 
 def _detect_auto_injected_prologue_asserts(body: List[dict]) -> set:
@@ -1015,6 +1046,9 @@ def _eval_bindings(
             ordered_outputs=ordered_outputs,
         )
         env[binding['name']] = val
+        # A ByteString that an operation makes is not the argument whose name it takes.
+        if isinstance(val, str) and binding['value'].get('kind') in ('call', 'bin_op', 'unary_op'):
+            script_bytes.pop(binding['name'], None)
         # Track lineage through ``computeStateOutput`` -- the synthetic call
         # the compiler inserts when lowering stateful-contract state
         # outputs. Any binding that consumes a continuation-tainted ref is
@@ -1286,8 +1320,8 @@ def _eval_value(
                 call_args[0] if call_args else None, bool(call_args) and value['args'][0] in script_bytes,
                 strict, binding_name,
             )
-        if strict is not None and value.get('func') in ('checkSig', 'checkMultiSig'):
-            _check_signature_types(value['func'], call_args[0] if call_args else None, strict.preimage)
+        if real_crypto is not None and value.get('func') in ('checkSig', 'checkMultiSig'):
+            _check_signature_digest(call_args[0] if call_args else None, strict, binding_name)
         return _eval_call(
             value['func'], call_args, real_crypto=real_crypto, intent=intent,
         )
@@ -1471,10 +1505,17 @@ def _eval_value(
         if strict is None or strict.real_crypto is None:
             return True
         ref = value.get('preimage', '')
-        return _check_bound_preimage(env.get(ref), ref in script_bytes, strict, binding_name)
+        return _check_bound_preimage(
+            env.get(ref), ref in script_bytes, strict, binding_name,
+            value.get('sighashFlag', 0x41), value.get('bindingVariant'),
+        )
     # ``_bind_preimage`` has compared the state in the preimage with current_state.
     if kind in ('deserialize_state', 'get_state_script'):
         return None
+    if kind == 'raw_script' and strict is not None and strict.real_crypto is not None:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, 'an asm() span of the method cannot be checked off-chain',
+        )
     # N-259: the element values, in order. Its only consumer is
     # ``checkMultiSig``, which lenient mode mocks to ``True`` and on-chain mode
     # verifies over these lists; returning ``None`` made on-chain

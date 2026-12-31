@@ -69,11 +69,12 @@ func TestF0227_OnChainPreimageVectors(t *testing.T) {
 	var vectors struct {
 		program
 		Stateless program `json:"stateless"`
+		Asm       program `json:"asm"`
 	}
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []program{vectors.program, vectors.Stateless} {
+	for _, f := range []program{vectors.program, vectors.Stateless, vectors.Asm} {
 		t.Run(f.ANF.ContractName, func(t *testing.T) {
 			if len(f.Cases) == 0 {
 				t.Fatal("no cases")
@@ -82,6 +83,8 @@ func TestF0227_OnChainPreimageVectors(t *testing.T) {
 				"assert": "assert failed", "abort": "abort",
 				"state": "does not carry the state", "continuation": "cannot be rebuilt off-chain",
 				"script": "is not the script of this contract", "build": "script cannot be built", "argument": "is not a SigHashPreimage argument of the method",
+				"recompile": "compile the contract again with a current compiler",
+				"digest":    "covers another digest than the supplied sighash", "version": "needs a transaction with nVersion greater than 1", "asm": "asm() span of the method cannot be checked off-chain",
 			}
 			for _, c := range f.Cases {
 				t.Run(c.Method+"/"+c.Name, func(t *testing.T) {

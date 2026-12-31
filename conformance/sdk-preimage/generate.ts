@@ -31,6 +31,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const VECTORS_PATH = join(HERE, 'vectors.json');
 const SOURCE = 'OnChainProbe.runar.ts';
 const STATELESS_SOURCE = 'OnChainStateless.runar.ts';
+const ASM_SOURCE = 'OnChainAsm.runar.ts';
 const PRIV = '0000000000000000000000000000000000000000000000000000000000000001';
 const TAG = '02abcd';
 const SATS = 10_000;
@@ -43,7 +44,7 @@ interface Case {
   args: Record<string, Value>;
   sighash: string;
   /** null: accepted, and the state is unchanged. */
-  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument' | 'build';
+  refused: null | 'assert' | 'abort' | 'state' | 'continuation' | 'script' | 'argument' | 'build' | 'recompile' | 'digest' | 'version' | 'asm';
   /** Replaces the field of `artifact`. */
   scriptCodeParams?: { method: string; param: string; separator: number }[];
 }
@@ -92,7 +93,10 @@ const compileFile = (file: string) => {
 async function buildStateless(signer: LocalSigner, other: string): Promise<Record<string, unknown>> {
   const { artifact, anf } = compileFile(STATELESS_SOURCE);
   const constructorArgs = [await signer.getPublicKey(), 5n];
-  const spend = async (method: string, args: (bigint | string | null)[], inscribed = false, built = constructorArgs, signed = 0) => {
+  const spend = async (
+    method: string, args: (bigint | string | null)[], inscribed = false, built = constructorArgs, signed = 0,
+    signedPart = (preimage: string, _script: string): string => preimage,
+  ) => {
     const contract = new RunarContract(artifact, built);
     if (inscribed) contract.withInscription({ contentType: 'text/plain', data: '6869' });
     const script = contract.getLockingScript();
@@ -104,7 +108,7 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
     const prepared = await connected.prepareCall(method, args, {
       terminalOutputs: [{ satoshis: SATS - 5_000, scriptHex: buildP2PKHScript(constructorArgs[0] as string) }],
     });
-    const sig = sign(prepared.preimage);
+    const sig = sign(signedPart(prepared.preimage, script));
     await connected.finalizeCall(prepared, Object.fromEntries(Array.from({ length: signed }, (_, i) => [i, sig])));
     if (provider.getValidationStats().validated < 1) throw new Error(`${method}: not validated`);
     return { script, preimage: prepared.preimage };
@@ -150,6 +154,22 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
       args: { sig1: withType(sig, type1), sig2: withType(sig, type2), preimage: twice.preimage },
     };
   };
+  const typed = (name: string, method: string, preimage: string, type: string): Case =>
+    make(`the preimage has sighash type ${name}`, method, 5n, patch(preimage, -4, type), 'assert');
+  const singled = await spend('singled', [5n, null]);
+  const compact = await spend('compact', [5n, null]);
+  const versioned = (name: string, version: string): Case =>
+    make(`@bindingVariant all and version ${name}`, 'compact', 5n, patch(compact.preimage, 0, version), 'version');
+  // The signature of signedBefore covers the whole script.
+  const early = await spend('signedBefore', [null, null], false, constructorArgs, 1, withScript);
+  const whole = withScript(early.preimage, early.script);
+  const signedBefore = (name: string, sig: string, digest: string, refused: Case['refused']): Case => ({
+    name, method: 'signedBefore', state: {}, refused, args: { sig, preimage: early.preimage }, sighash: hash256(digest),
+  });
+  if ((await spend('signedBefore', ['', null])).preimage !== early.preimage) throw new Error('signedBefore: the preimage depends on sig');
+  const sum = await spend('sum', [7n, null]);
+  const summed = (name: string, limit: bigint, refused: Case['refused']): Case =>
+    ({ ...make(name, 'sum', 0n, sum.preimage, refused), args: { limit, preimage: sum.preimage } });
   return {
     source: `conformance/sdk-preimage/${STATELESS_SOURCE}`,
     constructorArgs,
@@ -168,7 +188,7 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
       both('two preimage arguments, both with the script of the first check', parts[0]!),
       both('two preimage arguments, both with the script of the second check', parts[1]!),
       make('the preimage argument is checked under other names', 'viaHelper', 5n, viaHelper.preimage, null),
-      assembledToo('an argument is checked, then an assembled preimage; the artifact records no part', 'build', {}),
+      assembledToo('an argument is checked, then an assembled preimage; the artifact records no part', 'recompile', {}),
       assembledToo('an argument is checked, then an assembled preimage; the artifact records the part of the argument', 'argument', {
         scriptCodeParams: [{ method: 'checkedAndAssembled', param: 'preimage', separator: ownPart }],
       }),
@@ -179,17 +199,74 @@ async function buildStateless(signer: LocalSigner, other: string): Promise<Recor
         scriptCodeParams: [{ method: 'first', param: 'preimage', separator: 99 }] },
       { ...make('the artifact names no single part of the script', 'first', 5n, first.preimage, 'build'),
         scriptCodeParams: [{ method: 'first', param: 'preimage', separator: -2 }] },
-      { ...make('the artifact records the part for another method only', 'first', 5n, first.preimage, 'build'),
+      { ...make('the artifact records the part for another method only', 'first', 5n, first.preimage, 'recompile'),
         scriptCodeParams: [{ method: 'second', param: 'preimage', separator: 1 }] },
-      { ...make('the artifact records no part, and the script has several', 'first', 5n, first.preimage, 'build'), scriptCodeParams: [] },
+      { ...make('the artifact records no part, and the script has several', 'first', 5n, first.preimage, 'recompile'), scriptCodeParams: [] },
       signedTwice('both signatures have the sighash type of the preimage', '41', '41', null),
-      signedTwice('the first signature has sighash type NONE|FORKID', '42', '41', 'abort'),
-      signedTwice('the last signature has sighash type ALL|FORKID|ANYONECANPAY', '41', 'c1', 'abort'),
+      signedTwice('the first signature has sighash type NONE|FORKID', '42', '41', 'digest'),
+      signedTwice('the last signature has sighash type ALL|FORKID|ANYONECANPAY', '41', 'c1', 'digest'),
+      typed('SINGLE|FORKID|ANYONECANPAY', 'first', first.preimage, 'c3000000'),
+      typed('NONE|FORKID', 'first', first.preimage, '42000000'),
+      typed('ALL without FORKID', 'first', first.preimage, '01000000'),
+      typed('ALL|FORKID with another high byte', 'first', first.preimage, '41000001'),
+      make('the right preimage of a method with @sighash', 'singled', 5n, singled.preimage, null),
+      typed('ALL|FORKID, and the method has another @sighash', 'singled', singled.preimage, '41000000'),
+      make('the right preimage of a method with @bindingVariant all', 'compact', 5n, compact.preimage, null),
+      versioned('1', '01000000'),
+      versioned('0', '00000000'),
+      versioned('-1', 'ffffffff'),
+      signedBefore('a signature is checked first; the sighash of the preimage', sign(whole), early.preimage, 'digest'),
+      signedBefore('a signature is checked first; the sighash of the signature', sign(whole), whole, 'digest'),
+      signedBefore('a signature is checked first, and it covers the preimage', sign(early.preimage), early.preimage, 'digest'),
+      signedBefore('an empty signature is checked first', '', early.preimage, null),
+      summed('a parameter named like a property', 7n, null),
+      summed('a parameter named like a property, and only twice its value fits', 6n, 'assert'),
       {
         name: 'the method assembles the preimage', method: 'assembled', state: {}, refused: 'argument',
         args: { head: first.preimage.slice(0, 200), tail: first.preimage.slice(200) }, sighash: hash256(first.preimage),
       },
     ],
+    artifact: sdkArtifact(artifact),
+    anf,
+  };
+}
+
+/** A program the mode cannot follow. The ANF of `rebound` is not what the compiler writes. */
+async function buildAsm(signer: LocalSigner): Promise<Record<string, unknown>> {
+  const { artifact, anf } = compileFile(ASM_SOURCE);
+  const script = new RunarContract(artifact, [5n]).getLockingScript();
+  const utxo = { txid: '11'.repeat(32), outputIndex: 3, satoshis: SATS, script };
+  const spend = async (method: string, args: (string | null)[]): Promise<string> => {
+    const provider = new MockProvider('testnet');
+    provider.addContractUtxo(script, utxo);
+    const contract = RunarContract.fromUtxo(artifact, utxo);
+    contract.connect(provider, signer);
+    const prepared = await contract.prepareCall(method, args, { terminalOutputs: [{ satoshis: SATS - 5_000, scriptHex: '51' }] });
+    await contract.finalizeCall(prepared, {});
+    if (provider.getValidationStats().validated < 1) throw new Error(`${method}: not validated`);
+    return prepared.preimage;
+  };
+  const preimage = await spend('rebound', ['01', '02', null]);
+  const opaque = await spend('opaque', [null]);
+  const { body } = anf.methods.find((m) => m.name === 'rebound')!;
+  const at = body.findIndex((b) => b.value.kind === 'check_preimage');
+  const checked = (body[at]!.value as { preimage: string }).preimage;
+  body.splice(at + 2, 0,
+    { name: 'head_', value: { kind: 'load_param', name: 'head' } },
+    { name: 'tail_', value: { kind: 'load_param', name: 'tail' } },
+    { name: checked, value: { kind: 'call', func: 'cat', args: ['head_', 'tail_'] } },
+    { name: 'again', value: { kind: 'check_preimage', preimage: checked } },
+    { name: 'assert_', value: { kind: 'assert', value: 'again' } });
+  return {
+    source: `conformance/sdk-preimage/${ASM_SOURCE}`,
+    constructorArgs: [5n],
+    cases: [
+      {
+        name: 'an assembled preimage under the name of the argument', method: 'rebound', state: {}, refused: 'argument',
+        args: { head: preimage.slice(0, 200), tail: preimage.slice(200), preimage }, sighash: hash256(preimage),
+      },
+      { name: 'an asm() check', method: 'opaque', state: {}, refused: 'asm', args: { preimage: opaque }, sighash: hash256(opaque) },
+    ] satisfies Case[],
     artifact: sdkArtifact(artifact),
     anf,
   };
@@ -232,6 +309,7 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
   const close = await spend('close', [5n]);
   const signed = await spend('closeSigned', [null], 'sign');
   const helper = await spend('closeByHelper', [BigInt(SATS)]);
+  const closeSum = await spend('closeSum', [7n]);
   const bump = await spend('bump', []);
   const p = close.preimage;
   const bytes = (from: number, to?: number): string => p.slice(from * 2, to === undefined ? undefined : to * 2);
@@ -257,6 +335,7 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
   const right = accepted('the right preimage', 'close', { x: 5n }, p);
   const rightSigned = accepted('the right preimage and a signature', 'closeSigned', { sig: signed.signature }, signed.preimage);
   const rightHelper = accepted('a private helper reads the preimage', 'closeByHelper', { amount: BigInt(SATS) }, helper.preimage);
+  const rightSum = accepted('a parameter named like a state value', 'closeSum', { count: 7n }, closeSum.preimage);
   const rightFields = accepted('every field of the preimage', 'fields', fieldArgs, p);
 
   const but = (base: Case, name: string, refused: Case['refused'], change: {
@@ -281,7 +360,8 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     sighash: hash256(preimage),
   });
   const cases: Case[] = [
-    right, rightSigned, rightHelper, rightFields,
+    right, rightSigned, rightHelper, rightSum, rightFields,
+    but(rightSum, 'a parameter named like a state value, and only twice its value fits', 'assert', { args: { count: 6n } }),
     but(right, 'a preimage of another sighash', 'assert', { sighash: '00'.repeat(32) }),
     but(right, 'one byte of the preimage changed', 'assert', { preimage: patch(p, 0, '02'), sighash: right.sighash }),
     but(right, 'the last byte of the preimage missing', 'assert', { preimage: p.slice(0, -2), sighash: right.sighash }),
@@ -303,7 +383,7 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     ...([
       ['ALL without FORKID', '01'], ['SINGLE|FORKID', '43'], ['ALL|FORKID|ANYONECANPAY', 'c1'], ['0', '00'],
     ] as const).map(([name, type]) =>
-      but(rightSigned, `the signature has sighash type ${name}`, 'abort', { args: { sig: withType(signed.signature, type) } })),
+      but(rightSigned, `the signature has sighash type ${name}`, 'digest', { args: { sig: withType(signed.signature, type) } })),
     but(rightSigned, 'the state holds another value of the readonly owner', null, { state: { owner: otherKey } }),
     but(rightSigned, 'the state holds another owner, who signed', 'abort', {
       state: { owner: otherKey }, args: { sig: sign(signed.preimage, `${'00'.repeat(31)}02`) },
@@ -347,9 +427,13 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
       '`argument` = the checked preimage is no SigHashPreimage argument of the method, so its script was not compared; ' +
       '`build` = the part of the script the method checks cannot be derived from the artifact. A case with ' +
       '`scriptCodeParams` runs with that field of `artifact` replaced; ' +
+      '`recompile` = the artifact does not record which part of the script the preimage is checked against; ' +
+      '`digest` = a signature covers another digest than `sighash` (another part of the script, or another sighash ' +
+      'type), so it cannot be verified; `version` = the method has @bindingVariant all and the preimage has no ' +
+      'nVersion greater than 1; `asm` = the method has an asm() span, which is not interpreted; ' +
       '`continuation` = the method creates a continuation, whose outputs the interpreter cannot rebuild, so it cannot ' +
       'check hashOutputs. `spends` are the transactions behind the accepted cases. ' +
-      '`stateless` holds the same for a contract without state. Generated by conformance/sdk-preimage/generate.ts.',
+      '`stateless` holds the same for a contract without state, and `asm` for a program the mode cannot follow. Generated by conformance/sdk-preimage/generate.ts.',
     source: `conformance/sdk-preimage/${SOURCE}`,
     constructorArgs: [TAG, 5n, true, pubKey],
     spentOutput: { script, satoshis: SATS },
@@ -358,6 +442,7 @@ export async function buildVectors(): Promise<Record<string, unknown>> {
     anf: artifact.anf,
     artifact: sdkArtifact(artifact),
     stateless: await buildStateless(signer, otherKey),
+    asm: await buildAsm(signer),
   };
 }
 

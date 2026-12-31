@@ -40,7 +40,7 @@ def _revive(v):
 @pytest.mark.parametrize(
     ('program', 'case'),
     [pytest.param(p, c, id=f"{p['anf']['contractName']}.{c['method']}: {c['name']}")
-     for p in (VECTORS, VECTORS['stateless']) for c in p['cases']],
+     for p in (VECTORS, VECTORS['stateless'], VECTORS['asm']) for c in p['cases']],
 )
 def test_vector(program, case):
     state = _revive(case['state'])
@@ -69,6 +69,10 @@ def test_vector(program, case):
         'script': (OnChainUnverifiableError, 'is not the script of this contract'),
         'build': (OnChainUnverifiableError, 'script cannot be built'),
         'argument': (OnChainUnverifiableError, 'is not a SigHashPreimage argument of the method'),
+        'recompile': (OnChainUnverifiableError, 'compile the contract again with a current compiler'),
+        'digest': (OnChainUnverifiableError, 'covers another digest than the supplied sighash'),
+        'version': (OnChainUnverifiableError, 'needs a transaction with nVersion greater than 1'),
+        'asm': (OnChainUnverifiableError, r'asm\(\) span of the method cannot be checked off-chain'),
     }[refused]
     with pytest.raises(expected[0], match=expected[1]):
         run()

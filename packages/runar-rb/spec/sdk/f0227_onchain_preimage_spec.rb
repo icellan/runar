@@ -25,7 +25,7 @@ RSpec.describe 'F-0227: execute_on_chain_authoritative over a compiled stateful 
   end
   doc = JSON.parse(File.read(File.expand_path('../../../../conformance/sdk-preimage/vectors.json', __dir__)))
 
-  [doc, doc['stateless']].each do |program|
+  [doc, doc['stateless'], doc['asm']].each do |program|
     ctor_args = revive.call(program['constructorArgs'])
 
     program['cases'].each do |c|
@@ -50,6 +50,10 @@ RSpec.describe 'F-0227: execute_on_chain_authoritative over a compiled stateful 
         when 'script' then expect { run.call }.to raise_error(unverifiable, /is not the script of this contract/)
         when 'build' then expect { run.call }.to raise_error(unverifiable, /script cannot be built/)
         when 'argument' then expect { run.call }.to raise_error(unverifiable, /is not a SigHashPreimage argument of the method/)
+        when 'recompile' then expect { run.call }.to raise_error(unverifiable, /compile the contract again with a current compiler/)
+        when 'digest' then expect { run.call }.to raise_error(unverifiable, /covers another digest than the supplied sighash/)
+        when 'version' then expect { run.call }.to raise_error(unverifiable, /needs a transaction with nVersion greater than 1/)
+        when 'asm' then expect { run.call }.to raise_error(unverifiable, /asm\(\) span of the method cannot be checked off-chain/)
         else raise "unknown verdict #{c['refused']}"
         end
       end

@@ -3129,7 +3129,8 @@ module Runar
           if !@artifact.script_code_params.to_a.empty? ||
              @artifact.code_separator_indices.to_a.length > (stateful ? methods.length : 1)
             raise ArgumentError,
-                  "the artifact does not record which part of the script '#{method_name}' checks '#{param}' against"
+                  "the artifact does not record which part of the script '#{method_name}' checks '#{param}' against" \
+                  '; compile the contract again with a current compiler'
           end
         end
         (get_code_part_hex + tail)[((get_code_sep_index(index, slots) + 1) * 2)..]

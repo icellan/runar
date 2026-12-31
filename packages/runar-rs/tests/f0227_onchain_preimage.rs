@@ -33,6 +33,7 @@ fn f0227_onchain_preimage_vectors() {
     let doc: Value = serde_json::from_str(include_str!("../../../conformance/sdk-preimage/vectors.json")).unwrap();
     replay(&doc);
     replay(&doc["stateless"]);
+    replay(&doc["asm"]);
 }
 
 fn replay(doc: &Value) {
@@ -75,6 +76,10 @@ fn replay(doc: &Value) {
             Some("script") => "is not the script of this contract",
             Some("build") => "script cannot be built",
             Some("argument") => "is not a SigHashPreimage argument of the method",
+            Some("recompile") => "compile the contract again with a current compiler",
+            Some("digest") => "covers another digest than the supplied sighash",
+            Some("version") => "needs a transaction with nVersion greater than 1",
+            Some("asm") => "asm() span of the method cannot be checked off-chain",
             Some(other) => panic!("unknown verdict {other}"),
         };
         match got {

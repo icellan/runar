@@ -462,6 +462,8 @@ module Runar
         Thread.current[:runar_strict_method] = nil
         Thread.current[:runar_real_crypto] = nil
         Thread.current[:runar_bound_preimage] = nil
+        Thread.current[:runar_preimage_checked] = nil
+        Thread.current[:runar_signature_checked] = nil
         Thread.current[:runar_script_bytes] = nil
         Thread.current[:runar_mocked_prologue_asserts] = nil
       end
@@ -488,6 +490,10 @@ module Runar
         bindings.each do |binding|
           val = eval_value(binding['value'], env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, binding['name'])
           env[binding['name']] = val
+          # A ByteString that an operation makes is not the argument whose name it takes.
+          if val.is_a?(String) && %w[call bin_op unary_op].include?(binding['value']['kind'])
+            Thread.current[:runar_script_bytes]&.delete(binding['name'])
+          end
         end
       end
 
@@ -681,8 +687,8 @@ module Runar
           elsif Thread.current[:runar_real_crypto] && value['func'] == 'checkPreimage'
             check_bound_preimage(Array(value['args']).first, env, Thread.current[:runar_real_crypto], binding_name)
           else
-            if %w[checkSig checkMultiSig].include?(value['func'])
-              check_signature_types(value['func'], call_args[0], Thread.current[:runar_bound_preimage])
+            if Thread.current[:runar_real_crypto] && %w[checkSig checkMultiSig].include?(value['func'])
+              check_signature_digest(call_args[0], binding_name)
             end
             eval_call(value['func'], call_args)
           end
@@ -875,7 +881,7 @@ module Runar
           # true unless a real-crypto context is active) — same mock/real
           # split, regardless of whether a witness context is also present.
           real_crypto = Thread.current[:runar_real_crypto]
-          real_crypto ? check_bound_preimage(value['preimage'], env, real_crypto, binding_name) : true
+          real_crypto ? check_bound_preimage(value['preimage'], env, real_crypto, binding_name, value) : true
 
         when 'deserialize_state', 'get_state_script'
           # On-chain-only operations — skip in simulation. bind_preimage has
@@ -894,6 +900,11 @@ module Runar
         # no value (a check, like a lenient-mode assert); with out_arity >= 1
         # its result cannot be computed off-chain, so it is refused.
         when 'raw_script'
+          if Thread.current[:runar_real_crypto]
+            raise Runar::SDK::OnChainUnverifiableError.new(
+              Thread.current[:runar_strict_method], binding_name, 'an asm() span of the method cannot be checked off-chain'
+            )
+          end
           return nil if value['out_arity'] == 0
 
           raise "ANF interpreter does not model the ANF binding kind 'raw_script' (binding '#{binding_name}', " \
@@ -1841,34 +1852,57 @@ module Runar
         refuse.call("the preimage's scriptCode is not the script of this contract")
       end
 
-      # The preimage (hex) ends with the sighash type of the digest, so a non-empty
-      # signature with another type byte cannot verify on chain, and NULLFAIL
-      # aborts. ECDSA alone does not see that byte. Without a preimage the type is
-      # unknown and is not checked.
-      def check_signature_types(func, sigs, preimage)
-        return if preimage.nil?
+      OTHER_DIGEST = 'a signature covers another digest than the supplied sighash: ' \
+                     'it is checked at another point of the script than the preimage, or has another sighash type'
+      private_constant :OTHER_DIGEST
 
+      # On chain each check hashes the transaction with the script from the last
+      # OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode
+      # has one digest: that of the preimage, where the method checks it. Refuse a
+      # non-empty signature that has another one, before that check or of another
+      # type. Without a preimage the type is unknown and is not checked.
+      def check_signature_digest(sigs, binding_name)
+        preimage = Thread.current[:runar_bound_preimage]
         (sigs.is_a?(Array) ? sigs : [sigs]).each do |sig|
           hex = to_hex_arg(sig).to_s
-          next if hex.empty? || "#{hex[-2..]}000000".casecmp?(preimage[-8..])
+          next if hex.empty?
 
-          raise "#{func}: a signature's sighash type is not that of the preimage, so it cannot verify — " \
-                'a node aborts the script under NULLFAIL (BIP146)'
+          Thread.current[:runar_signature_checked] = true
+          next if preimage.nil?
+          next if Thread.current[:runar_preimage_checked] && sighash_type?(preimage, hex[-2..])
+
+          raise Runar::SDK::OnChainUnverifiableError.new(Thread.current[:runar_strict_method], binding_name, OTHER_DIGEST)
         end
       end
 
-      # +checkPreimage+ of the binding +ref+ on chain: false when the hash differs.
-      # It must be an argument that +bind_preimage+ compared with the contract's
+      # The last four bytes of a BIP-143 preimage (hex) are its sighash type,
+      # little-endian.
+      def sighash_type?(preimage, type_hex)
+        "#{type_hex}000000".casecmp?(preimage[-8..])
+      end
+
+      # +checkPreimage+ of the binding +ref+ on chain: false when the hash differs,
+      # or the sighash type is not the one the script appends to its signature
+      # (+node+, the +check_preimage+ value: +sighashFlag+, default 0x41). The
+      # operand must be an argument that +bind_preimage+ compared with the contract's
       # script. Equal bytes from elsewhere are not enough: this check may cover
       # another part of it.
-      def check_bound_preimage(ref, env, ctx, binding_name)
+      def check_bound_preimage(ref, env, ctx, binding_name, node = {})
+        refuse = lambda do |reason|
+          raise Runar::SDK::OnChainUnverifiableError.new(Thread.current[:runar_strict_method], binding_name, reason)
+        end
+        refuse.call(OTHER_DIGEST) if Thread.current[:runar_signature_checked]
         return false unless verify_preimage_real(env[ref], ctx.sighash)
-        return true if Thread.current[:runar_script_bytes].key?(ref)
+        unless Thread.current[:runar_script_bytes].key?(ref)
+          refuse.call('the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked')
+        end
 
-        raise Runar::SDK::OnChainUnverifiableError.new(
-          Thread.current[:runar_strict_method], binding_name,
-          'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked'
-        )
+        preimage = to_hex_arg(env[ref])
+        return false unless sighash_type?(preimage, format('%02x', node['sighashFlag'] || 0x41))
+        if node['bindingVariant'] == 'all' && [preimage[0, 8]].pack('H*').unpack1('l<') <= 1
+          refuse.call('the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1')
+        end
+        Thread.current[:runar_preimage_checked] = true
       end
 
       # Refuse unless the state section of the script, after its last OP_RETURN, is

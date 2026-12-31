@@ -145,7 +145,7 @@ pub const ANFNode = union(enum) {
         state_values: []const []const u8 = &.{},
     },
     // On-chain-only operations — skip in simulation
-    check_preimage: struct { preimage: []const u8 = "" },
+    check_preimage: CheckPreimage,
     deserialize_state: struct { preimage: []const u8 = "" },
     get_state_script: struct {},
     add_raw_output: struct {
@@ -221,6 +221,14 @@ pub const StrictError = error{
 /// When `real_crypto` is non-null, crypto built-ins (`checkSig`,
 /// `checkMultiSig`, `checkPreimage`) verify against the supplied 32-byte
 /// sighash instead of mock-returning `true`. See `executeOnChainAuthoritative`.
+/// A `check_preimage` node: the sighash type its script appends to the signature,
+/// and whether the method has `@bindingVariant all`.
+const CheckPreimage = struct {
+    preimage: []const u8 = "",
+    sighash_flag: u8 = 0x41,
+    binding_variant_all: bool = false,
+};
+
 const StrictCtx = struct {
     method_name: []const u8,
     last_binding_name: []const u8 = "<anonymous>",
@@ -230,6 +238,10 @@ const StrictCtx = struct {
     /// The argument (hex) whose hash256 is the sighash, once `bindPreimage` has
     /// checked its scriptCode.
     preimage: ?[]const u8 = null,
+    /// A `checkPreimage` of that argument has passed in this run.
+    preimage_checked: bool = false,
+    /// A non-empty signature has been checked in this run.
+    signed: bool = false,
     /// F-164 (round 2): set by `evalBindings` immediately before evaluating
     /// EACH binding — true only when that specific binding is one of the
     /// two auto-injected prologue asserts (checkPreimage's assert + the
@@ -925,6 +937,11 @@ fn evalBindings(
             return error.NotModelled;
         }
         try env.put(binding.name, val);
+        // A ByteString that an operation makes is not the argument whose name it takes.
+        if (val == .bytes) switch (binding.value) {
+            .call, .bin_op, .unary_op => _ = eval_ctx.script_bytes.remove(binding.name),
+            else => {},
+        };
     }
 }
 
@@ -1190,10 +1207,10 @@ fn evalNode(
             }
             if (real_crypto != null and std.mem.eql(u8, c.func, "checkPreimage")) {
                 const bound = c.args.len > 0 and eval_ctx.script_bytes.contains(c.args[0]);
-                return checkBoundPreimage(allocator, strict_ctx.?, getArg(c.args, 0, env), bound);
+                return checkBoundPreimage(allocator, strict_ctx.?, getArg(c.args, 0, env), bound, .{});
             }
-            if (std.mem.eql(u8, c.func, "checkSig") or std.mem.eql(u8, c.func, "checkMultiSig")) {
-                if (strict_ctx) |sc| if (!signatureTypesMatch(getArg(c.args, 0, env), sc.preimage)) return error.ScriptNumberError;
+            if (real_crypto != null and (std.mem.eql(u8, c.func, "checkSig") or std.mem.eql(u8, c.func, "checkMultiSig"))) {
+                try checkSignatureDigest(getArg(c.args, 0, env), strict_ctx.?);
             }
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
@@ -1383,7 +1400,7 @@ fn evalNode(
         .check_preimage => |cp| {
             const ctx = strict_ctx orelse return .{ .boolean = true };
             if (ctx.real_crypto == null) return .{ .boolean = true };
-            return checkBoundPreimage(allocator, ctx, env.get(cp.preimage) orelse anf_none, eval_ctx.script_bytes.contains(cp.preimage));
+            return checkBoundPreimage(allocator, ctx, env.get(cp.preimage) orelse anf_none, eval_ctx.script_bytes.contains(cp.preimage), cp);
         },
         // `bindPreimage` has compared the state in the preimage with
         // `current_state`.
@@ -1405,6 +1422,10 @@ fn evalNode(
         // F-0161 (TS F-145): with out_arity 0 an asm span is a check and
         // produces no value; otherwise its result cannot be computed off-chain.
         .raw_script => |rs| {
+            if (strict_ctx) |ctx| if (ctx.real_crypto != null) {
+                ctx.refusal = "an asm() span of the method cannot be checked off-chain";
+                return error.AssertionFailure;
+            };
             if (rs.out_arity) |n| if (n == 0) return anf_none;
             return error.NotModelled;
         },
@@ -2909,7 +2930,10 @@ fn bindPreimage(
         ctx.refusal = "the contract's script cannot be built";
         const expected = contractScript(allocator, artifact, constructor_args, script orelse "", method.name, param.name, tail) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return error.AssertionFailure,
+            else => {
+                if (err == error.ScriptCodeNotRecorded) ctx.refusal = "the artifact does not record which part of the script the preimage is checked against; compile the contract again with a current compiler";
+                return error.AssertionFailure;
+            },
         };
         ctx.refusal = "the preimage's scriptCode is not the script of this contract";
         if (script == null or !std.ascii.eqlIgnoreCase(script.?, expected)) return error.AssertionFailure;
@@ -2941,35 +2965,59 @@ fn contractScript(
     return contract.preimageScript(method_name, preimage_param, tail);
 }
 
-/// The preimage (hex) ends with the sighash type of the digest, so a non-empty
-/// signature with another type byte cannot verify on chain, and NULLFAIL aborts.
-/// ECDSA alone does not see that byte. Without a preimage the type is unknown and
-/// is not checked.
-fn signatureTypesMatch(sigs: ANFValue, preimage: ?[]const u8) bool {
-    const pre = preimage orelse return true;
+/// Why `checkSignatureDigest` and `checkBoundPreimage` refuse.
+const other_digest = "a signature covers another digest than the supplied sighash: " ++
+    "it is checked at another point of the script than the preimage, or has another sighash type";
+
+/// On chain each check hashes the transaction with the script from the last
+/// OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode has
+/// one digest: that of the preimage, where the method checks it. Refuse a
+/// non-empty signature that has another one, before that check or of another type.
+/// Without a preimage the type is unknown and is not checked.
+fn checkSignatureDigest(sigs: ANFValue, ctx: *StrictCtx) error{AssertionFailure}!void {
     switch (sigs) {
-        .array => |items| {
-            for (items) |sig| if (!signatureTypesMatch(sig, preimage)) return false;
-            return true;
-        },
+        .array => |items| for (items) |sig| try checkSignatureDigest(sig, ctx),
         .bytes => |hex| {
-            if (hex.len < 2) return true;
-            return std.ascii.eqlIgnoreCase(hex[hex.len - 2 ..], pre[pre.len - 8 .. pre.len - 6]) and
-                std.mem.eql(u8, pre[pre.len - 6 ..], "000000");
+            if (hex.len < 2) return;
+            ctx.signed = true;
+            const pre = ctx.preimage orelse return;
+            if (ctx.preimage_checked and hasSighashType(pre, hexByteDecode(hex[hex.len - 2], hex[hex.len - 1]))) return;
+            ctx.refusal = other_digest;
+            return error.AssertionFailure;
         },
-        else => return true,
+        else => {},
     }
 }
 
-/// `checkPreimage` on chain: false when the hash differs. `bound`: the operand is
-/// an argument that `bindPreimage` compared with the contract's script. Equal bytes
+/// The last four bytes of a BIP-143 preimage (hex) are its sighash type,
+/// little-endian.
+fn hasSighashType(preimage: []const u8, sighash_type: u8) bool {
+    const at = preimage.len - 8;
+    return hexByteDecode(preimage[at], preimage[at + 1]) == sighash_type and std.mem.eql(u8, preimage[at + 2 ..], "000000");
+}
+
+/// `checkPreimage` on chain: false when the hash differs, or the sighash type is
+/// not the one the script appends to its signature. `bound`: the operand is an
+/// argument that `bindPreimage` compared with the contract's script. Equal bytes
 /// from elsewhere are not enough: this check may cover another part of it.
-fn checkBoundPreimage(allocator: std.mem.Allocator, ctx: *StrictCtx, preimage: ANFValue, bound: bool) error{AssertionFailure}!ANFValue {
+fn checkBoundPreimage(allocator: std.mem.Allocator, ctx: *StrictCtx, preimage: ANFValue, bound: bool, node: CheckPreimage) error{AssertionFailure}!ANFValue {
+    if (ctx.signed) {
+        ctx.refusal = other_digest;
+        return error.AssertionFailure;
+    }
     if (!verifyPreimageReal(allocator, preimage, ctx.real_crypto.?.sighash)) return .{ .boolean = false };
     if (!bound) {
         ctx.refusal = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
         return error.AssertionFailure;
     }
+    if (!hasSighashType(preimage.bytes, node.sighash_flag)) return .{ .boolean = false };
+    var version: [4]u8 = undefined;
+    for (&version, 0..) |*byte, i| byte.* = hexByteDecode(preimage.bytes[i * 2], preimage.bytes[i * 2 + 1]);
+    if (node.binding_variant_all and std.mem.readInt(i32, &version, .little) <= 1) {
+        ctx.refusal = "the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1";
+        return error.AssertionFailure;
+    }
+    ctx.preimage_checked = true;
     return .{ .boolean = true };
 }
 
@@ -3487,7 +3535,11 @@ fn parseANFNode(allocator: std.mem.Allocator, val: std.json.Value) ANFParseError
     }
     if (std.mem.eql(u8, kind, "check_preimage") or std.mem.eql(u8, kind, "deserialize_state")) {
         const preimage = if (obj.get("preimage")) |v| (if (v == .string) try allocator.dupe(u8, v.string) else "") else "";
-        if (kind[0] == 'c') return .{ .check_preimage = .{ .preimage = preimage } };
+        if (kind[0] == 'c') return .{ .check_preimage = .{
+            .preimage = preimage,
+            .sighash_flag = if (obj.get("sighashFlag")) |v| (if (v == .integer) std.math.cast(u8, v.integer) orelse 0 else 0) else 0x41,
+            .binding_variant_all = if (obj.get("bindingVariant")) |v| v == .string and std.mem.eql(u8, v.string, "all") else false,
+        } };
         return .{ .deserialize_state = .{ .preimage = preimage } };
     }
     if (std.mem.eql(u8, kind, "get_state_script")) return .{ .get_state_script = .{} };

@@ -417,7 +417,19 @@ public final class AnfInterpreter {
      * hash256 is the sighash, after {@link #bindPreimage} has checked its
      * scriptCode; null when there is none.
      */
-    record RealCrypto(byte[] sighash, byte[] preimage) {}
+    static final class RealCrypto {
+        final byte[] sighash;
+        final byte[] preimage;
+        /** A {@code checkPreimage} of that argument has passed in this run. */
+        boolean preimageChecked;
+        /** A non-empty signature has been checked in this run. */
+        boolean signed;
+
+        RealCrypto(byte[] sighash, byte[] preimage) {
+            this.sighash = sighash;
+            this.preimage = preimage;
+        }
+    }
 
     /**
      * Thrown when an {@code assert} binding's condition is falsy in strict
@@ -841,6 +853,10 @@ public final class AnfInterpreter {
             Map<String, Object> valueNode = asObject(binding.get("value"));
             Object val = evalValue(anf, valueNode, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, bindingName, continuationTaint, scriptBytes, mockedPrologueAsserts);
             env.put(bindingName, val);
+            // A ByteString that an operation makes is not the argument whose name it takes.
+            if (val instanceof String && List.of("call", "bin_op", "unary_op").contains(valueNode.get("kind"))) {
+                scriptBytes.remove(bindingName);
+            }
             if (isContinuationOrigin(valueNode) || refsTainted(valueNode, continuationTaint)) {
                 continuationTaint.add(bindingName);
             }
@@ -1078,11 +1094,11 @@ public final class AnfInterpreter {
                 if (realCrypto != null && "checkPreimage".equals(func)) {
                     Object preimage = argVals.isEmpty() ? null : argVals.get(0);
                     boolean bound = !argNames.isEmpty() && scriptBytes.containsKey(argNames.get(0));
-                    return checkBoundPreimage(preimage, bound, realCrypto, methodName, bindingName);
+                    return checkBoundPreimage(preimage, bound, realCrypto, methodName, bindingName, Map.of());
                 }
                 if (realCrypto != null && !argVals.isEmpty()
                     && ("checkSig".equals(func) || "checkMultiSig".equals(func))) {
-                    checkSignatureTypes(func, argVals.get(0), realCrypto.preimage());
+                    checkSignatureDigest(argVals.get(0), realCrypto, methodName, bindingName);
                 }
                 return evalCall(func, argVals, realCrypto, witness);
             }
@@ -1185,7 +1201,13 @@ public final class AnfInterpreter {
                 // is also present.
                 if (realCrypto == null) return Boolean.TRUE;
                 String preRef = (String) value.get("preimage");
-                return checkBoundPreimage(env.get(preRef), scriptBytes.containsKey(preRef), realCrypto, methodName, bindingName);
+                return checkBoundPreimage(
+                    env.get(preRef), scriptBytes.containsKey(preRef), realCrypto, methodName, bindingName, value);
+            }
+            case "raw_script": {
+                if (realCrypto == null) return null;
+                throw new OnChainUnverifiableException(methodName, bindingName,
+                    "an asm() span of the method cannot be checked off-chain");
             }
             // bindPreimage has compared the state in the preimage with currentState.
             case "deserialize_state":
@@ -1732,7 +1754,7 @@ public final class AnfInterpreter {
                     throw new InterpreterException("checkSig: " + reason
                         + " \u2014 OP_CHECKSIG aborts the script on a malformed signature or public key encoding, it does not push false");
                 }
-                boolean ok = verifyEcdsaReal(args.get(0), args.get(1), realCrypto.sighash());
+                boolean ok = verifyEcdsaReal(args.get(0), args.get(1), realCrypto.sighash);
                 // N-198: NULLFAIL (BIP146). On a node, a NON-EMPTY signature
                 // that does not verify aborts the script; only an empty one
                 // pushes false. So the arm of `checkSig(a, A) || checkSig(b, B)`
@@ -1748,7 +1770,7 @@ public final class AnfInterpreter {
             }
             case "checkMultiSig": {
                 if (realCrypto == null) return Boolean.TRUE;
-                return verifyMultiSigReal(args.get(0), args.get(1), realCrypto.sighash());
+                return verifyMultiSigReal(args.get(0), args.get(1), realCrypto.sighash);
             }
             case "checkPreimage": {
                 return Boolean.TRUE; // on-chain mode answers it in evalValue
@@ -2490,40 +2512,62 @@ public final class AnfInterpreter {
         }
     }
 
+    /** Why {@link #checkSignatureDigest} and {@link #checkBoundPreimage} refuse. */
+    private static final String OTHER_DIGEST =
+        "a signature covers another digest than the supplied sighash: "
+            + "it is checked at another point of the script than the preimage, or has another sighash type";
+
     /**
-     * The preimage ends with the sighash type of the digest, so a non-empty
-     * signature with another type byte cannot verify on chain, and NULLFAIL
-     * aborts. ECDSA alone does not see that byte. Without a preimage the type is
-     * unknown and is not checked.
+     * On chain each check hashes the transaction with the script from the last
+     * OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode
+     * has one digest: that of the preimage, where the method checks it. Refuse a
+     * non-empty signature that has another one, before that check or of another
+     * type. Without a preimage the type is unknown and is not checked.
      */
-    private static void checkSignatureTypes(String func, Object sigs, byte[] preimage) {
-        if (preimage == null) return;
-        byte[] type = Arrays.copyOfRange(preimage, preimage.length - 4, preimage.length);
+    private static void checkSignatureDigest(Object sigs, RealCrypto realCrypto, String methodName, String bindingName) {
         for (Object sig : sigs instanceof List<?> list ? list : java.util.Collections.singletonList(sigs)) {
             byte[] bytes = toBytes(sig);
             if (bytes == null || bytes.length == 0) continue;
-            if (!Arrays.equals(new byte[] {bytes[bytes.length - 1], 0, 0, 0}, type)) {
-                throw new InterpreterException(func
-                    + ": a signature's sighash type is not that of the preimage, so it cannot verify"
-                    + " \u2014 a node aborts the script under NULLFAIL (BIP146)");
+            realCrypto.signed = true;
+            if (realCrypto.preimage != null
+                && !(realCrypto.preimageChecked && hasSighashType(realCrypto.preimage, bytes[bytes.length - 1]))) {
+                throw new OnChainUnverifiableException(methodName, bindingName, OTHER_DIGEST);
             }
         }
     }
 
+    /** The last four bytes of a BIP-143 preimage are its sighash type, little-endian. */
+    private static boolean hasSighashType(byte[] preimage, byte type) {
+        return Arrays.equals(new byte[] {type, 0, 0, 0}, Arrays.copyOfRange(preimage, preimage.length - 4, preimage.length));
+    }
+
     /**
-     * {@code checkPreimage} on chain: false when the hash differs. {@code bound}:
-     * the operand is an argument that {@link #bindPreimage} compared with the
-     * contract's script. Equal bytes from elsewhere are not enough: this check may
-     * cover another part of it.
+     * {@code checkPreimage} on chain: false when the hash differs, or the sighash
+     * type is not the one the script appends to its signature ({@code node}, the
+     * {@code check_preimage} value: {@code sighashFlag}, default 0x41).
+     * {@code bound}: the operand is an argument that {@link #bindPreimage}
+     * compared with the contract's script. Equal bytes from elsewhere are not
+     * enough: this check may cover another part of it.
      */
     private static boolean checkBoundPreimage(
-        Object preimage, boolean bound, RealCrypto realCrypto, String methodName, String bindingName
+        Object preimage, boolean bound, RealCrypto realCrypto, String methodName, String bindingName,
+        Map<String, Object> node
     ) {
-        if (!verifyPreimageReal(preimage, realCrypto.sighash())) return false;
+        if (realCrypto.signed) throw new OnChainUnverifiableException(methodName, bindingName, OTHER_DIGEST);
+        if (!verifyPreimageReal(preimage, realCrypto.sighash)) return false;
         if (!bound) {
             throw new OnChainUnverifiableException(methodName, bindingName,
                 "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked");
         }
+        byte[] bytes = toBytes(preimage);
+        Object flag = node.get("sighashFlag");
+        if (!hasSighashType(bytes, flag == null ? (byte) 0x41 : toBigInt(flag).byteValue())) return false;
+        int version = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
+        if ("all".equals(node.get("bindingVariant")) && version <= 1) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1");
+        }
+        realCrypto.preimageChecked = true;
         return true;
     }
 

@@ -3599,7 +3599,7 @@ func (c *RunarContract) preimageScript(methodName, param, tail string) (string, 
 			limit = len(methods)
 		}
 		if len(c.Artifact.ScriptCodeParams) > 0 || len(c.Artifact.CodeSeparatorIndices) > limit {
-			return "", fmt.Errorf("the artifact does not record which part of the script '%s' checks '%s' against", methodName, param)
+			return "", fmt.Errorf("the artifact does not record which part of the script '%s' checks '%s' against; compile the contract again with a current compiler", methodName, param)
 		}
 		separator = c.codeSepIndexFor(index, slots)
 	}

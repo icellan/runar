@@ -56,6 +56,7 @@ class F0227OnChainPreimageTest {
         List<DynamicTest> tests = new ArrayList<>();
         tests.addAll(replay(vectors));
         tests.addAll(replay(map(vectors.get("stateless"))));
+        tests.addAll(replay(map(vectors.get("asm"))));
         return tests;
     }
 
@@ -100,6 +101,10 @@ class F0227OnChainPreimageTest {
                     case "script" -> "is not the script of this contract";
                     case "build" -> "script cannot be built";
                     case "argument" -> "is not a SigHashPreimage argument of the method";
+                    case "recompile" -> "compile the contract again with a current compiler";
+                    case "digest" -> "covers another digest than the supplied sighash";
+                    case "version" -> "needs a transaction with nVersion greater than 1";
+                    case "asm" -> "asm() span of the method cannot be checked off-chain";
                     default -> throw new IllegalStateException("unknown verdict " + refused);
                 };
                 assertTrue(e.getMessage().contains(want), e.toString());

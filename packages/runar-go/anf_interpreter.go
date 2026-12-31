@@ -128,6 +128,10 @@ type strictCtx struct {
 	// preimage is the argument whose hash256 is the sighash, once
 	// anfBindPreimage has checked its scriptCode. nil until then.
 	preimage []byte
+	// preimageChecked: a checkPreimage of that argument has passed in this run.
+	preimageChecked bool
+	// signed: a non-empty signature has been checked in this run.
+	signed bool
 }
 
 // anfDetectAutoInjectedPrologueAsserts is the Go port of the TS reference's
@@ -812,6 +816,13 @@ func anfEvalBindings(
 	for _, binding := range bindings {
 		val := anfEvalValue(anf, binding.Value, env, stateDelta, dataOutputs, rawOutputs, orderedOutputs, strict, fixture, binding.Name, scriptBytes)
 		env[binding.Name] = val
+		// A ByteString that an operation makes is not the argument whose name it takes.
+		if _, ok := val.(string); ok {
+			switch binding.Value["kind"] {
+			case "call", "bin_op", "unary_op":
+				delete(scriptBytes, binding.Name)
+			}
+		}
 	}
 }
 
@@ -995,10 +1006,10 @@ func anfEvalValue(
 				pre = argVals[0]
 				_, bound = scriptBytes[argNames[0]]
 			}
-			return anfCheckBoundPreimage(pre, bound, strict, bindingName)
+			return anfCheckBoundPreimage(pre, bound, strict, bindingName, nil)
 		}
 		if rc != nil && len(argVals) > 0 && (funcName == "checkSig" || funcName == "checkMultiSig") {
-			anfCheckSignatureTypes(funcName, argVals[0], strict.preimage)
+			anfCheckSignatureDigest(argVals[0], strict, bindingName)
 		}
 		methodNameForErr := ""
 		if strict != nil {
@@ -1278,11 +1289,17 @@ func anfEvalValue(
 		}
 		preRef, _ := value["preimage"].(string)
 		_, bound := scriptBytes[preRef]
-		return anfCheckBoundPreimage(env[preRef], bound, strict, bindingName)
+		return anfCheckBoundPreimage(env[preRef], bound, strict, bindingName, value)
 
 	// On-chain-only operations — skip. anfBindPreimage has compared the state in
 	// the preimage with currentState.
 	case "deserialize_state", "get_state_script":
+		return nil
+
+	case "raw_script":
+		if strict != nil && strict.realCrypto != nil {
+			panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: "an asm() span of the method cannot be checked off-chain"})
+		}
 		return nil
 
 	// N-259: the element values, in order. Its only consumer is
@@ -2333,39 +2350,68 @@ func anfCheckPreimageScript(script, tail string, constructorArgs []interface{}, 
 	}
 }
 
-// anfCheckSignatureTypes: the preimage ends with the sighash type of the digest,
-// so a non-empty signature with another type byte cannot verify on chain, and
-// NULLFAIL aborts. ECDSA alone does not see that byte. Without a preimage the
-// type is unknown and is not checked.
-func anfCheckSignatureTypes(funcName string, sigs interface{}, preimage []byte) {
-	if preimage == nil {
-		return
-	}
+// anfOtherDigest is why anfCheckSignatureDigest and anfCheckBoundPreimage refuse.
+const anfOtherDigest = "a signature covers another digest than the supplied sighash: " +
+	"it is checked at another point of the script than the preimage, or has another sighash type"
+
+// anfCheckSignatureDigest: on chain each check hashes the transaction with the
+// script from the last OP_CODESEPARATOR on, and a signature brings its own sighash
+// type. This mode has one digest: that of the preimage, where the method checks
+// it. Refuse a non-empty signature that has another one, before that check or of
+// another type. Without a preimage the type is unknown and is not checked.
+func anfCheckSignatureDigest(sigs interface{}, strict *strictCtx, bindingName string) {
 	list, ok := sigs.([]interface{})
 	if !ok {
 		list = []interface{}{sigs}
 	}
 	for _, v := range list {
 		sig := anfToHexBytes(v)
-		if len(sig) > 0 && !bytes.Equal([]byte{sig[len(sig)-1], 0, 0, 0}, preimage[len(preimage)-4:]) {
-			panic(&ScriptOpcodeError{Opcode: funcName, Message: "a signature's sighash type is not that of the preimage, so it cannot verify" +
-				" — a node aborts the script under NULLFAIL (BIP146)"})
+		if len(sig) == 0 {
+			continue
+		}
+		strict.signed = true
+		if strict.preimage != nil && !(strict.preimageChecked && anfHasSighashType(strict.preimage, sig[len(sig)-1])) {
+			panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: anfOtherDigest})
 		}
 	}
 }
 
-// anfCheckBoundPreimage is checkPreimage on chain: false when the hash differs.
-// bound: the operand is an argument that anfBindPreimage compared with the
-// contract's script. Equal bytes from elsewhere are not enough: this check may
-// cover another part of it.
-func anfCheckBoundPreimage(preimage interface{}, bound bool, strict *strictCtx, bindingName string) bool {
+// anfHasSighashType: the last four bytes of a BIP-143 preimage are its sighash
+// type, little-endian.
+func anfHasSighashType(preimage []byte, sighashType byte) bool {
+	return bytes.HasSuffix(preimage, []byte{sighashType, 0, 0, 0})
+}
+
+// anfCheckBoundPreimage is checkPreimage on chain: false when the hash differs, or
+// the sighash type is not the one the script appends to its signature (node, the
+// check_preimage value: sighashFlag, default 0x41). bound: the operand is an
+// argument that anfBindPreimage compared with the contract's script. Equal bytes
+// from elsewhere are not enough: this check may cover another part of it.
+func anfCheckBoundPreimage(preimage interface{}, bound bool, strict *strictCtx, bindingName string, node map[string]interface{}) bool {
+	refuse := func(reason string) {
+		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: reason})
+	}
+	if strict.signed {
+		refuse(anfOtherDigest)
+	}
 	if !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
 		return false
 	}
 	if !bound {
-		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName,
-			Reason: "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked"})
+		refuse("the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked")
 	}
+	sighashType := byte(0x41)
+	if flag, ok := node["sighashFlag"]; ok {
+		sighashType = byte(anfToBigInt(flag).Int64())
+	}
+	pre := anfToHexBytes(preimage)
+	if !anfHasSighashType(pre, sighashType) {
+		return false
+	}
+	if node["bindingVariant"] == "all" && int32(binary.LittleEndian.Uint32(pre)) <= 1 {
+		refuse("the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1")
+	}
+	strict.preimageChecked = true
 	return true
 }
 

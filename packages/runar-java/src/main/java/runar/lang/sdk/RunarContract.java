@@ -2667,7 +2667,8 @@ public final class RunarContract {
             && ((artifact.scriptCodeParams() != null && !artifact.scriptCodeParams().isEmpty())
                 || (artifact.codeSeparatorIndices() != null && artifact.codeSeparatorIndices().size() > limit))) {
             throw new IllegalArgumentException("the artifact does not record which part of the script '"
-                + methodName + "' checks '" + param + "' against");
+                + methodName + "' checks '" + param + "' against"
+                + "; compile the contract again with a current compiler");
         }
         int separator = recorded != null ? separatorOffset(recorded) : getCodeSepIndex(index);
         return (ContractScript.renderCodePart(artifact, constructorArgs, inscription) + tail)
