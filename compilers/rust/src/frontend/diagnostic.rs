@@ -489,6 +489,15 @@ pub fn call_in_ignored_member_message(what: &str) -> String {
     format!("{} may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead", what)
 }
 
+/// F-1450: the refusal of an unsigned integer type name on the .runar.rs and
+/// .runar.zig surfaces, or None for any other name. Every Script integer is
+/// signed and nothing checks its range, so a `u64` would accept -1.
+pub fn unsigned_type_message(name: &str) -> Option<String> {
+    matches!(name, "u8" | "u16" | "u32" | "u64" | "u128" | "u256" | "usize").then(|| {
+        format!("unsigned integer type '{}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range", name)
+    })
+}
+
 /// Refusal of a .runar.ts method declaration without `{ ... }`.
 pub fn method_without_body_message(name: &str) -> String {
     format!("method '{}' has no body, so nothing would be compiled for it", name)

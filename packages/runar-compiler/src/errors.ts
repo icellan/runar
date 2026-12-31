@@ -561,6 +561,16 @@ export function invalidEscapeSequenceMessage(escape: string): string {
 /** F-203: CPython's refusal of a non-ASCII character inside b'..' / b"..". */
 export const PY_BYTES_NON_ASCII = 'bytes can only contain ASCII literal characters';
 
+/**
+ * F-1450: the refusal of an unsigned integer type name on the .runar.rs and
+ * .runar.zig surfaces, or null for any other name. Every Script integer is
+ * signed and nothing checks its range, so a `u64` would accept -1.
+ */
+export function unsignedTypeMessage(name: string): string | null {
+  if (!/^u(8|16|32|64|128|256|size)$/.test(name)) return null;
+  return `unsigned integer type '${name}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range`;
+}
+
 /** F-026: prefix of a TypeScript syntactic diagnostic surfaced on .runar.ts. */
 export const TS_SYNTAX_ERROR_PREFIX = 'TypeScript syntax error: ';
 

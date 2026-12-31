@@ -471,6 +471,17 @@ func BareJavaPropertyAssignmentMsg(name string) string {
 	return "bare assignment to property '" + name + "' is not allowed; write `this." + name + " = ...`"
 }
 
+// unsignedTypeMessage is F-1450's refusal of an unsigned integer type name on
+// the .runar.rs and .runar.zig surfaces, or "" for any other name. Every Script
+// integer is signed and nothing checks its range, so a `u64` would accept -1.
+func unsignedTypeMessage(name string) string {
+	switch name {
+	case "u8", "u16", "u32", "u64", "u128", "u256", "usize":
+		return "unsigned integer type '" + name + "' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range"
+	}
+	return ""
+}
+
 // expectedTokenMessage is a parser's "wanted this token, found that one"
 // (F-0944), in the TS reference's words. An empty got is the end of the file.
 func expectedTokenMessage(want, got string) string {

@@ -413,7 +413,7 @@ contract SimpleNFT is StatefulSmartContract {
 | Feature | Real Solidity | Rúnar Solidity-like |
 |---------|--------------|-------------------|
 | Execution model | Account-based EVM | UTXO-based Bitcoin Script |
-| Integer types | `uint256`, `int256`, etc. | `int256` is an alias for `bigint`; no unsigned types |
+| Integer types | `uint256`, `int256`, etc. | `int256` and `uint256` are aliases for the signed, unbounded `bigint`; the sign and the width are not checked |
 | `msg.sender` | Implicit caller | Not available; use `checkSig` for authorization |
 | `payable` | Modifier for receiving ETH | Not applicable; satoshis are UTXO-based |
 | Events | `emit Event(...)` | Not supported |
@@ -481,8 +481,9 @@ port of both (N-093).
 | `RabinPubKey` | `RabinPubKey` |
 | `Point` | `Point` |
 
-Every integer type is the unbounded signed `bigint`: `uint`, `uint256` and the other widths are not checked. A spender can pass a
-negative or an oversized value for such a parameter, so assert the range you rely on, for example `require(a >= 0);`.
+Every integer type is the unbounded signed `bigint`: `uint` and `uint256` are accepted as the usual Solidity names, but
+neither the sign nor the width is checked. A spender can pass a negative or an oversized value
+for a `uint` parameter, so assert the range you rely on, for example `require(a >= 0);`.
 
 Both Solidity-style names (`int256`, `bool`, `bytes`, `address`) and Rúnar-native names (`bigint`, `boolean`, `ByteString`, `Addr`) are accepted. The parser normalizes to Rúnar types.
 

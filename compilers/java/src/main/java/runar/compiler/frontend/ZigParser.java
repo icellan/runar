@@ -191,12 +191,6 @@ public final class ZigParser {
         ZIG_TYPE_MAP.put("i64", "bigint");
         ZIG_TYPE_MAP.put("i128", "bigint");
         ZIG_TYPE_MAP.put("isize", "bigint");
-        ZIG_TYPE_MAP.put("u8", "bigint");
-        ZIG_TYPE_MAP.put("u16", "bigint");
-        ZIG_TYPE_MAP.put("u32", "bigint");
-        ZIG_TYPE_MAP.put("u64", "bigint");
-        ZIG_TYPE_MAP.put("u128", "bigint");
-        ZIG_TYPE_MAP.put("usize", "bigint");
         ZIG_TYPE_MAP.put("comptime_int", "bigint");
         ZIG_TYPE_MAP.put("bool", "boolean");
         ZIG_TYPE_MAP.put("void", "void");
@@ -990,7 +984,13 @@ public final class ZigParser {
 
             // Bare ident
             if (current().kind == Kind.IDENT) {
-                String n = advance().value;
+                Token t = advance();
+                String n = t.value;
+                String unsigned = LexDiag.unsignedType(n);
+                if (unsigned != null) {
+                    errors.add(LexDiag.at(file, t.line, t.col, unsigned));
+                    return new ParsedType(makeTypeNode("bigint"), n, false);
+                }
                 String mapped = mapZigType(n);
                 return new ParsedType(makeTypeNode(mapped), n, false);
             }

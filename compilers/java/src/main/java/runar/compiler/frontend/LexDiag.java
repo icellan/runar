@@ -576,6 +576,20 @@ final class LexDiag {
         return at(file, line, col, "Expected '" + want + "', got '" + found + "'");
     }
 
+    /**
+     * F-1450: the refusal of an unsigned integer type name on the .runar.rs and
+     * .runar.zig surfaces, or null for any other name. Every Script integer is
+     * signed and nothing checks its range, so a {@code u64} would accept -1.
+     */
+    static String unsignedType(String name) {
+        return switch (name) {
+            case "u8", "u16", "u32", "u64", "u128", "u256", "usize" -> "unsigned integer type '" + name
+                + "' is not supported: Script integers are signed, so a negative value would pass; "
+                + "use i64 or Bigint and assert the range";
+            default -> null;
+        };
+    }
+
     static String at(String file, int line, int col, String message) {
         return file + ":" + line + ":" + col + ": " + message;
     }

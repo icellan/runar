@@ -9,7 +9,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, unsigned_type_message, Diagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::identifier_collision::DeclaredIdents;
@@ -962,7 +962,12 @@ impl RustDslParser {
             };
         }
         if let TokenType::Ident(name) = self.current().typ.clone() {
+            let loc = self.loc();
             self.advance_clone();
+            if let Some(msg) = unsigned_type_message(&name) {
+                self.errors.push(Diagnostic::error(msg, Some(loc)));
+                return TypeNode::Primitive(PrimitiveTypeName::Bigint);
+            }
             let mapped = map_rust_type(&name);
             if let Some(prim) = PrimitiveTypeName::from_str(&mapped) {
                 TypeNode::Primitive(prim)
@@ -1753,7 +1758,7 @@ fn map_rust_type(name: &str) -> String {
         // of a pair whose narrow half (`Bigint` = i64) REFUSES what it cannot
         // represent. A different Rust runtime type, the same Script primitive:
         // reaching for it must not change one emitted byte. R-RustBigint.
-        "Bigint" | "BigintBig" | "Int" | "i64" | "u64" | "i128" | "u128" => "bigint".to_string(),
+        "Bigint" | "BigintBig" | "Int" | "i64" | "i128" => "bigint".to_string(),
         "Bool" | "bool" => "boolean".to_string(),
         "Sha256Digest" => "Sha256".to_string(),
         _ => name.to_string(),
@@ -1919,9 +1924,7 @@ impl P2PKH {
     fn test_type_mapping_works() {
         // i64 -> bigint
         assert_eq!(map_rust_type("i64"), "bigint");
-        assert_eq!(map_rust_type("u64"), "bigint");
         assert_eq!(map_rust_type("i128"), "bigint");
-        assert_eq!(map_rust_type("u128"), "bigint");
         assert_eq!(map_rust_type("Bigint"), "bigint");
         // bool -> boolean
         assert_eq!(map_rust_type("bool"), "boolean");

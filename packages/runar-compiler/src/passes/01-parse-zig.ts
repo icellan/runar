@@ -30,7 +30,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_BLOCK_COMMENT, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
+import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_BLOCK_COMMENT, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT, unsignedTypeMessage } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
@@ -222,12 +222,6 @@ const ZIG_TYPE_MAP: Record<string, string> = {
   i64: 'bigint',
   i128: 'bigint',
   isize: 'bigint',
-  u8: 'bigint',
-  u16: 'bigint',
-  u32: 'bigint',
-  u64: 'bigint',
-  u128: 'bigint',
-  usize: 'bigint',
   comptime_int: 'bigint',
   bool: 'boolean',
   void: 'void',
@@ -765,7 +759,13 @@ class ZigParser extends ParserCore<ZigToken> {
     }
 
     if (this.current().type === 'ident') {
+      const loc = this.loc();
       const name = this.advance().value;
+      const unsigned = unsignedTypeMessage(name);
+      if (unsigned) {
+        this.errors.push(makeDiagnostic(unsigned, 'error', loc));
+        return { type: { kind: 'primitive_type', name: 'bigint' }, rawName: name };
+      }
       const mapped = mapZigType(name);
       return { type: makePrimitiveOrCustom(mapped), rawName: name };
     }

@@ -184,7 +184,7 @@ class RustParserTest {
                 #[readonly]
                 pub a: i64,
                 #[readonly]
-                pub b: u64,
+                pub b: i128,
                 #[readonly]
                 pub c: i128,
                 #[readonly]

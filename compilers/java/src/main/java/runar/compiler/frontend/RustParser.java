@@ -320,9 +320,7 @@ public final class RustParser {
         TYPE_MAP.put("BigintBig", "bigint");
         TYPE_MAP.put("Int", "bigint");
         TYPE_MAP.put("i64", "bigint");
-        TYPE_MAP.put("u64", "bigint");
         TYPE_MAP.put("i128", "bigint");
-        TYPE_MAP.put("u128", "bigint");
         TYPE_MAP.put("bigint", "bigint");
         TYPE_MAP.put("Bool", "boolean");
         TYPE_MAP.put("bool", "boolean");
@@ -876,6 +874,11 @@ public final class RustParser {
         if (tok.kind == TOK_IDENT) {
             String name = tok.value;
             s.advance();
+            String unsigned = LexDiag.unsignedType(name);
+            if (unsigned != null) {
+                s.addError(LexDiag.at(s.filename, tok.line, tok.col, unsigned));
+                return new PrimitiveType(PrimitiveTypeName.BIGINT);
+            }
 
             // FixedArray<T, N>
             if (name.equals("FixedArray") && s.check(TOK_LT)) {

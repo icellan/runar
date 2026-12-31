@@ -26,6 +26,7 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     OUTSIDE_CONTRACT,
     RUST_OUTSIDE_FUNCTION,
+    unsigned_type_message,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -260,9 +261,7 @@ _TYPE_MAP: dict[str, str] = {
     "BigintBig": "bigint",
     "Int": "bigint",
     "i64": "bigint",
-    "u64": "bigint",
     "i128": "bigint",
-    "u128": "bigint",
     "bigint": "bigint",
     "Bool": "boolean",
     "bool": "boolean",
@@ -719,6 +718,11 @@ class _RustParser:
 
         if tok.kind == TOK_IDENT:
             name = tok.value
+            unsigned = unsigned_type_message(name)
+            if unsigned:
+                self.errors.append(Diagnostic(message=unsigned, severity=Severity.ERROR, loc=self.loc()))
+                self.advance()
+                return PrimitiveType(name="bigint")
             self.advance()
 
             # Handle FixedArray<T, N> syntax (Vec<T> is not FixedArray)

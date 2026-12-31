@@ -1967,6 +1967,174 @@
       "file": "C.runar.sol",
       "want": "a trailing comma is not allowed in .runar.sol",
       "src": "pragma runar ^0.1.0;\ncontract C is SmartContract {\n    int immutable k;\n    constructor(int _k) { k = _k; }\n    function unlock(int a) public { require(h(a) == k); } function h(int b) private returns (int,) { return b; }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u8 parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u8'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: u8) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u8 parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u8'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: u8) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u16 parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u16'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: u16) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u16 parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u16'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: u16) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u32 parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u32'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: u32) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u32 parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u32'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: u32) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u64 parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u64'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: u64) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u64 parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u64'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: u64) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u128 parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u128'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: u128) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u128 parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u128'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: u128) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u256 parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u256'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: u256) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u256 parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u256'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: u256) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs usize parameter",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'usize'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: usize) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig usize parameter",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'usize'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: usize) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u64 field",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u64'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: u64 }\nimpl C {\n    pub fn unlock(&self, a: Bigint) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u64 field",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u64'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: u64,\n    pub fn init(k: u64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u64 local",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u64'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: Bigint) { let b: u64 = a; assert!(b == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig usize local",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'usize'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { const b: usize = a; runar.assert(b == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u64 return type",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u64'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: Bigint }\nimpl C {\n    pub fn unlock(&self, a: Bigint) { assert!(self.f(a) == self.k); }\n    fn f(&self, x: Bigint) -> u64 { x }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u64 return type",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u64'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(self.f(a) == self.k); }\n    fn f(self: *const C, x: i64) u64 { _ = self; return x; }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs u64 array element",
+      "file": "C.runar.rs",
+      "want": "unsigned integer type 'u64'",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: [u64; 2] }\nimpl C {\n    pub fn unlock(&self, a: Bigint) { assert!(a == self.k[0]); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u64 array element",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u64'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: [2]u64,\n    pub fn init(k: [2]u64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(a == self.k[0]); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig Readonly u64 field",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u64'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: runar.Readonly(u64),\n    pub fn init(k: runar.Readonly(u64)) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(a == self.k); }\n};\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig u64 cast",
+      "file": "C.runar.zig",
+      "want": "unsigned integer type 'u64'",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: i64,\n    pub fn init(k: i64) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@as(u64, a) == self.k); }\n};\n"
     }
   ],
   "accept": [
@@ -2445,6 +2613,20 @@
       "file": "C.runar.go",
       "hex": "009c",
       "src": "package contract\n\nimport \"github.com/icellan/runar/packages/runar-go\"\n\ntype C struct {\n\trunar.SmartContract\n\tK runar.Int `runar:\"readonly\"`\n}\n\nfunc (c *C) Unlock(a runar.Int) {\n\tvar b = a\n\trunar.Assert(b == c.K)\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "rs signed integer names",
+      "file": "C.runar.rs",
+      "hex": "009c",
+      "src": "use runar::prelude::*;\n#[runar::contract]\npub struct C { #[readonly] pub k: i64 }\nimpl C {\n    pub fn unlock(&self, a: i128) { assert!(a == self.k); }\n}\n"
+    },
+    {
+      "item": "F-1450",
+      "name": "zig signed integer names",
+      "file": "C.runar.zig",
+      "hex": "009c",
+      "src": "const runar = @import(\"runar\");\npub const C = struct {\n    pub const Contract = runar.SmartContract;\n    k: runar.Bigint,\n    pub fn init(k: runar.Bigint) C { return .{ .k = k }; }\n    pub fn unlock(self: *const C, a: i64) void { runar.assert(@as(i64, a) == self.k); }\n};\n"
     }
   ]
 }

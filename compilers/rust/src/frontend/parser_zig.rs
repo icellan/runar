@@ -137,7 +137,6 @@ fn zig_bare_string_literal_message(lit: &str) -> String {
 fn map_zig_type(name: &str) -> &str {
     match name {
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => "bigint",
-        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => "bigint",
         "comptime_int" => "bigint",
         "Bigint" | "BigintBig" => "bigint",
         "bool" => "boolean",
@@ -1023,7 +1022,12 @@ impl<'a> ZigParser<'a> {
 
         // Plain identifier type
         if matches!(self.peek(), Token::Ident(_)) {
+            let l = self.loc();
             let name = self.expect_ident();
+            if let Some(msg) = super::diagnostic::unsigned_type_message(&name) {
+                self.errors.push(format!("{}:{}:{}: {}", l.file, l.line, l.column, msg));
+                return (TypeNode::Primitive(PrimitiveTypeName::Bigint), false, false);
+            }
             let mapped = map_zig_type(&name);
             return (make_type_node(mapped), false, false);
         }
@@ -2866,7 +2870,7 @@ mod tests {
     #[test]
     fn test_type_mapping() {
         assert_eq!(map_zig_type("i64"), "bigint");
-        assert_eq!(map_zig_type("u32"), "bigint");
+        assert_eq!(map_zig_type("i32"), "bigint");
         assert_eq!(map_zig_type("bool"), "boolean");
         assert_eq!(map_zig_type("void"), "void");
         assert_eq!(map_zig_type("Addr"), "Addr");

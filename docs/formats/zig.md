@@ -207,7 +207,6 @@ port of both (N-093).
 | Zig type | Rúnar type |
 |----------|-----------|
 | `i8`, `i16`, `i32`, `i64`, `i128` | `bigint` |
-| `u8`, `u16`, `u32`, `u64`, `u128` | `bigint` |
 | `runar.BigintBig` | `bigint` (native `u256`: the full 256-bit coordinate `ecPointX` / `ecPointY` return and `ecMakePoint` takes) |
 | `bool` | `boolean` |
 | `runar.ByteString` | `ByteString` |
@@ -222,8 +221,12 @@ port of both (N-093).
 | `runar.Point` | `Point` |
 | `[N]runar.ByteString` | fixed-size array |
 
-Every integer type is the unbounded signed `bigint`: `u8`, `u64` and the other widths are not checked. A spender can pass a
-negative or an oversized value for such a parameter, so assert the range you rely on, for example `runar.assert(a >= 0);`.
+Every integer type is the unbounded signed `bigint`: the width is not checked. A spender can pass a negative or an
+oversized value for such a parameter, so assert the range you rely on, for example `runar.assert(a >= 0);`.
+
+The unsigned names `u8`, `u16`, `u32`, `u64`, `u128`, `u256` and `usize` are a compile error, also in `@as(u64, a)`,
+because the script would accept a negative value. Write `i64` or `runar.Bigint` and assert the range. To index, write
+`data[@intCast(i)]`.
 
 ---
 

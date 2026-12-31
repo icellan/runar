@@ -495,6 +495,16 @@ def bare_java_property_assignment_message(name: str) -> str:
     return f"bare assignment to property '{name}' is not allowed; write `this.{name} = ...`"
 
 
+def unsigned_type_message(name: str) -> str | None:
+    """F-1450: the refusal of an unsigned integer type name on the .runar.rs
+    and .runar.zig surfaces, or None for any other name. Every Script integer is
+    signed and nothing checks its range, so a ``u64`` would accept -1."""
+    if name not in ("u8", "u16", "u32", "u64", "u128", "u256", "usize"):
+        return None
+    return (f"unsigned integer type '{name}' is not supported: Script integers are signed, so a negative value "
+            "would pass; use i64 or Bigint and assert the range")
+
+
 def lex_error(message: str, file: str, line: int, column: int) -> Diagnostic:
     """A tokenizer diagnostic located at line:column of file."""
     return Diagnostic(message=message, severity=Severity.ERROR,

@@ -1010,7 +1010,12 @@ func (p *rustMacroParser) parseRustType() TypeNode {
 
 	if p.current().kind == rustTokIdent {
 		name := p.current().value
+		loc := p.loc()
 		p.advance()
+		if msg := unsignedTypeMessage(name); msg != "" {
+			p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError, Loc: &loc})
+			return PrimitiveType{Name: "bigint"}
+		}
 		mapped := rustMapType(name)
 		if IsPrimitiveType(mapped) {
 			return PrimitiveType{Name: mapped}
@@ -1023,7 +1028,7 @@ func (p *rustMacroParser) parseRustType() TypeNode {
 
 func rustMapType(name string) string {
 	switch name {
-	case "Bigint", "Int", "i64", "u64", "i128", "u128":
+	case "Bigint", "Int", "i64", "i128":
 		return "bigint"
 	// BigintBig is packages/runar-rs's num_bigint::BigInt, the wide half of a
 	// pair whose narrow half (Bigint = i64) REFUSES what it cannot represent.

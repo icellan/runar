@@ -217,9 +217,9 @@ module RunarCompiler
       # represent. A different Rust runtime type, the same Script primitive:
       # reaching for it must not change one emitted byte. R-RustBigint.
       "BigintBig" => "bigint",
-      "i64" => "bigint", "u64" => "bigint",
-      "i128" => "bigint", "u128" => "bigint",
-      "i256" => "bigint", "u256" => "bigint",
+      "i64" => "bigint",
+      "i128" => "bigint",
+      "i256" => "bigint",
       "bigint" => "bigint",
       "Bool" => "boolean", "bool" => "boolean", "boolean" => "boolean",
       "ByteString" => "ByteString",
@@ -1089,7 +1089,12 @@ module RunarCompiler
         end
 
         if check(TOK_IDENT) || check(TOK_SELF)
+          type_loc = loc
           type_name = advance.value
+          if (unsigned = Frontend.unsigned_type_message(type_name))
+            @errors << Diagnostic.new(message: unsigned, severity: Severity::ERROR, loc: type_loc)
+            return PrimitiveType.new(name: "bigint")
+          end
           mapped = Frontend.map_rust_type(type_name)
           return Frontend.rust_parse_type_name(mapped)
         end

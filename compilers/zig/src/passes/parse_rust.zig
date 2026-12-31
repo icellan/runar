@@ -540,9 +540,7 @@ fn mapRustType(name: []const u8) []const u8 {
         .{ "BigintBig", "bigint" },
         .{ "Int", "bigint" },
         .{ "i64", "bigint" },
-        .{ "u64", "bigint" },
         .{ "i128", "bigint" },
-        .{ "u128", "bigint" },
         .{ "Bool", "boolean" },
         .{ "bool", "boolean" },
         .{ "ByteString", "ByteString" },
@@ -1174,6 +1172,11 @@ const Parser = struct {
         }
 
         if (self.current.kind == .ident) {
+            if (lex_diag.isUnsignedType(self.current.text)) {
+                self.addErrorFmt(lex_diag.UNSIGNED_TYPE_FMT, .{self.current.text});
+                _ = self.bump();
+                return .{ .primitive_type = .bigint };
+            }
             const name = self.bump().text;
             // F-0723: no type takes arguments here. Skip them after the error.
             if (self.current.kind == .lt) {

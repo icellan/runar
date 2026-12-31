@@ -610,6 +610,14 @@ keeps the script it was created with. This list is not complete.
   kept the high bits it should drop, and the `Exact` shifts lost their check for dropped bits. Use `<<`, `>>` or `%`.
   The Zig compiler no longer accepts `@divFloor` and `@rem` either; the other six already refused them.
 
+### Compilers (`.runar.rs`, `.runar.zig`): unsigned integer types are refused (F-1450)
+
+- **BREAKING: `u8`, `u16`, `u32`, `u64`, `u128`, `u256` and `usize` are a compile error in `.runar.rs` and `.runar.zig`.**
+  Script integers are signed, so `a: u64` accepted `-1`. Use `i64` or `Bigint` and assert the range, for example
+  `assert!(a >= 0);`. A Rust literal suffix (`5u64`) still compiles.
+- `.runar.move` and `.runar.sol` still accept `u64`, `uint` and `uint256`. They are signed and unbounded there too, and
+  the format guides now say so.
+
 ### Compilers (`.runar.zig`): `@mod` is floored (F-0548)
 
 - **`@mod(a, b)` compiles to a different script.** It is now `((a % b) + b) % b`, so the result has the sign of `b`, as in

@@ -465,12 +465,6 @@ var zigTypeMap = map[string]string{
 	"i64":          "bigint",
 	"i128":         "bigint",
 	"isize":        "bigint",
-	"u8":           "bigint",
-	"u16":          "bigint",
-	"u32":          "bigint",
-	"u64":          "bigint",
-	"u128":         "bigint",
-	"usize":        "bigint",
 	"comptime_int": "bigint",
 	"Bigint":       "bigint",
 	"BigintBig":    "bigint",
@@ -644,7 +638,12 @@ func (p *zigParser) parseType() zigParsedType {
 
 	// Simple identifier type
 	if p.check(zigTokIdent) {
+		loc := p.loc()
 		name := p.advance().value
+		if msg := unsignedTypeMessage(name); msg != "" {
+			p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError, Loc: &loc})
+			return zigParsedType{typeNode: PrimitiveType{Name: "bigint"}, rawName: name}
+		}
 		mapped := zigMapType(name)
 		return zigParsedType{typeNode: zigMakePrimitiveOrCustom(mapped), rawName: name}
 	}

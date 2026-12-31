@@ -290,6 +290,18 @@ pub fn charLen(source: []const u8, start: usize) usize {
     return @min(n, source.len - start);
 }
 
+/// F-1450: the tail of the refusal of an unsigned integer type name on the
+/// .runar.rs and .runar.zig surfaces (print the name in front). Every Script
+/// integer is signed and nothing checks its range, so a `u64` would accept -1.
+pub const UNSIGNED_TYPE_FMT = "unsigned integer type '{s}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range";
+
+pub fn isUnsignedType(name: []const u8) bool {
+    for ([_][]const u8{ "u8", "u16", "u32", "u64", "u128", "u256", "usize" }) |t| {
+        if (std.mem.eql(u8, name, t)) return true;
+    }
+    return false;
+}
+
 /// N-214: `errors` with `file:line:col: Unexpected character '<c>'` in front,
 /// when `u` is set.
 pub fn prependUnexpected(allocator: std.mem.Allocator, errors: [][]const u8, file_name: []const u8, u: ?Unexpected) [][]const u8 {

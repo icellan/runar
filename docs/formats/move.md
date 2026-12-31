@@ -192,8 +192,9 @@ types. They compile to `OP_NEGATE` and `OP_INVERT`, as on the other surfaces.
 
 ### Integer Range
 
-Every integer type is the unbounded signed `bigint`: `u64`, `u128`, `u256` and the other widths are not checked. A spender can pass a
-negative or an oversized value for such a parameter, so assert the range you rely on, for example `assert!(a >= 0, 0);`.
+Every integer type is the unbounded signed `bigint`: `u64`, `u128` and `u256` are accepted because Move has no other
+integer types, but neither the sign nor the width is checked. A spender can pass a negative or an oversized value
+for a `u64` parameter, so assert the range you rely on, for example `assert!(a >= 0, 0);`.
 
 ### Operator Precedence
 

@@ -885,6 +885,11 @@ const Parser = struct {
             return .{ .fixed_array_type = .{ .element = inner_ptr, .length = size } };
         }
         if (self.current.kind == .ident) {
+            if (lex_diag.isUnsignedType(self.current.text)) {
+                self.addErrorFmt(lex_diag.UNSIGNED_TYPE_FMT, .{self.current.text});
+                _ = self.bump();
+                return .{ .primitive_type = .bigint };
+            }
             if (std.mem.eql(u8, self.current.text, "i64")) { _ = self.bump(); return .{ .primitive_type = .bigint }; }
             if (std.mem.eql(u8, self.current.text, "bool")) { _ = self.bump(); return .{ .primitive_type = .boolean }; }
             if (std.mem.eql(u8, self.current.text, "runar")) {
@@ -1954,6 +1959,9 @@ const Parser = struct {
                 } else if (std.mem.eql(u8, builtin_name, "as")) {
                     // @as(T, expr) — type coercion, return the expression
                     if (args.len != 2) { self.addError("@as expects 2 arguments"); break :blk null; }
+                    if (args[0] == .identifier and lex_diag.isUnsignedType(args[0].identifier)) {
+                        self.addErrorFmt(lex_diag.UNSIGNED_TYPE_FMT, .{args[0].identifier});
+                    }
                     break :blk args[1];
                 } else {
                     self.addErrorFmt("unsupported Zig builtin: @{s}", .{builtin_name});

@@ -43,6 +43,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     host_precedence_message,
     OUTSIDE_CONTRACT,
     ZIG_MISSING_CONTRACT_MARKER,
+    unsigned_type_message,
     ZIG_BLOCK_COMMENT,
     ZIG_LIST_COMMA,
     ZIG_STRUCT_INIT_DOT,
@@ -189,12 +190,6 @@ _ZIG_TYPE_MAP: dict[str, str] = {
     "i64": "bigint",
     "i128": "bigint",
     "isize": "bigint",
-    "u8": "bigint",
-    "u16": "bigint",
-    "u32": "bigint",
-    "u64": "bigint",
-    "u128": "bigint",
-    "usize": "bigint",
     "comptime_int": "bigint",
     "bool": "boolean",
     "void": "void",
@@ -1036,7 +1031,12 @@ class _ZigParser:
 
         # Bare identifier type
         if self._current().kind == TOK_IDENT:
+            loc = self._loc()
             name = self._advance().value
+            unsigned = unsigned_type_message(name)
+            if unsigned:
+                self._errors.append(f"{loc.file}:{loc.line}:{loc.column}: {unsigned}")
+                return (PrimitiveType(name="bigint"), name, False, False)
             mapped = _map_zig_type(name)
             return (_make_type_node(mapped), name, False, False)
 

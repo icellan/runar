@@ -103,12 +103,6 @@ module RunarCompiler
       "i64"         => "bigint",
       "i128"        => "bigint",
       "isize"       => "bigint",
-      "u8"          => "bigint",
-      "u16"         => "bigint",
-      "u32"         => "bigint",
-      "u64"         => "bigint",
-      "u128"        => "bigint",
-      "usize"       => "bigint",
       "comptime_int" => "bigint",
       "bool"        => "boolean",
       "void"        => "void",
@@ -1000,7 +994,12 @@ module RunarCompiler
 
         # Plain identifier type
         if check(TOK_IDENT)
+          type_loc = loc
           name = advance.value
+          if (unsigned = Frontend.unsigned_type_message(name))
+            @errors << Diagnostic.new(message: unsigned, severity: Severity::ERROR, loc: type_loc)
+            return { type: PrimitiveType.new(name: "bigint"), raw_name: name }
+          end
           mapped = Frontend.map_zig_type(name)
           return { type: Frontend.zig_make_type_node(mapped), raw_name: name }
         end
