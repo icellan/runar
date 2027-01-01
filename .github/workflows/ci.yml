@@ -1591,16 +1591,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   runar-verification-cross-tier:
-    # Wave 87 + Wave 100: Live cross-tier bridges + fixed-seed PR-gate Lean
+    # Wave 87 + Wave 100 + Wave 104: Live cross-tier bridges + fixed-seed PR-gate Lean
     # differential fuzzers between the Lean verified compiler model and the real
-    # TS / Go / Zig 0.16 compilers, BSV VMs (@bsv/sdk & go-sdk), and SDKs
-    # (`--verify-deployed`). Runs after `runar-verification` so it hits the exact
-    # `lake-full-` build cache with zero Lean recompilation (~5–8 min total),
-    # replacing the duplicate cold-build `lean-verify-fuzz` PR run.
+    # TS / Go / Zig 0.16 compilers, BSV VMs (@bsv/sdk, go-sdk, & external black-box
+    # bsv-script-lean `bsvs`), and SDKs (`--verify-deployed`). Runs after `runar-verification`
+    # so it hits the exact `lake-full-` build cache with zero Lean recompilation (~5–8 min
+    # warm), replacing the duplicate cold-build `lean-verify-fuzz` PR run.
     name: Runar Verification — Cross-Tier Bridges (TS / Go / 3-Way VM / SDK)
     runs-on: ubuntu-latest
     needs: [runar-verification]
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -1648,14 +1648,49 @@ jobs:
           if [ ! -x .lake/build/bin/runarVerify ] || [ ! -x .lake/build/bin/vmOracle ] || [ ! -x .lake/build/bin/frontendVerify ]; then
             lake build runarVerify vmOracle frontendVerify
           fi
+      - name: Cache external bsv-script-lean bsvs oracle binary (pinned commit, black-box CLI only)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bsvs/c349e9d9bd2319fc37cfd80bcb99da42731bc8e4
+          key: bsvs-${{ runner.os }}-c349e9d9bd2319fc37cfd80bcb99da42731bc8e4
+      - name: Build external bsv-script-lean bsvs oracle binary on cache miss
+        # License hygiene: Calhooon/bsv-script-lean is Open BSV License v5.
+        # Zero source is vendored into MIT-licensed runar; we clone into /tmp,
+        # cache only the compiled black-box CLI binary, and invoke it strictly
+        # as an external subprocess oracle.
+        run: |
+          set -euo pipefail
+          BSVS_SHA="c349e9d9bd2319fc37cfd80bcb99da42731bc8e4"
+          BSVS_DIR="$HOME/.cache/bsvs/${BSVS_SHA}"
+          BSVS_BIN="${BSVS_DIR}/bsvs"
+          if [ ! -x "$BSVS_BIN" ]; then
+            TMP_BSVS="$(mktemp -d /tmp/bsv-script-lean.XXXXXX)"
+            trap 'rm -rf "$TMP_BSVS"' EXIT
+            git init "$TMP_BSVS"
+            git -C "$TMP_BSVS" remote add origin https://github.com/Calhooon/bsv-script-lean.git
+            git -C "$TMP_BSVS" fetch --depth 1 origin "$BSVS_SHA"
+            git -C "$TMP_BSVS" checkout --detach FETCH_HEAD
+            (cd "$TMP_BSVS/lean" && lake exe cache get && lake build bsvs)
+            mkdir -p "$BSVS_DIR"
+            cp "$TMP_BSVS/lean/.lake/build/bin/bsvs" "$BSVS_BIN"
+            chmod +x "$BSVS_BIN"
+          fi
+          "$BSVS_BIN" --version
+          echo "RUNAR_BSVS_BIN=${BSVS_BIN}" >> "$GITHUB_ENV"
       - name: Live TS-to-Lean control-flow & F-0052 suite (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: ./scripts/verify-control-flow-suite.sh
-      - name: Live 3-way adversarial VM differential (Lean vs @bsv/sdk vs go-sdk)
+      - name: Live 4-way adversarial VM differential (Lean vs @bsv/sdk vs go-sdk vs bsvs)
         working-directory: runar-verification
         env:
           RUNAR_REQUIRE_GO_VM_ORACLE: '1'
+          RUNAR_REQUIRE_BSVS_ORACLE: '1'
         run: ./scripts/verify-vm-differential.sh
+      - name: Live 44/44 compiled Rúnar concrete spends vs bsv-script-lean (bsvs --config sv & teranode)
+        working-directory: runar-verification
+        env:
+          RUNAR_REQUIRE_BSVS_ORACLE: '1'
+        run: ./scripts/verify-bsvs-concrete-spends.sh
       - name: Live 3-way Lean vs @bsv/sdk vs go-sdk differential VM fuzzer (fixed seed, 1600 programs)
         working-directory: runar-verification
         env:

@@ -773,13 +773,19 @@ structure EcEvalLaws (F : EvalFam) : Type where
     F.evV s (.call "ecPointX" [q]) =
       (do let v ← lookupRef s q
           match v.asBytes? with
-          | some p => if p.size = 64 then .ok (.vBigint (Secp256k1.pointX p), s) else .error .assertFailed
+          | some p =>
+              if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
+                .ok (.vBigint (Secp256k1.pointX p), s)
+              else .error .assertFailed
           | none => .error (callErr "ecPointX"))
   evEcPointY : ∀ s q,
     F.evV s (.call "ecPointY" [q]) =
       (do let v ← lookupRef s q
           match v.asBytes? with
-          | some p => if p.size = 64 then .ok (.vBigint (Secp256k1.pointY p), s) else .error .assertFailed
+          | some p =>
+              if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
+                .ok (.vBigint (Secp256k1.pointY p), s)
+              else .error .assertFailed
           | none => .error (callErr "ecPointY"))
   evEcOnCurve : ∀ s q,
     F.evV s (.call "ecOnCurve" [q]) =
@@ -958,17 +964,17 @@ private theorem eval_matchAddGate {F : EvalFam} (E : EcEvalLaws F)
                 rw [E.laws.bCons, E.evEcPointX, hqEq, hq]; simp [hAs, Bind.bind, Except.bind]
             | some p =>
                 dsimp only
-                by_cases hSz : p.size = 64
+                by_cases hOk : p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P
                 · rcases b1 with ⟨n1, v1, l1⟩; rcases b2 with ⟨n2, v2, l2⟩; rcases b3 with ⟨n3, v3, l3⟩
                   rcases b4 with ⟨n4, v4, l4⟩; rcases b5 with ⟨n5, v5, l5⟩; rcases b6 with ⟨n6, v6, l6⟩
                   rcases b7 with ⟨n7, v7, l7⟩
                   simp only [ANFBinding.value, ANFBinding.name] at hv1 hv2 hv3 hv4 hv5 hv6 hv7 hF h12 h13 h23 h41 h42 h43 h51 h52 h53 h54 h64 h65 h76 hNeQ1 ⊢
                   subst hv1 hv2 hv3 hv4 hv5 hv6 hv7
                   have hStep1 : F.evV s2 (.call "ecPointX" [q]) = .ok (.vBigint (Secp256k1.pointX p), s2) := by
-                    rw [E.evEcPointX, hqEq, hq]; simp [hAs, hSz, Bind.bind, Except.bind]
+                    rw [E.evEcPointX, hqEq, hq]; simp [hAs, hOk.1, hOk.2.1, hOk.2.2, Bind.bind, Except.bind]
                   let s2_1 := s2.addBinding n1 (.vBigint (Secp256k1.pointX p))
                   have hStep2 : F.evV s2_1 (.call "ecPointY" [q]) = .ok (.vBigint (Secp256k1.pointY p), s2_1) := by
-                    rw [E.evEcPointY, lookupRef_addBinding_ne_ec hNeQ1, hqEq, hq]; simp [hAs, hSz, Bind.bind, Except.bind]
+                    rw [E.evEcPointY, lookupRef_addBinding_ne_ec hNeQ1, hqEq, hq]; simp [hAs, hOk.1, hOk.2.1, hOk.2.2, Bind.bind, Except.bind]
                   let s2_2 := s2_1.addBinding n2 (.vBigint (Secp256k1.pointY p))
                   let s2_3 := s2_2.addBinding n3 (.vBigint Secp256k1.FIELD_P)
                   have hLkX : lookupRef s2_3 n1 = .ok (.vBigint (Secp256k1.pointX p)) := by
@@ -996,40 +1002,24 @@ private theorem eval_matchAddGate {F : EvalFam} (E : EcEvalLaws F)
                     rw [E.evBinOp, hLkXk, hLkYk]; rfl
                   let s2_6 := s2_5.addBinding n6 (.vBool (decide (Secp256k1.pointX p < Secp256k1.FIELD_P) &&
                                                          decide (Secp256k1.pointY p < Secp256k1.FIELD_P)))
-                  by_cases hXY : Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P
-                  · have hCondT : (decide (Secp256k1.pointX p < Secp256k1.FIELD_P) &&
-                                   decide (Secp256k1.pointY p < Secp256k1.FIELD_P)) = true := by
-                      simp [hXY.1, hXY.2]
-                    simp only [hSz, hXY.1, hXY.2, and_self, ↓reduceIte]
-                    refine ⟨s2_6.addBinding n7 (.vBool true), ?_, ?_⟩
-                    · rw [E.laws.bCons, hStep1]; simp only [Except.bind]
-                      rw [E.laws.bCons, hStep2]; simp only [Except.bind]
-                      rw [E.laws.bCons, E.evLoadConst]; simp only [Except.bind]
-                      rw [E.laws.bCons, hStep4]; simp only [Except.bind]
-                      rw [E.laws.bCons, hStep5]; simp only [Except.bind]
-                      rw [E.laws.bCons, hStep6]; simp only [Except.bind]
-                      rw [E.laws.bCons, evAssert_true E lookupRef_addBinding_self_ec hCondT]
-                      simp only [Except.bind]; exact E.laws.bNil _
-                    · exact prelAddRight (prelAddRight (prelAddRight (prelAddRight (prelAddRight (prelAddRight (prelAddRight hRel _ _ (hF n1 (by simp))) _ _ (hF n2 (by simp))) _ _ (hF n3 (by simp))) _ _ (hF n4 (by simp))) _ _ (hF n5 (by simp))) _ _ (hF n6 (by simp))) _ _ (hF n7 (by simp))
-                  · have hCondF : (decide (Secp256k1.pointX p < Secp256k1.FIELD_P) &&
-                                   decide (Secp256k1.pointY p < Secp256k1.FIELD_P)) = false := by
-                      by_cases h1 : Secp256k1.pointX p < Secp256k1.FIELD_P
-                      · have h2 : ¬ (Secp256k1.pointY p < Secp256k1.FIELD_P) := fun h2 => hXY ⟨h1, h2⟩
-                        simp [h1, h2]
-                      · simp [h1]
-                    simp only [hSz, hXY, true_and, ↓reduceIte]
-                    refine ⟨.assertFailed, ?_⟩
-                    rw [E.laws.bCons, hStep1]; simp only [Except.bind]
+                  have hCondT : (decide (Secp256k1.pointX p < Secp256k1.FIELD_P) &&
+                                 decide (Secp256k1.pointY p < Secp256k1.FIELD_P)) = true := by
+                    simp [hOk.2.1, hOk.2.2]
+                  simp only [hOk.1, hOk.2.1, hOk.2.2, and_self, ↓reduceIte]
+                  refine ⟨s2_6.addBinding n7 (.vBool true), ?_, ?_⟩
+                  · rw [E.laws.bCons, hStep1]; simp only [Except.bind]
                     rw [E.laws.bCons, hStep2]; simp only [Except.bind]
                     rw [E.laws.bCons, E.evLoadConst]; simp only [Except.bind]
                     rw [E.laws.bCons, hStep4]; simp only [Except.bind]
                     rw [E.laws.bCons, hStep5]; simp only [Except.bind]
                     rw [E.laws.bCons, hStep6]; simp only [Except.bind]
-                    rw [E.laws.bCons, E.evAssert, lookupRef_addBinding_self_ec, hCondF]; rfl
-                · simp only [hSz, false_and, ↓reduceIte]
+                    rw [E.laws.bCons, evAssert_true E lookupRef_addBinding_self_ec hCondT]
+                    simp only [Except.bind]; exact E.laws.bNil _
+                  · exact prelAddRight (prelAddRight (prelAddRight (prelAddRight (prelAddRight (prelAddRight (prelAddRight hRel _ _ (hF n1 (by simp))) _ _ (hF n2 (by simp))) _ _ (hF n3 (by simp))) _ _ (hF n4 (by simp))) _ _ (hF n5 (by simp))) _ _ (hF n6 (by simp))) _ _ (hF n7 (by simp))
+                · simp only [if_neg hOk]
                   cases b1; simp only [ANFBinding.value] at hv1 ⊢; subst hv1
                   refine ⟨.assertFailed, ?_⟩
-                  rw [E.laws.bCons, E.evEcPointX, hqEq, hq]; simp [hAs, hSz, Bind.bind, Except.bind]
+                  rw [E.laws.bCons, E.evEcPointX, hqEq, hq]; simp [hAs, hOk, Bind.bind, Except.bind]
       · cases hGate
     · simp at hGate
   · cases hGate
@@ -1158,7 +1148,8 @@ private theorem eval_matchNegCancelGate {F : EvalFam} (E : EcEvalLaws F)
     (hGate : matchNegCancelGate origNames q bs2 = some rest2)
     (hqIn : q ∈ origNames)
     {s1 s2 : State} (hRel : PRel origNames s1 s2)
-    {qv : Value} {p : ByteArray} (hq : lookupRef s1 q = .ok qv) (hAs : qv.asBytes? = some p) (hSz : p.size = 64) :
+    {qv : Value} {p : ByteArray} (hq : lookupRef s1 q = .ok qv) (hAs : qv.asBytes? = some p)
+    (hSz : p.size = 64) (hX : Secp256k1.pointX p < Secp256k1.FIELD_P) (hY : Secp256k1.pointY p < Secp256k1.FIELD_P) :
     ∃ pre, bs2 = pre ++ rest2 ∧
       if Secp256k1.pointX p = 0 ∨ Secp256k1.pointY p ≠ 0 then
         ∃ s2', F.evB s2 pre = .ok s2' ∧ PRel origNames s1 s2'
@@ -1203,10 +1194,10 @@ private theorem eval_matchNegCancelGate {F : EvalFam} (E : EcEvalLaws F)
         simp only [ANFBinding.value, ANFBinding.name] at hv1 hv2 hv3 hv4 hv5 hv6 hv7 hF h12 h13 h23 h41 h42 h43 h51 h52 h53 h54 h64 h65 h76 hNeQ1 ⊢
         subst hv1 hv2 hv3 hv4 hv5 hv6 hv7
         have hStep1 : F.evV s2 (.call "ecPointX" [q]) = .ok (.vBigint (Secp256k1.pointX p), s2) := by
-          rw [E.evEcPointX, hqEq]; simp [hAs, hSz, Bind.bind, Except.bind]
+          rw [E.evEcPointX, hqEq]; simp [hAs, hSz, hX, hY, Bind.bind, Except.bind]
         let s2_1 := s2.addBinding n1 (.vBigint (Secp256k1.pointX p))
         have hStep2 : F.evV s2_1 (.call "ecPointY" [q]) = .ok (.vBigint (Secp256k1.pointY p), s2_1) := by
-          rw [E.evEcPointY, lookupRef_addBinding_ne_ec hNeQ1, hqEq]; simp [hAs, hSz, Bind.bind, Except.bind]
+          rw [E.evEcPointY, lookupRef_addBinding_ne_ec hNeQ1, hqEq]; simp [hAs, hSz, hX, hY, Bind.bind, Except.bind]
         let s2_2 := s2_1.addBinding n2 (.vBigint (Secp256k1.pointY p))
         let s2_3 := s2_2.addBinding n3 (.vBigint 0)
         have hLkX : lookupRef s2_3 n1 = .ok (.vBigint (Secp256k1.pointX p)) := by
@@ -2681,7 +2672,7 @@ private theorem eval_matchRewriteStep_ecAdd {F1 F2 : EvalFam}
                                   rw [← symCanon_sound hEnv lArg, hCan.2]; exact hLkXC
                                 have hLkR : lookupRef s1 rArg = .ok (.vBytes (Secp256k1.ecNegateRaw p)) := by
                                   rw [← symCanon_sound hEnv rArg]; exact hLkNegC
-                                obtain ⟨gPre, hBs2, hGateEv⟩ := eval_matchNegCancelGate E2 hG hlIn hRel hLkL hAs hSz
+                                obtain ⟨gPre, hBs2, hGateEv⟩ := eval_matchNegCancelGate E2 hG hlIn hRel hLkL hAs hSz hX hY
                                 have ⟨hR8V, hR8D⟩ := rule8_ecAdd_negRight p hSz hX hY
                                 refine ⟨gPre ++ [⟨nm, .loadConst (.bytes INFINITY_BYTES), l2⟩], ?_, by simp, ?_, ?_⟩
                                 · rw [hBs2]; simp
@@ -2752,7 +2743,7 @@ private theorem eval_matchRewriteStep_ecAdd {F1 F2 : EvalFam}
                                                 rw [← symCanon_sound hEnv rArg, hCanR.2]; exact hLkXC
                                               have hLkQ : lookupRef s1 qGate = .ok qv := by
                                                 rw [← symCanon_sound hEnv qGate, hCanQ.2]; exact hLkXC
-                                              obtain ⟨gPre, hBs2, hGateEv⟩ := eval_matchNegCancelGate E2 hG hqIn hRel hLkQ hAs hSz
+                                              obtain ⟨gPre, hBs2, hGateEv⟩ := eval_matchNegCancelGate E2 hG hqIn hRel hLkQ hAs hSz hX hY
                                               have ⟨hR8V, hR8D⟩ := rule8r_ecAdd_negLeft p hSz hX hY
                                               refine ⟨gPre ++ [⟨nm, .loadConst (.bytes INFINITY_BYTES), l2⟩], ?_, by simp, ?_, ?_⟩
                                               · rw [hBs2]; simp
@@ -4470,7 +4461,7 @@ private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (a
       · cases h
     · intro b hb; subst hb
       split at h
-      · unfold gcdStateful at h; cases h
+      · unfold gcdStateful at h; dsimp only at h; split at h <;> cases h
       · cases h
     · intro b hb; subst hb
       split at h
@@ -4847,13 +4838,19 @@ private def stCallErr (fn : String) : EvalError :=
 private theorem callBuiltin?_ecPointX (v : Value) {txCtx : ByteArray} :
     callBuiltin? "ecPointX" [v] txCtx =
       match v.asBytes? with
-      | some p => if p.size = 64 then .ok (some (.vBigint (Secp256k1.pointX p))) else .error .assertFailed
+      | some p =>
+          if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
+            .ok (some (.vBigint (Secp256k1.pointX p)))
+          else .error .assertFailed
       | none => .ok none := rfl
 
 private theorem callBuiltin?_ecPointY (v : Value) {txCtx : ByteArray} :
     callBuiltin? "ecPointY" [v] txCtx =
       match v.asBytes? with
-      | some p => if p.size = 64 then .ok (some (.vBigint (Secp256k1.pointY p))) else .error .assertFailed
+      | some p =>
+          if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
+            .ok (some (.vBigint (Secp256k1.pointY p)))
+          else .error .assertFailed
       | none => .ok none := rfl
 
 private theorem callBuiltin?_ecOnCurve (v : Value) {txCtx : ByteArray} :
@@ -4899,7 +4896,10 @@ private theorem evalValue_ecPointX (s : State) (q : TempRef) :
     evalValue s (.call "ecPointX" [q]) =
       (do let v ← lookupRef s q
           match v.asBytes? with
-          | some p => if p.size = 64 then .ok (.vBigint (Secp256k1.pointX p), s) else .error .assertFailed
+          | some p =>
+              if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
+                .ok (.vBigint (Secp256k1.pointX p), s)
+              else .error .assertFailed
           | none => .error (coreCallErr "ecPointX")) := by
   unfold evalValue coreCallErr; simp only [List.mapM_cons, List.mapM_nil, Bind.bind, Except.bind, pure, Except.pure]
   cases lookupRef s q with
@@ -4908,13 +4908,16 @@ private theorem evalValue_ecPointX (s : State) (q : TempRef) :
       dsimp only; rw [callBuiltin?_ecPointX]
       cases v.asBytes? with
       | none => rfl
-      | some p => dsimp only; by_cases hc : p.size = 64 <;> simp only [hc, ↓reduceIte]
+      | some p => dsimp only; by_cases hc : p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P <;> simp only [hc, ↓reduceIte] <;> rfl
 
 private theorem evalValue_ecPointY (s : State) (q : TempRef) :
     evalValue s (.call "ecPointY" [q]) =
       (do let v ← lookupRef s q
           match v.asBytes? with
-          | some p => if p.size = 64 then .ok (.vBigint (Secp256k1.pointY p), s) else .error .assertFailed
+          | some p =>
+              if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
+                .ok (.vBigint (Secp256k1.pointY p), s)
+              else .error .assertFailed
           | none => .error (coreCallErr "ecPointY")) := by
   unfold evalValue coreCallErr; simp only [List.mapM_cons, List.mapM_nil, Bind.bind, Except.bind, pure, Except.pure]
   cases lookupRef s q with
@@ -4923,7 +4926,7 @@ private theorem evalValue_ecPointY (s : State) (q : TempRef) :
       dsimp only; rw [callBuiltin?_ecPointY]
       cases v.asBytes? with
       | none => rfl
-      | some p => dsimp only; by_cases hc : p.size = 64 <;> simp only [hc, ↓reduceIte]
+      | some p => dsimp only; by_cases hc : p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P <;> simp only [hc, ↓reduceIte] <;> rfl
 
 private theorem evalValue_ecOnCurve (s : State) (q : TempRef) :
     evalValue s (.call "ecOnCurve" [q]) =
@@ -5063,7 +5066,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
             callBuiltin?_ecPointX]
         cases v.asBytes? with
         | none => rfl
-        | some p => dsimp only; by_cases hc : p.size = 64 <;> simp only [hc, ↓reduceIte]
+        | some p => dsimp only; by_cases hc : p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P <;> simp only [hc, ↓reduceIte] <;> rfl
   evEcPointY s q := by
     show evalValuePSNoCall props uc cp s _ = _
     unfold evalValuePSNoCall stCallErr; simp only [List.mapM_cons, List.mapM_nil, Bind.bind, Except.bind, pure, Except.pure]
@@ -5075,7 +5078,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
             callBuiltin?_ecPointY]
         cases v.asBytes? with
         | none => rfl
-        | some p => dsimp only; by_cases hc : p.size = 64 <;> simp only [hc, ↓reduceIte]
+        | some p => dsimp only; by_cases hc : p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P <;> simp only [hc, ↓reduceIte] <;> rfl
   evEcOnCurve s q := by
     show evalValuePSNoCall props uc cp s _ = _
     unfold evalValuePSNoCall stCallErr; simp only [List.mapM_cons, List.mapM_nil, Bind.bind, Except.bind, pure, Except.pure]

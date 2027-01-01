@@ -1006,7 +1006,7 @@ private theorem removeConsumedAtDepthsGo_noPH :
       unfold Lower.removeConsumedAtDepths.go
       dsimp only
       have hStep : hasPlaceholderOps (if d = 0 then [StackOp.drop] else if d = 1 then [StackOp.nip]
-          else if d = 2 then [.opcode "OP_ROT", .drop] else [.push (.bigint (Int.ofNat d)), .opcode "OP_ROLL", .drop]) = false := by
+          else if d = 2 then [.rot, .drop] else [.roll d, .drop]) = false := by
         split; · rfl
         · split; · rfl
           · split <;> rfl
@@ -1269,16 +1269,7 @@ def checkNoForeignPHVal (progMethods : List ANFMethod) (props : List ANFProperty
       let elsLastUses := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
       let thnLocal := thn.map (·.name)
       let elsLocal := els.map (·.name)
-      let enclosingResults : Option (List String) :=
-        match results with
-        | _ :: _ => some results
-        | []     => declaredArm.map (·.results)
-      let armDeclared : Option Lower.DeclaredArm :=
-        if inInlinedHelper then none
-        else
-          match enclosingResults with
-          | none => none
-          | some res => some { parentSm := smBranch, results := res }
+      let armDeclared := Lower.armDeclaredOf inInlinedHelper smBranch results els declaredArm
       checkNoForeignPHBindings progMethods props budget 0 thnLastUses innerProt thnLocal constInts
         smBranch thn rawSlots true arrayElems stateProtected inInlinedHelper armDeclared false &&
       checkNoForeignPHBindings progMethods props budget 0 elsLastUses innerProt elsLocal constInts
@@ -1460,6 +1451,7 @@ private theorem list_isEmpty_append {α : Type} (xs ys : List α) :
     (xs ++ ys).isEmpty = (xs.isEmpty && ys.isEmpty) := by
   cases xs <;> rfl
 
+set_option maxHeartbeats 400000 in
 private theorem lower_bindReadonlyCtor_ifVal_nil_none
     (progMethods : List ANFMethod) (props : List ANFProperty) (ctorArgs : Nat → PushVal)
     (budget idx : Nat) (lu : List (String × Nat)) (prot lb : List String)
@@ -1471,19 +1463,19 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_none
       let smBranch := (Lower.loadRefLive sm cond idx lu prot).2.popN 1
       let r1 := Lower.lowerBindingsP progMethods props budget 0
         (Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn))
-        (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch thn rs true ae sp inH (if inH then none else none) false
+        (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch thn rs true ae sp inH (Lower.armDeclaredOf inH smBranch [] els none) false
       let r2 := Lower.lowerBindingsP progMethods (bindReadonlyCtorProps props ctorArgs) budget 0
         (Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn))
-        (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch thn rs true ae sp inH (if inH then none else none) false
+        (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch thn rs true ae sp inH (Lower.armDeclaredOf inH smBranch [] els none) false
       r2.1 = substitutePlaceholdersTree ctorArgs r1.1 ∧ r2.2 = r1.2)
     (hEls :
       let smBranch := (Lower.loadRefLive sm cond idx lu prot).2.popN 1
       let r1 := Lower.lowerBindingsP progMethods props budget 0
         (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
-        (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch els rs true ae sp inH (if inH then none else none) false
+        (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch els rs true ae sp inH (Lower.armDeclaredOf inH smBranch [] els none) false
       let r2 := Lower.lowerBindingsP progMethods (bindReadonlyCtorProps props ctorArgs) budget 0
         (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
-        (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch els rs true ae sp inH (if inH then none else none) false
+        (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch els rs true ae sp inH (Lower.armDeclaredOf inH smBranch [] els none) false
       r2.1 = substitutePlaceholdersTree ctorArgs r1.1 ∧ r2.2 = r1.2) :
     let r1 := Lower.lowerValueP progMethods props budget idx lu prot lb ci sm bn (.ifVal cond thn els []) rs inB ae sp inH none
     let r2 := Lower.lowerValueP progMethods (bindReadonlyCtorProps props ctorArgs) budget idx lu prot lb ci sm bn (.ifVal cond thn els []) rs inB ae sp inH none
@@ -1491,7 +1483,8 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_none
   dsimp only at hThn hEls ⊢
   unfold Lower.lowerValueP
   dsimp only
-  simp only [bindReadonlyCtorProps_extendLastUses, bindReadonlyCtorProps_hasStaleFallbackAdopt, Option.map_none]
+  rw [bindReadonlyCtorProps_extendLastUses, bindReadonlyCtorProps_extendLastUses,
+    bindReadonlyCtorProps_hasStaleFallbackAdopt]
   let smBranch := (Lower.loadRefLive sm cond idx lu prot).2.popN 1
   have hCondSub : substitutePlaceholdersTree ctorArgs
       (Lower.normalizeRaw (Lower.rawSlotsInScope rs bn) cond (Lower.loadRefLive sm cond idx lu prot).1) =
@@ -1562,6 +1555,7 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_none
                   substitutePlaceholdersTree.eq_2, substitutePlaceholdersTree.eq_1,
                   substTree_ifOp_none, substTree_ifOp_some, List.append_nil]
 
+set_option maxHeartbeats 400000 in
 private theorem lower_bindReadonlyCtor_ifVal_nil_some
     (progMethods : List ANFMethod) (props : List ANFProperty) (ctorArgs : Nat → PushVal)
     (budget idx : Nat) (lu : List (String × Nat)) (prot lb : List String)
@@ -1571,7 +1565,7 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_some
     (sp : List String) (inH : Bool) (da : Lower.DeclaredArm)
     (hThn :
       let smBranch := (Lower.loadRefLive sm cond idx lu prot).2.popN 1
-      let armD := if inH then none else some { parentSm := smBranch, results := da.results }
+      let armD := Lower.armDeclaredOf inH smBranch [] els (some da)
       let r1 := Lower.lowerBindingsP progMethods props budget 0
         (Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn))
         (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch thn rs true ae sp inH armD false
@@ -1581,7 +1575,7 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_some
       r2.1 = substitutePlaceholdersTree ctorArgs r1.1 ∧ r2.2 = r1.2)
     (hEls :
       let smBranch := (Lower.loadRefLive sm cond idx lu prot).2.popN 1
-      let armD := if inH then none else some { parentSm := smBranch, results := da.results }
+      let armD := Lower.armDeclaredOf inH smBranch [] els (some da)
       let r1 := Lower.lowerBindingsP progMethods props budget 0
         (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
         (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch els rs true ae sp inH armD false
@@ -1595,7 +1589,8 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_some
   dsimp only at hThn hEls ⊢
   unfold Lower.lowerValueP
   dsimp only
-  simp only [bindReadonlyCtorProps_extendLastUses, bindReadonlyCtorProps_hasStaleFallbackAdopt, Option.map_some]
+  rw [bindReadonlyCtorProps_extendLastUses, bindReadonlyCtorProps_extendLastUses,
+    bindReadonlyCtorProps_hasStaleFallbackAdopt]
   let smBranch := (Lower.loadRefLive sm cond idx lu prot).2.popN 1
   have hCondSub : substitutePlaceholdersTree ctorArgs
       (Lower.normalizeRaw (Lower.rawSlotsInScope rs bn) cond (Lower.loadRefLive sm cond idx lu prot).1) =
@@ -1855,27 +1850,25 @@ private theorem lower_bindReadonlyCtor_step
         | nil =>
             cases dA with
             | none =>
-                simp only [Option.map_none] at hChk
                 have hThn := hBs thn (by simp at hSz; omega) 0
                   (Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn))
                   (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch true sp inH
-                  (if inH then none else none) false hChk.1
+                  (Lower.armDeclaredOf inH smBranch [] els none) false hChk.1
                 have hEls := hBs els (by simp at hSz; omega) 0
                   (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
                   (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch true sp inH
-                  (if inH then none else none) false hChk.2
+                  (Lower.armDeclaredOf inH smBranch [] els none) false hChk.2
                 exact lower_bindReadonlyCtor_ifVal_nil_none progMethods props ctorArgs budget idx lu prot lb ci sm bn
                   cond thn els rs inB ae sp inH hThn hEls
             | some da =>
-                simp only [Option.map_some] at hChk
                 have hThn := hBs thn (by simp at hSz; omega) 0
                   (Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn))
                   (Lower.computeBranchProtected smBranch lu idx prot) (thn.map (·.name)) ci smBranch true sp inH
-                  (if inH then none else some { parentSm := smBranch, results := da.results }) false hChk.1
+                  (Lower.armDeclaredOf inH smBranch [] els (some da)) false hChk.1
                 have hEls := hBs els (by simp at hSz; omega) 0
                   (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
                   (Lower.computeBranchProtected smBranch lu idx prot) (els.map (·.name)) ci smBranch true sp inH
-                  (if inH then none else some { parentSm := smBranch, results := da.results }) false hChk.2
+                  (Lower.armDeclaredOf inH smBranch [] els (some da)) false hChk.2
                 exact lower_bindReadonlyCtor_ifVal_nil_some progMethods props ctorArgs budget idx lu prot lb ci sm bn
                   cond thn els rs inB ae sp inH da hThn hEls
         | cons r0 rs' =>
@@ -1891,13 +1884,13 @@ private theorem lower_bindReadonlyCtor_step
               (Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn))
               (Lower.computeBranchProtected smBranch lu idx prot ++ (r0 :: rs').filter (fun n => (smBranch.depth? n).isSome))
               (thn.map (·.name)) ci smBranch true sp inH
-              (if inH then none else some { parentSm := smBranch, results := r0 :: rs' })
+              (Lower.armDeclaredOf inH smBranch (r0 :: rs') els dA)
               false hChk.1
             have hEls := hBs els (by simp at hSz; omega) 0
               (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
               (Lower.computeBranchProtected smBranch lu idx prot ++ (r0 :: rs').filter (fun n => (smBranch.depth? n).isSome))
               (els.map (·.name)) ci smBranch true sp inH
-              (if inH then none else some { parentSm := smBranch, results := r0 :: rs' })
+              (Lower.armDeclaredOf inH smBranch (r0 :: rs') els dA)
               false hChk.2
             dsimp only [smBranch] at hThn hEls ⊢
             rw [hThn.1, hThn.2, hEls.1, hEls.2]
@@ -2844,7 +2837,7 @@ private theorem checkValueCF_ifVal_congr_abstract
       let innerProt :=
         if results.isEmpty then Lower.computeBranchProtected smBranch lu idx prot
         else Lower.computeBranchProtected smBranch lu idx prot ++ results.filter (fun n => (smBranch.depth? n).isSome)
-      let armDeclared := mkArmDeclared inH smBranch results dA
+      let armDeclared := mkArmDeclared inH smBranch results els dA
       checkBindingsCF pm p1 pns budget 0 (Lower.extendLastUsesForHelpers pm p0 thn (Lower.computeLastUses thn))
         innerProt (thn.map (·.name)) ci rs true ae smBranch tagsBranch Γ ΓP thn inH armDeclared false =
       checkBindingsCF pm p2 pns budget 0 (Lower.extendLastUsesForHelpers pm p0 thn (Lower.computeLastUses thn))
@@ -3104,12 +3097,12 @@ theorem checkBindingsCF_congr_bindReadonlyCtor
               cases dA with
               | none =>
                   dsimp only [mkArmDeclared] at hC ⊢
-                  simp only [List.isEmpty_nil, ↓reduceIte, Option.map_none] at hC ⊢
+                  simp only [List.isEmpty_nil, ↓reduceIte] at hC ⊢
                   exact ⟨hBs thn (by simp at hSz; omega) pns 0 _ _ _ ci smBranch tagsBranch Γ ΓP true sp inH _ false hC.1,
                          hBs els (by simp at hSz; omega) pns 0 _ _ _ ci smBranch tagsBranch Γ ΓP true sp inH _ false hC.2⟩
               | some da =>
                   dsimp only [mkArmDeclared] at hC ⊢
-                  simp only [List.isEmpty_nil, ↓reduceIte, Option.map_some] at hC ⊢
+                  simp only [List.isEmpty_nil, ↓reduceIte] at hC ⊢
                   exact ⟨hBs thn (by simp at hSz; omega) pns 0 _ _ _ ci smBranch tagsBranch Γ ΓP true sp inH _ false hC.1,
                          hBs els (by simp at hSz; omega) pns 0 _ _ _ ci smBranch tagsBranch Γ ΓP true sp inH _ false hC.2⟩
           | cons r0 rs' =>

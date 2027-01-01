@@ -3410,10 +3410,12 @@ class _LoweringContext:
         # ``if`` WITHOUT results nested in such an arm gets it too, against its
         # own parent's counts: whatever its arms leave behind flows straight
         # into the enclosing arm's trim, results of the enclosing ``if``
-        # included. Every other ``if`` keeps its existing paths.
+        # included. So does an ``if`` with an else-arm (issue #280): its arms
+        # must leave the same slots, and only the arm with the loop holds the
+        # extra copy. Every other ``if`` keeps its existing paths.
         declared_arm = (
             (arm_parent_counts, results)
-            if (results or self.declared_arm is not None)
+            if (results or else_bindings or self.declared_arm is not None)
             and not terminal_assert
             and not self.in_inlined_helper
             else None

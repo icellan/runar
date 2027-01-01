@@ -2882,7 +2882,7 @@ theorem runOps_emitEcModReduce_sim (s : StackState) (a m : Int) (rest : List Val
     refine ⟨.divByZero, .divByZero, ?_, runOps_fieldModOps_zero s a rest hStk⟩
     simp [ANF.Eval.callBuiltin?]
 
-/-! ### 6.2 `ecPointX` -/
+/-! ### 6.2 `ecPointX` (F-0044 canonical coordinates) -/
 
 theorem runOps_emitEcPointX_sim (s : StackState) (pt : ByteArray) (rest : List Value)
     (hStk : s.stack = .vBytes pt :: rest) :
@@ -2891,48 +2891,92 @@ theorem runOps_emitEcPointX_sim (s : StackState) (pt : ByteArray) (rest : List V
       valMatchesType v .tInt) ∨
     (∃ e1 e2, ANF.Eval.callBuiltin? "ecPointX" [.vBytes pt] = .error e1 ∧
       runOps Ec.emitEcPointX s = .error e2) := by
-  cases s with | mk stk alt o p pre =>
-  simp only at hStk; subst hStk
-  unfold Ec.emitEcPointX
-  rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
-  have h32NN : ¬ ((32 : Int) < 0) := by decide
-  have h32TN : (32 : Int).toNat = 32 := rfl
-  by_cases hSz : pt.size = 64
+  by_cases hOk : pt.size = 64 ∧ Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P
   · left
     refine ⟨.vBigint (ANF.Eval.Crypto.ecPointX pt), ?_, ?_, trivial⟩
-    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]; rfl
-    · rw [runOps_emitPointLenVerify_valid _ pt 64 rest hSz rfl]
-      simp only []
-      have hNotGt : ¬ (32 > pt.size) := by omega
-      have hPre :
-          runOps [.push (.bigint 32), .opcode "OP_SPLIT", .drop]
-            { stack := .vBytes pt :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
-          .ok { stack := .vBytes (pt.extract 0 32) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
-        simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applyDrop,
-          asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?, h32NN, h32TN, hNotGt]
-      rw [hPre]; simp only []
-      have hXSz : 32 ≤ (pt.extract 0 32).size := by
-        rw [ba_size_extract pt 0 32 (by omega) (by omega)]; omega
-      rw [runOps_emitReverse32Ops_valid _ (pt.extract 0 32) rest hXSz rfl]
-      simp only []
-      have hExt : (pt.extract 0 32).extract 0 32 = pt.extract 0 32 := by
-        apply byteArray_eq_of_toList_eq; rw [ba_toList_extract, ba_toList_extract]
-        simp only [Nat.sub_zero, List.drop_zero, List.take_take, Nat.min_self]
-      rw [hExt]
-      have hPost :
-          runOps [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]
-            { stack := .vBytes (revBytes (pt.extract 0 32)) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
-          .ok { stack := .vBigint (decodeMinimalLE (revBytes (pt.extract 0 32) ++ ByteArray.mk #[0x00])) :: rest,
-                altstack := alt, outputs := o, props := p, preimage := pre } := by
-        simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-          liftBytesBin, asBytes?, asBytesNum?]
-      rw [hPost, decodeMinimalLE_rev32_zero_eq_be32At pt 0 (by omega)]; rfl
+    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hOk.1, hOk.2.1, hOk.2.2]; rfl
+    · unfold Ec.emitEcPointX
+      have hInit : TrackerRun (Tracker.init [some "_pt"]) s [.vBytes pt] rest :=
+        ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
+      have hNm0 : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+      have ⟨hDec, hNmDec⟩ := trackerRun_decomposePoint (ptName := "_pt") (xName := "_x") (yName := "_y")
+        hOk.1 (by decide) hInit (d := 0) (by rw [hNm0]; rfl) rfl
+      rw [hNm0] at hNmDec; dsimp at hDec hNmDec
+      have ⟨hCan, _⟩ := trackerRun_emitCoordCanonVerify_valid (xName := "_x") (yName := "_y")
+        (dx := 1) (dy := 0) hOk.2.1 hOk.2.2 hDec (by rw [hNmDec]; rfl) rfl (by rw [hNmDec]; rfl) rfl (by decide)
+      have hDrop := trackerRun_drop hCan
+      exact hDrop.2
   · right
-    refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
-    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]
-    · rw [runOps_emitPointLenVerify_abort _ pt 64 rest hSz rfl]
+    unfold Ec.emitEcPointX
+    by_cases hSz : pt.size = 64
+    · have hBadCan : ¬ (Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P) :=
+        fun h => hOk ⟨hSz, h.1, h.2⟩
+      have hInit : TrackerRun (Tracker.init [some "_pt"]) s [.vBytes pt] rest :=
+        ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
+      have hNm0 : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+      have ⟨hDec, hNmDec⟩ := trackerRun_decomposePoint (ptName := "_pt") (xName := "_x") (yName := "_y")
+        hSz (by decide) hInit (d := 0) (by rw [hNm0]; rfl) rfl
+      rw [hNm0] at hNmDec; dsimp at hDec hNmDec
+      have hCanErr := trackerRun_emitCoordCanonVerify_abort (xName := "_x") (yName := "_y")
+        (dx := 1) (dy := 0) hBadCan hDec (by rw [hNmDec]; rfl) rfl (by rw [hNmDec]; rfl) rfl (by decide)
+      have hDropOps : (Ec.emitCoordCanonVerify (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y") "_x" "_y").drop.ops.toList =
+          (Ec.emitCoordCanonVerify (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y") "_x" "_y").ops.toList ++ [.drop] := by
+        simp [Tracker.drop, Tracker.emit]
+      refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
+      · simp only [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, if_neg hOk]
+      · rw [hDropOps, Stack.Eval.runOps_append, hCanErr]
+    · have hDecOps : (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y").ops.toList =
+          (Ec.emitPointLenVerify 64 ++ [.push (.bigint 32), .opcode "OP_SPLIT"]) ++
+          emitReverse32Ops ++
+          ([.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM", .swap] ++
+           emitReverse32Ops ++
+           [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM", .swap]) := by
+        unfold Ec.decomposePoint; dsimp only
+        have hToTop0 : ((Tracker.init [some "_pt"]).toTop "_pt").ops.toList = [] := by
+          have hD : (Tracker.init [some "_pt"]).findDepth "_pt" = 0 := rfl
+          unfold Tracker.toTop Tracker.roll; rw [hD]; rfl
+        have hToTop0' : (Tracker.init [some "_pt"]).toTop "_pt" = Tracker.init [some "_pt"] := by
+          have hD : (Tracker.init [some "_pt"]).findDepth "_pt" = 0 := rfl
+          unfold Tracker.toTop Tracker.roll; rw [hD]
+        rw [hToTop0']
+        let t1 := (Tracker.init [some "_pt"]).rawBlock 1 none (Ec.emitPointLenVerify 64 ++ [.push (.bigint 32), .opcode "OP_SPLIT"])
+        let t2 : Tracker := { nm := (t1.nm.push (some "_dp_xb")).push (some "_dp_yb"), ops := t1.ops }
+        let t3 := t2.rawBlock 1 (some "_y") (emitReverse32Ops ++ [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"])
+        have hDxb : t3.findDepth "_dp_xb" = 1 := by
+          simp [t3, t2, t1, Tracker.rawBlock, Tracker.init, Tracker.findDepth, Tracker.findDepthAux]
+        have hToTop1 : (t3.toTop "_dp_xb").ops.toList = t3.ops.toList ++ [.swap] := by
+          unfold Tracker.toTop Tracker.roll; rw [hDxb]; unfold Tracker.swap Tracker.emit; dsimp only; split <;> simp
+        have hSwapOps : ∀ u : Tracker, u.swap.ops.toList = u.ops.toList ++ [.swap] := by
+          intro u; unfold Tracker.swap Tracker.emit; dsimp only; split <;> simp
+        change ((((t3.toTop "_dp_xb").rawBlock 1 (some "_x") _).swap).ops.toList) = _
+        rw [hSwapOps, rawBlock_ops_toList, hToTop1]; dsimp only [t3, t2, t1]
+        rw [rawBlock_ops_toList, rawBlock_ops_toList]; simp only [Tracker.init, Array.toList_empty, List.nil_append, List.append_assoc, List.cons_append]
+      have hDecErr : runOps (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y").ops.toList s = .error .assertFailed := by
+        rw [hDecOps, Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+        rw [runOps_emitPointLenVerify_abort s pt 64 rest hSz hStk]
+      have hCanPref : ∃ suf, (Ec.emitCoordCanonVerify (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y") "_x" "_y").drop.ops.toList =
+          (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y").ops.toList ++ suf := by
+        unfold Ec.emitCoordCanonVerify; dsimp only
+        have hC : ∀ u : Tracker, ∃ suf, u.drop.ops.toList = u.ops.toList ++ suf := fun u => ⟨[.drop], by simp [Tracker.drop, Tracker.emit]⟩
+        have hRB : ∀ (u : Tracker) c n ops, ∃ suf, (u.rawBlock c n ops).ops.toList = u.ops.toList ++ suf := fun u c n ops => ⟨ops, rawBlock_ops_toList u c n ops⟩
+        have hPF : ∀ (u : Tracker) n, ∃ suf, (Ec.pushFieldP u n).ops.toList = u.ops.toList ++ suf :=
+          fun u n => ⟨[.push (.bigint Ec.fieldP)], by simp [Ec.pushFieldP, Tracker.pushInt, Tracker.emit]⟩
+        have hCT : ∀ (u : Tracker) n n', ∃ suf, (u.copyToTop n n').ops.toList = u.ops.toList ++ suf := by
+          intro u n n'; unfold Tracker.copyToTop Tracker.pick
+          cases u.findDepth n with
+          | zero => exact ⟨[.dup], by simp [Tracker.dup, Tracker.emit]⟩
+          | succ d1 => cases d1 with
+            | zero => exact ⟨[.over], by simp [Tracker.over, Tracker.emit]⟩
+            | succ k => exact ⟨[.pickStruct (k + 2)], by simp [Tracker.emit]⟩
+        have hTr : ∀ {a b c : Tracker}, (∃ s, b.ops.toList = a.ops.toList ++ s) → (∃ s, c.ops.toList = b.ops.toList ++ s) → (∃ s, c.ops.toList = a.ops.toList ++ s) := by
+          intro a b c ⟨s1, h1⟩ ⟨s2, h2⟩; exact ⟨s1 ++ s2, by rw [h2, h1, List.append_assoc]⟩
+        exact hTr (hTr (hTr (hTr (hTr (hTr (hTr (hCT _ _ _) (hPF _ _)) (hRB _ _ _ _)) (hCT _ _ _)) (hPF _ _)) (hRB _ _ _ _)) (hRB _ _ _ _)) (hC _)
+      obtain ⟨suf, hSuf⟩ := hCanPref
+      refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
+      · simp only [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, if_neg hOk]
+      · rw [hSuf, Stack.Eval.runOps_append, hDecErr]
 
-/-! ### 6.3 `ecPointY` -/
+/-! ### 6.3 `ecPointY` (F-0044 canonical coordinates) -/
 
 theorem runOps_emitEcPointY_sim (s : StackState) (pt : ByteArray) (rest : List Value)
     (hStk : s.stack = .vBytes pt :: rest) :
@@ -2941,49 +2985,177 @@ theorem runOps_emitEcPointY_sim (s : StackState) (pt : ByteArray) (rest : List V
       valMatchesType v .tInt) ∨
     (∃ e1 e2, ANF.Eval.callBuiltin? "ecPointY" [.vBytes pt] = .error e1 ∧
       runOps Ec.emitEcPointY s = .error e2) := by
-  cases s with | mk stk alt o p pre =>
-  simp only at hStk; subst hStk
-  unfold Ec.emitEcPointY
-  rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
-  have h32NN : ¬ ((32 : Int) < 0) := by decide
-  have h32TN : (32 : Int).toNat = 32 := rfl
-  by_cases hSz : pt.size = 64
+  by_cases hOk : pt.size = 64 ∧ Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P
   · left
     refine ⟨.vBigint (ANF.Eval.Crypto.ecPointY pt), ?_, ?_, trivial⟩
-    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]; rfl
-    · rw [runOps_emitPointLenVerify_valid _ pt 64 rest hSz rfl]
-      simp only []
-      have hNotGt : ¬ (32 > pt.size) := by omega
-      have hPre :
-          runOps [.push (.bigint 32), .opcode "OP_SPLIT", .swap, .drop]
-            { stack := .vBytes pt :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
-          .ok { stack := .vBytes (pt.extract 32 pt.size) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
-        simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applySwap, applyDrop,
-          asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?, h32NN, h32TN, hNotGt]
-      rw [hPre]; simp only []
-      have hYSz : 32 ≤ (pt.extract 32 pt.size).size := by
-        rw [ba_size_extract pt 32 pt.size (Nat.le_refl _) (by omega)]; omega
-      rw [runOps_emitReverse32Ops_valid _ (pt.extract 32 pt.size) rest hYSz rfl]
-      simp only []
-      have hExt : (pt.extract 32 pt.size).extract 0 32 = pt.extract 32 64 := by
-        apply byteArray_eq_of_toList_eq
-        rw [ba_toList_extract, ba_toList_extract, ba_toList_extract]
-        rw [Nat.sub_zero, List.drop_zero, List.take_take, show min 32 (pt.size - 32) = 32 by omega]
-      rw [hExt]
-      have hPost :
-          runOps [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]
-            { stack := .vBytes (revBytes (pt.extract 32 64)) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
-          .ok { stack := .vBigint (decodeMinimalLE (revBytes (pt.extract 32 64) ++ ByteArray.mk #[0x00])) :: rest,
-                altstack := alt, outputs := o, props := p, preimage := pre } := by
-        simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-          liftBytesBin, asBytes?, asBytesNum?]
-      rw [hPost, decodeMinimalLE_rev32_zero_eq_be32At pt 32 (by omega)]; rfl
+    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hOk.1, hOk.2.1, hOk.2.2]; rfl
+    · unfold Ec.emitEcPointY
+      have hInit : TrackerRun (Tracker.init [some "_pt"]) s [.vBytes pt] rest :=
+        ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
+      have hNm0 : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+      have ⟨hDec, hNmDec⟩ := trackerRun_decomposePoint (ptName := "_pt") (xName := "_x") (yName := "_y")
+        hOk.1 (by decide) hInit (d := 0) (by rw [hNm0]; rfl) rfl
+      rw [hNm0] at hNmDec; dsimp at hDec hNmDec
+      have ⟨hCan, _⟩ := trackerRun_emitCoordCanonVerify_valid (xName := "_x") (yName := "_y")
+        (dx := 1) (dy := 0) hOk.2.1 hOk.2.2 hDec (by rw [hNmDec]; rfl) rfl (by rw [hNmDec]; rfl) rfl (by decide)
+      have hSwap := trackerRun_swap hCan
+      have hDrop := trackerRun_drop hSwap
+      exact hDrop.2
   · right
-    refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
-    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]
-    · rw [runOps_emitPointLenVerify_abort _ pt 64 rest hSz rfl]
+    unfold Ec.emitEcPointY
+    have hSD : ∀ u : Tracker, u.swap.drop.ops.toList = u.ops.toList ++ [.swap, .drop] := by
+      intro u; unfold Tracker.drop Tracker.swap Tracker.emit; dsimp only; split <;> simp [List.append_assoc]
+    by_cases hSz : pt.size = 64
+    · have hBadCan : ¬ (Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P) :=
+        fun h => hOk ⟨hSz, h.1, h.2⟩
+      have hInit : TrackerRun (Tracker.init [some "_pt"]) s [.vBytes pt] rest :=
+        ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
+      have hNm0 : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+      have ⟨hDec, hNmDec⟩ := trackerRun_decomposePoint (ptName := "_pt") (xName := "_x") (yName := "_y")
+        hSz (by decide) hInit (d := 0) (by rw [hNm0]; rfl) rfl
+      rw [hNm0] at hNmDec; dsimp at hDec hNmDec
+      have hCanErr := trackerRun_emitCoordCanonVerify_abort (xName := "_x") (yName := "_y")
+        (dx := 1) (dy := 0) hBadCan hDec (by rw [hNmDec]; rfl) rfl (by rw [hNmDec]; rfl) rfl (by decide)
+      refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
+      · simp only [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, if_neg hOk]
+      · rw [hSD, Stack.Eval.runOps_append, hCanErr]
+    · have hDecOps : (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y").ops.toList =
+          (Ec.emitPointLenVerify 64 ++ [.push (.bigint 32), .opcode "OP_SPLIT"]) ++
+          emitReverse32Ops ++
+          ([.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM", .swap] ++
+           emitReverse32Ops ++
+           [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM", .swap]) := by
+        unfold Ec.decomposePoint; dsimp only
+        have hToTop0' : (Tracker.init [some "_pt"]).toTop "_pt" = Tracker.init [some "_pt"] := by
+          have hD : (Tracker.init [some "_pt"]).findDepth "_pt" = 0 := rfl
+          unfold Tracker.toTop Tracker.roll; rw [hD]
+        rw [hToTop0']
+        let t1 := (Tracker.init [some "_pt"]).rawBlock 1 none (Ec.emitPointLenVerify 64 ++ [.push (.bigint 32), .opcode "OP_SPLIT"])
+        let t2 : Tracker := { nm := (t1.nm.push (some "_dp_xb")).push (some "_dp_yb"), ops := t1.ops }
+        let t3 := t2.rawBlock 1 (some "_y") (emitReverse32Ops ++ [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"])
+        have hDxb : t3.findDepth "_dp_xb" = 1 := by
+          simp [t3, t2, t1, Tracker.rawBlock, Tracker.init, Tracker.findDepth, Tracker.findDepthAux]
+        have hToTop1 : (t3.toTop "_dp_xb").ops.toList = t3.ops.toList ++ [.swap] := by
+          unfold Tracker.toTop Tracker.roll; rw [hDxb]; unfold Tracker.swap Tracker.emit; dsimp only; split <;> simp
+        have hSwapOps : ∀ u : Tracker, u.swap.ops.toList = u.ops.toList ++ [.swap] := by
+          intro u; unfold Tracker.swap Tracker.emit; dsimp only; split <;> simp
+        change ((((t3.toTop "_dp_xb").rawBlock 1 (some "_x") _).swap).ops.toList) = _
+        rw [hSwapOps, rawBlock_ops_toList, hToTop1]; dsimp only [t3, t2, t1]
+        rw [rawBlock_ops_toList, rawBlock_ops_toList]; simp only [Tracker.init, Array.toList_empty, List.nil_append, List.append_assoc, List.cons_append]
+      have hDecErr : runOps (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y").ops.toList s = .error .assertFailed := by
+        rw [hDecOps, Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+        rw [runOps_emitPointLenVerify_abort s pt 64 rest hSz hStk]
+      have hCanPref : ∃ suf, (Ec.emitCoordCanonVerify (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y") "_x" "_y").ops.toList =
+          (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_x" "_y").ops.toList ++ suf := by
+        unfold Ec.emitCoordCanonVerify; dsimp only
+        have hRB : ∀ (u : Tracker) c n ops, ∃ suf, (u.rawBlock c n ops).ops.toList = u.ops.toList ++ suf := fun u c n ops => ⟨ops, rawBlock_ops_toList u c n ops⟩
+        have hPF : ∀ (u : Tracker) n, ∃ suf, (Ec.pushFieldP u n).ops.toList = u.ops.toList ++ suf :=
+          fun u n => ⟨[.push (.bigint Ec.fieldP)], by simp [Ec.pushFieldP, Tracker.pushInt, Tracker.emit]⟩
+        have hCT : ∀ (u : Tracker) n n', ∃ suf, (u.copyToTop n n').ops.toList = u.ops.toList ++ suf := by
+          intro u n n'; unfold Tracker.copyToTop Tracker.pick
+          cases u.findDepth n with
+          | zero => exact ⟨[.dup], by simp [Tracker.dup, Tracker.emit]⟩
+          | succ d1 => cases d1 with
+            | zero => exact ⟨[.over], by simp [Tracker.over, Tracker.emit]⟩
+            | succ k => exact ⟨[.pickStruct (k + 2)], by simp [Tracker.emit]⟩
+        have hTr : ∀ {a b c : Tracker}, (∃ s, b.ops.toList = a.ops.toList ++ s) → (∃ s, c.ops.toList = b.ops.toList ++ s) → (∃ s, c.ops.toList = a.ops.toList ++ s) := by
+          intro a b c ⟨s1, h1⟩ ⟨s2, h2⟩; exact ⟨s1 ++ s2, by rw [h2, h1, List.append_assoc]⟩
+        exact hTr (hTr (hTr (hTr (hTr (hTr (hCT _ _ _) (hPF _ _)) (hRB _ _ _ _)) (hCT _ _ _)) (hPF _ _)) (hRB _ _ _ _)) (hRB _ _ _ _)
+      obtain ⟨suf, hSuf⟩ := hCanPref
+      refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
+      · simp only [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, if_neg hOk]
+      · rw [hSD, hSuf, Stack.Eval.runOps_append, Stack.Eval.runOps_append, hDecErr]
 
-/-! ### 6.4 `ecEncodeCompressed` -/
+/-! ### 6.4 `ecEncodeCompressed` (F-0044 canonical coordinates) -/
+
+private theorem runOps_emitPointCanonVerify_valid (s : StackState) (pt : ByteArray) (rest : List Value)
+    (hSz : pt.size = 64)
+    (hXlt : Secp256k1.pointX pt < Secp256k1.FIELD_P)
+    (hYlt : Secp256k1.pointY pt < Secp256k1.FIELD_P)
+    (hStk : s.stack = .vBytes pt :: rest) :
+    runOps Ec.emitPointCanonVerify s = .ok s := by
+  unfold Ec.emitPointCanonVerify
+  have hInit : TrackerRun (Tracker.init [some "_pt"]) s [.vBytes pt] rest :=
+    ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
+  have hNm0 : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+  have ⟨hCopy, hNmCopy⟩ := trackerRun_copyToTop (name := "_pt") (newName := "_pcv") (v := .vBytes pt)
+    hInit (by rw [hNm0]; rfl)
+  rw [hNm0] at hNmCopy
+  have ⟨hDec, hNmDec⟩ := trackerRun_decomposePoint (ptName := "_pcv") (xName := "_pcv_x") (yName := "_pcv_y")
+    hSz (by decide) hCopy (d := 0) (by rw [hNmCopy]; rfl) rfl
+  rw [hNmCopy] at hNmDec; dsimp at hDec hNmDec
+  have ⟨hCan, _⟩ := trackerRun_emitCoordCanonVerify_valid (xName := "_pcv_x") (yName := "_pcv_y")
+    (dx := 1) (dy := 0) hXlt hYlt hDec (by rw [hNmDec]; rfl) rfl (by rw [hNmDec]; rfl) rfl (by decide)
+  have hD1 := trackerRun_drop hCan
+  have hD2 := trackerRun_drop hD1
+  cases s; simp only at hStk; subst hStk; exact hD2.2
+
+private theorem runOps_emitPointCanonVerify_abort (s : StackState) (pt : ByteArray) (rest : List Value)
+    (hBad : ¬ (pt.size = 64 ∧ Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P))
+    (hStk : s.stack = .vBytes pt :: rest) :
+    ∃ e, runOps Ec.emitPointCanonVerify s = .error e := by
+  unfold Ec.emitPointCanonVerify
+  have hDD : ∀ u : Tracker, u.drop.drop.ops.toList = u.ops.toList ++ [.drop, .drop] := by
+    intro u; simp [Tracker.drop, Tracker.emit, List.append_assoc]
+  rw [hDD, Stack.Eval.runOps_append]
+  have hInit : TrackerRun (Tracker.init [some "_pt"]) s [.vBytes pt] rest :=
+    ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
+  have hNm0 : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+  have ⟨hCopy, hNmCopy⟩ := trackerRun_copyToTop (name := "_pt") (newName := "_pcv") (v := .vBytes pt)
+    hInit (by rw [hNm0]; rfl)
+  rw [hNm0] at hNmCopy
+  by_cases hSz : pt.size = 64
+  · have hBadCan : ¬ (Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P) :=
+      fun h => hBad ⟨hSz, h.1, h.2⟩
+    have ⟨hDec, hNmDec⟩ := trackerRun_decomposePoint (ptName := "_pcv") (xName := "_pcv_x") (yName := "_pcv_y")
+      hSz (by decide) hCopy (d := 0) (by rw [hNmCopy]; rfl) rfl
+    rw [hNmCopy] at hNmDec; dsimp at hDec hNmDec
+    have hCanErr := trackerRun_emitCoordCanonVerify_abort (xName := "_pcv_x") (yName := "_pcv_y")
+      (dx := 1) (dy := 0) hBadCan hDec (by rw [hNmDec]; rfl) rfl (by rw [hNmDec]; rfl) rfl (by decide)
+    rw [hCanErr]; exact ⟨.assertFailed, rfl⟩
+  · let tCopy := (Tracker.init [some "_pt"]).copyToTop "_pt" "_pcv"
+    have hDecPref : ∃ suf, (Ec.decomposePoint tCopy "_pcv" "_pcv_x" "_pcv_y").ops.toList =
+        tCopy.ops.toList ++ Ec.emitPointLenVerify 64 ++ suf := by
+      unfold Ec.decomposePoint; dsimp only
+      have hD0 : tCopy.findDepth "_pcv" = 0 := rfl
+      have hTT : tCopy.toTop "_pcv" = tCopy := by unfold Tracker.toTop Tracker.roll; rw [hD0]
+      rw [hTT]
+      let t1 := tCopy.rawBlock 1 none (Ec.emitPointLenVerify 64 ++ [.push (.bigint 32), .opcode "OP_SPLIT"])
+      let t2 : Tracker := { nm := (t1.nm.push (some "_dp_xb")).push (some "_dp_yb"), ops := t1.ops }
+      let t3 := t2.rawBlock 1 (some "_pcv_y") (emitReverse32Ops ++ [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"])
+      have hDxb : t3.findDepth "_dp_xb" = 1 := by
+        simp [t3, t2, t1, tCopy, Tracker.copyToTop, Tracker.pick, Tracker.dup, Tracker.emit,
+          Tracker.rawBlock, Tracker.init, Tracker.findDepth, Tracker.findDepthAux]
+      have hToTop1 : (t3.toTop "_dp_xb").ops.toList = t3.ops.toList ++ [.swap] := by
+        unfold Tracker.toTop Tracker.roll; rw [hDxb]; unfold Tracker.swap Tracker.emit; dsimp only; split <;> simp
+      have hSwapOps : ∀ u : Tracker, u.swap.ops.toList = u.ops.toList ++ [.swap] := by
+        intro u; unfold Tracker.swap Tracker.emit; dsimp only; split <;> simp
+      refine ⟨([.push (.bigint 32), .opcode "OP_SPLIT"] ++ (emitReverse32Ops ++ [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]) ++ [.swap] ++ (emitReverse32Ops ++ [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]) ++ [.swap]), ?_⟩
+      change ((((t3.toTop "_dp_xb").rawBlock 1 (some "_pcv_x") _).swap).ops.toList) = _
+      rw [hSwapOps, rawBlock_ops_toList, hToTop1]; dsimp only [t3, t2, t1]
+      rw [rawBlock_ops_toList, rawBlock_ops_toList]; simp only [List.append_assoc]
+    have hCanPref : ∃ suf, (Ec.emitCoordCanonVerify (Ec.decomposePoint tCopy "_pcv" "_pcv_x" "_pcv_y") "_pcv_x" "_pcv_y").ops.toList =
+        (Ec.decomposePoint tCopy "_pcv" "_pcv_x" "_pcv_y").ops.toList ++ suf := by
+      unfold Ec.emitCoordCanonVerify; dsimp only
+      have hRB : ∀ (u : Tracker) c n ops, ∃ suf, (u.rawBlock c n ops).ops.toList = u.ops.toList ++ suf := fun u c n ops => ⟨ops, rawBlock_ops_toList u c n ops⟩
+      have hPF : ∀ (u : Tracker) n, ∃ suf, (Ec.pushFieldP u n).ops.toList = u.ops.toList ++ suf :=
+        fun u n => ⟨[.push (.bigint Ec.fieldP)], by simp [Ec.pushFieldP, Tracker.pushInt, Tracker.emit]⟩
+      have hCT : ∀ (u : Tracker) n n', ∃ suf, (u.copyToTop n n').ops.toList = u.ops.toList ++ suf := by
+        intro u n n'; unfold Tracker.copyToTop Tracker.pick
+        cases u.findDepth n with
+        | zero => exact ⟨[.dup], by simp [Tracker.dup, Tracker.emit]⟩
+        | succ d1 => cases d1 with
+          | zero => exact ⟨[.over], by simp [Tracker.over, Tracker.emit]⟩
+          | succ k => exact ⟨[.pickStruct (k + 2)], by simp [Tracker.emit]⟩
+      have hTr : ∀ {a b c : Tracker}, (∃ s, b.ops.toList = a.ops.toList ++ s) → (∃ s, c.ops.toList = b.ops.toList ++ s) → (∃ s, c.ops.toList = a.ops.toList ++ s) := by
+        intro a b c ⟨s1, h1⟩ ⟨s2, h2⟩; exact ⟨s1 ++ s2, by rw [h2, h1, List.append_assoc]⟩
+      exact hTr (hTr (hTr (hTr (hTr (hTr (hCT _ _ _) (hPF _ _)) (hRB _ _ _ _)) (hCT _ _ _)) (hPF _ _)) (hRB _ _ _ _)) (hRB _ _ _ _)
+    obtain ⟨suf1, hSuf1⟩ := hDecPref
+    obtain ⟨suf2, hSuf2⟩ := hCanPref
+    rw [hSuf2, hSuf1, Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+    rw [hCopy.2]; dsimp only
+    rw [runOps_emitPointLenVerify_abort _ pt 64 (.vBytes pt :: rest) hSz rfl]
+    exact ⟨.assertFailed, rfl⟩
 
 private theorem decodeMinimalLE_single_mod2 (b : UInt8) :
     decide (decodeMinimalLE (ByteArray.mk #[b]) % 2 ≠ 0) = decide (b.toNat % 2 ≠ 0) := by
@@ -3022,19 +3194,21 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
   have h32TN : (32 : Int).toNat = 32 := rfl
   have h31NN : ¬ ((31 : Int) < 0) := by decide
   have h31TN : (31 : Int).toNat = 31 := rfl
-  by_cases hSz : pt.size = 64
+  by_cases hOk : pt.size = 64 ∧ Secp256k1.pointX pt < Secp256k1.FIELD_P ∧ Secp256k1.pointY pt < Secp256k1.FIELD_P
   · left
+    have hSz : pt.size = 64 := hOk.1
     refine ⟨.vBytes (Secp256k1.ecEncodeCompressedRaw pt), ?_, ?_, trivial⟩
-    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]; rfl
+    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hOk.1, hOk.2.1, hOk.2.2]; rfl
     · have hSplitEq : Ec.emitEcEncodeCompressed =
-          Ec.emitPointLenVerify 64 ++
+          Ec.emitPointCanonVerify ++
           [ .push (.bigint 32), .opcode "OP_SPLIT", .push (.bigint 31),
             .opcode "OP_SPLIT", .opcode "OP_NIP", .opcode "OP_BIN2NUM", .push (.bigint 2),
             .opcode "OP_MOD" ] ++
           [ .ifOp [.push (.bytes (ByteArray.mk #[0x03]))] (some [.push (.bytes (ByteArray.mk #[0x02]))]) ] ++
-          [ .swap, .opcode "OP_CAT" ] := rfl
+          [ .swap, .opcode "OP_CAT" ] := by
+        simp [Ec.emitEcEncodeCompressed, List.append_assoc]
       rw [hSplitEq, Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
-      rw [runOps_emitPointLenVerify_valid _ pt 64 rest hSz rfl]
+      rw [runOps_emitPointCanonVerify_valid _ pt rest hOk.1 hOk.2.1 hOk.2.2 rfl]
       simp only []
       let yBytes := pt.extract 32 pt.size
       have hYSz : yBytes.size = 32 := by
@@ -3098,10 +3272,13 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
       simp [Secp256k1.ecEncodeCompressedRaw, runOps, stepNonIf, runOpcode, applySwap, popN,
         StackState.pop?, StackState.push, liftBytesBin, asBytes?, asBytesNum?]
   · right
-    refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
-    · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]
+    obtain ⟨e, hErr⟩ := runOps_emitPointCanonVerify_abort
+      { stack := .vBytes pt :: rest, altstack := alt, outputs := o, props := p, preimage := pre }
+      pt rest hOk rfl
+    refine ⟨.assertFailed, e, ?_, ?_⟩
+    · simp only [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, if_neg hOk]
     · unfold Ec.emitEcEncodeCompressed
-      rw [Stack.Eval.runOps_append, runOps_emitPointLenVerify_abort _ pt 64 rest hSz rfl]
+      rw [Stack.Eval.runOps_append, hErr]
 
 /-! ### 6.5 `ecMakePoint` -/
 
@@ -4481,14 +4658,29 @@ private theorem noFlatIfTokens_jacobianToAffine {t : Tracker} (rx ry : String) (
 theorem noFlatIfTokens_emitEcModReduce : noFlatIfTokens Ec.emitEcModReduce = true := by
   simp [Ec.emitEcModReduce, noFlatIfTokens]
 
+theorem noFlatIfTokens_emitPointCanonVerify : noFlatIfTokens Ec.emitPointCanonVerify = true := by
+  unfold Ec.emitPointCanonVerify
+  have h := noFlatIfTokens_copyToTop "_pt" "_pcv" (noFlatIfTokens_init [some "_pt"])
+  have h := noFlatIfTokens_decomposePoint "_pcv" "_pcv_x" "_pcv_y" h
+  have h := noFlatIfTokens_emitCoordCanonVerify "_pcv_x" "_pcv_y" h
+  exact noFlatIfTokens_drop (noFlatIfTokens_drop h)
+
 theorem noFlatIfTokens_emitEcPointX : noFlatIfTokens Ec.emitEcPointX = true := by
-  simp [Ec.emitEcPointX, Ec.emitPointLenVerify, noFlatIfTokens_append, noFlatIfTokens_emitReverse32Ops, noFlatIfTokens]
+  unfold Ec.emitEcPointX
+  have h := noFlatIfTokens_decomposePoint "_pt" "_x" "_y" (noFlatIfTokens_init [some "_pt"])
+  have h := noFlatIfTokens_emitCoordCanonVerify "_x" "_y" h
+  exact noFlatIfTokens_drop h
 
 theorem noFlatIfTokens_emitEcPointY : noFlatIfTokens Ec.emitEcPointY = true := by
-  simp [Ec.emitEcPointY, Ec.emitPointLenVerify, noFlatIfTokens_append, noFlatIfTokens_emitReverse32Ops, noFlatIfTokens]
+  unfold Ec.emitEcPointY
+  have h := noFlatIfTokens_decomposePoint "_pt" "_x" "_y" (noFlatIfTokens_init [some "_pt"])
+  have h := noFlatIfTokens_emitCoordCanonVerify "_x" "_y" h
+  exact noFlatIfTokens_drop (noFlatIfTokens_swap h)
 
 theorem noFlatIfTokens_emitEcEncodeCompressed : noFlatIfTokens Ec.emitEcEncodeCompressed = true := by
-  simp [Ec.emitEcEncodeCompressed, Ec.emitPointLenVerify, noFlatIfTokens]
+  unfold Ec.emitEcEncodeCompressed
+  rw [noFlatIfTokens_append, noFlatIfTokens_emitPointCanonVerify]
+  simp [noFlatIfTokens]
 
 theorem noFlatIfTokens_emitEcMakePoint : noFlatIfTokens Ec.emitEcMakePoint = true := by
   simp [Ec.emitEcMakePoint, Ec.emitFieldElementVerify, noFlatIfTokens_append, noFlatIfTokens_emitReverse32Ops, noFlatIfTokens]

@@ -4978,8 +4978,66 @@ private theorem runOps_cMulGenOps_valid {c : P256P384.CurveParams} {g : P256P384
   unfold NistEC.cMul NistEC.cMulGen
   rw [hB.gPoint_x, hB.gPoint_y]
 
-private def cEncodeCompressedOps (k : Nat) : List StackOp :=
-  emitPointLenVerify (2 * k) ++
+private theorem runOps_cEmitPointCanonVerify_valid {c : P256P384.CurveParams} {g : P256P384.GroupParams}
+    {nc : NistEC.Params} (hB : CurveBridge c g nc)
+    (s : StackState) (pt : ByteArray) (rest : List Value)
+    (hSz : pt.size = 2 * nc.coordBytes)
+    (hXlt : NistEC.beToInt pt 0 nc.coordBytes < nc.p)
+    (hYlt : NistEC.beToInt pt nc.coordBytes nc.coordBytes < nc.p)
+    (hStk : s.stack = .vBytes pt :: rest) :
+    runOps (cEmitPointCanonVerify c) s = .ok s := by
+  unfold cEmitPointCanonVerify
+  dsimp only
+  have hInit := trackerRunS_init [some "_pt"] s [.vBytes pt] rest rfl hStk
+  have nInit : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+  have ⟨hCopy, nCopy⟩ := trackerRunS_copyToTop_at (name := "_pt") (newName := "_pcv") (d := 0)
+    hInit (by rw [nInit]; rfl) rfl
+  rw [nInit] at nCopy
+  have ⟨hDec, nDec⟩ := trackerRunS_cDecomposePoint_valid (pointName := "_pcv") (xName := "_pcv_x") (yName := "_pcv_y")
+    (d := 0) hB hSz (by decide) hCopy (by rw [nCopy]; rfl) rfl
+  rw [nCopy] at nDec; simp only [List.eraseIdx] at hDec nDec
+  have hXlt' : NistEC.beToInt pt 0 nc.coordBytes < c.fieldP := by rw [hB.fieldP_eq]; exact hXlt
+  have hYlt' : NistEC.beToInt pt nc.coordBytes nc.coordBytes < c.fieldP := by rw [hB.fieldP_eq]; exact hYlt
+  have ⟨hCan, _⟩ := trackerRunS_cEmitCoordCanonVerify_valid (xName := "_pcv_x") (yName := "_pcv_y")
+    (dx := 1) (dy := 0) hXlt' hYlt' hDec (by rw [nDec]; rfl) rfl (by rw [nDec]; rfl) rfl (by decide)
+  have hD1 := trackerRunS_drop hCan
+  have hD2 := trackerRunS_drop hD1
+  cases s; simp only at hStk; subst hStk; exact hD2.2
+
+private theorem runOps_cEmitPointCanonVerify_abort {c : P256P384.CurveParams} {g : P256P384.GroupParams}
+    {nc : NistEC.Params} (hB : CurveBridge c g nc)
+    (s : StackState) (pt : ByteArray) (rest : List Value)
+    (hBad : ¬ (pt.size = 2 * nc.coordBytes ∧
+               NistEC.beToInt pt 0 nc.coordBytes < nc.p ∧
+               NistEC.beToInt pt nc.coordBytes nc.coordBytes < nc.p))
+    (hStk : s.stack = .vBytes pt :: rest) :
+    ∃ e, runOps (cEmitPointCanonVerify c) s = .error e := by
+  unfold cEmitPointCanonVerify
+  dsimp only
+  have hInit := trackerRunS_init [some "_pt"] s [.vBytes pt] rest rfl hStk
+  have nInit : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
+  have ⟨hCopy, nCopy⟩ := trackerRunS_copyToTop_at (name := "_pt") (newName := "_pcv") (d := 0)
+    hInit (by rw [nInit]; rfl) rfl
+  rw [nInit] at nCopy
+  by_cases hSz : pt.size = 2 * nc.coordBytes
+  · have hNotCanon : ¬ (NistEC.beToInt pt 0 nc.coordBytes < c.fieldP ∧
+                        NistEC.beToInt pt nc.coordBytes nc.coordBytes < c.fieldP) := by
+      rw [hB.fieldP_eq]; exact fun ⟨hx, hy⟩ => hBad ⟨hSz, hx, hy⟩
+    have ⟨hDec, nDec⟩ := trackerRunS_cDecomposePoint_valid (pointName := "_pcv") (xName := "_pcv_x") (yName := "_pcv_y")
+      (d := 0) hB hSz (by decide) hCopy (by rw [nCopy]; rfl) rfl
+    rw [nCopy] at nDec; simp only [List.eraseIdx] at hDec nDec
+    have hErr := trackerRunS_cEmitCoordCanonVerify_abort (xName := "_pcv_x") (yName := "_pcv_y")
+      (dx := 1) (dy := 0) hNotCanon hDec (by rw [nDec]; rfl) rfl (by rw [nDec]; rfl) rfl (by decide)
+    refine opsPrefix_abort ?_ hErr
+    peel_ops_prefix
+  · have hErr := trackerRunS_cDecomposePoint_abort (pointName := "_pcv") (xName := "_pcv_x") (yName := "_pcv_y")
+      (d := 0) hB hSz hCopy (by rw [nCopy]; rfl) rfl
+    refine opsPrefix_abort ?_ hErr
+    peel_ops_prefix
+
+private def cEncodeCompressedOps (c : P256P384.CurveParams) : List StackOp :=
+  let k := c.coordBytes
+  cEmitPointCanonVerify c ++
   [ .push (.bigint (Int.ofNat k))
   , .opcode "OP_SPLIT"
   , .push (.bigint (Int.ofNat (k - 1)))
@@ -4993,16 +5051,20 @@ private def cEncodeCompressedOps (k : Nat) : List StackOp :=
   , .swap
   , .opcode "OP_CAT" ]
 
-private theorem runOps_cEncodeCompressedOps_valid {nc : NistEC.Params}
+private theorem runOps_cEncodeCompressedOps_valid {c : P256P384.CurveParams} {g : P256P384.GroupParams}
+    {nc : NistEC.Params} (hB : CurveBridge c g nc)
     (hk : 0 < nc.coordBytes)
     (s : StackState) (pt : ByteArray) (rest : List Value)
     (hSz : pt.size = 2 * nc.coordBytes)
+    (hXlt : NistEC.beToInt pt 0 nc.coordBytes < nc.p)
+    (hYlt : NistEC.beToInt pt nc.coordBytes nc.coordBytes < nc.p)
     (hStk : s.stack = .vBytes pt :: rest) :
-    runOps (cEncodeCompressedOps nc.coordBytes) s =
+    runOps (cEncodeCompressedOps c) s =
       .ok { s with stack := .vBytes (NistEC.cEncodeCompressed nc pt) :: rest } := by
   unfold cEncodeCompressedOps NistEC.cEncodeCompressed
-  rw [Stack.Eval.runOps_append, runOps_emitPointLenVerify_valid (2 * nc.coordBytes) s pt rest hSz hStk]
+  rw [Stack.Eval.runOps_append, runOps_cEmitPointCanonVerify_valid hB s pt rest hSz hXlt hYlt hStk]
   dsimp only
+  rw [hB.coordBytes_eq]
   let k := nc.coordBytes
   let yBytes := pt.extract k pt.size
   have hYSz : yBytes.size = k := by
@@ -5082,14 +5144,17 @@ private theorem runOps_cEncodeCompressedOps_valid {nc : NistEC.Params}
     rw [hNe0F, if_neg hOdd]
     simp [runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN, StackState.pop?, StackState.push, asBytes?, asBytesNum?, k]
 
-private theorem runOps_cEncodeCompressedOps_abort (k : Nat)
+private theorem runOps_cEncodeCompressedOps_abort {c : P256P384.CurveParams} {g : P256P384.GroupParams}
+    {nc : NistEC.Params} (hB : CurveBridge c g nc)
     (s : StackState) (pt : ByteArray) (rest : List Value)
-    (hNe : pt.size ≠ 2 * k)
+    (hBad : ¬ (pt.size = 2 * nc.coordBytes ∧
+               NistEC.beToInt pt 0 nc.coordBytes < nc.p ∧
+               NistEC.beToInt pt nc.coordBytes nc.coordBytes < nc.p))
     (hStk : s.stack = .vBytes pt :: rest) :
-    ∃ e, runOps (cEncodeCompressedOps k) s = .error e := by
+    ∃ e, runOps (cEncodeCompressedOps c) s = .error e := by
   unfold cEncodeCompressedOps
   rw [Stack.Eval.runOps_append]
-  obtain ⟨e, hErr⟩ := runOps_emitPointLenVerify_abort (2 * k) s pt rest hNe hStk
+  obtain ⟨e, hErr⟩ := runOps_cEmitPointCanonVerify_abort hB s pt rest hBad hStk
   exact ⟨e, by rw [hErr]⟩
 
 /-! ### All 14 public `ANF.Eval.callBuiltin?` ↔ `Stack.Eval.runOps` simulation theorems -/
@@ -5183,15 +5248,17 @@ theorem runOps_emitP256EncodeCompressed_sim (s0 : StackState) (pt : ByteArray) (
              valMatchesType vRes .tBytes) ∨
     (∃ e1 e2, ANF.Eval.callBuiltin? "p256EncodeCompressed" [.vBytes pt] = .error e1 ∧
               runOps emitP256EncodeCompressed s0 = .error e2) := by
-  have hDef : emitP256EncodeCompressed = cEncodeCompressedOps 32 := rfl
+  have hDef : emitP256EncodeCompressed = cEncodeCompressedOps p256Params := rfl
   rw [hDef]
-  by_cases h : pt.size = 64
+  by_cases h : pt.size = 64 ∧
+      NistEC.beToInt pt 0 32 < NistEC.p256Params.p ∧
+      NistEC.beToInt pt 32 32 < NistEC.p256Params.p
   · left
     refine ⟨.vBytes (ANF.Eval.Crypto.p256EncodeCompressed pt), ?_, ?_, trivial⟩
     · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, pure, Except.pure, h]
-    · exact runOps_cEncodeCompressedOps_valid (nc := NistEC.p256Params) (by decide) s0 pt rest h hStk
+    · exact runOps_cEncodeCompressedOps_valid p256Bridge (by decide) s0 pt rest h.1 h.2.1 h.2.2 hStk
   · right
-    obtain ⟨e2, he2⟩ := runOps_cEncodeCompressedOps_abort 32 s0 pt rest h hStk
+    obtain ⟨e2, he2⟩ := runOps_cEncodeCompressedOps_abort p256Bridge s0 pt rest h hStk
     exact ⟨.assertFailed, e2, by simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, h], he2⟩
 
 theorem runOps_emitVerifyECDSA_P256_sim (s0 : StackState) (msg sig pk : ByteArray) (rest : List Value)
@@ -5299,15 +5366,17 @@ theorem runOps_emitP384EncodeCompressed_sim (s0 : StackState) (pt : ByteArray) (
              valMatchesType vRes .tBytes) ∨
     (∃ e1 e2, ANF.Eval.callBuiltin? "p384EncodeCompressed" [.vBytes pt] = .error e1 ∧
               runOps emitP384EncodeCompressed s0 = .error e2) := by
-  have hDef : emitP384EncodeCompressed = cEncodeCompressedOps 48 := rfl
+  have hDef : emitP384EncodeCompressed = cEncodeCompressedOps p384Params := rfl
   rw [hDef]
-  by_cases h : pt.size = 96
+  by_cases h : pt.size = 96 ∧
+      NistEC.beToInt pt 0 48 < NistEC.p384Params.p ∧
+      NistEC.beToInt pt 48 48 < NistEC.p384Params.p
   · left
     refine ⟨.vBytes (ANF.Eval.Crypto.p384EncodeCompressed pt), ?_, ?_, trivial⟩
     · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, pure, Except.pure, h]
-    · exact runOps_cEncodeCompressedOps_valid (nc := NistEC.p384Params) (by decide) s0 pt rest h hStk
+    · exact runOps_cEncodeCompressedOps_valid p384Bridge (by decide) s0 pt rest h.1 h.2.1 h.2.2 hStk
   · right
-    obtain ⟨e2, he2⟩ := runOps_cEncodeCompressedOps_abort 48 s0 pt rest h hStk
+    obtain ⟨e2, he2⟩ := runOps_cEncodeCompressedOps_abort p384Bridge s0 pt rest h hStk
     exact ⟨.assertFailed, e2, by simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, h], he2⟩
 
 theorem runOps_emitVerifyECDSA_P384_sim (s0 : StackState) (msg sig pk : ByteArray) (rest : List Value)
@@ -5849,9 +5918,19 @@ private theorem noFlatIfTokens_cEmitPointGate (onCurveOps : List StackOp) (c : P
   rw [noFlatIfTokens_append, noFlatIfTokens_append, hOn]
   simp [noFlatIfTokens]
 
-private theorem noFlatIfTokens_cEncodeCompressedOps (k : Nat) :
-    noFlatIfTokens (cEncodeCompressedOps k) = true := by
-  unfold cEncodeCompressedOps emitPointLenVerify
+private theorem noFlatIfTokens_cEmitPointCanonVerify {c : P256P384.CurveParams} {g : P256P384.GroupParams}
+    {nc : NistEC.Params} (hB : CurveBridge c g nc) :
+    noFlatIfTokens (cEmitPointCanonVerify c) = true := by
+  unfold cEmitPointCanonVerify; dsimp only
+  peel_no_flat_if
+  apply noFlatIfTokens_cDecomposePoint hB
+  peel_no_flat_if
+
+private theorem noFlatIfTokens_cEncodeCompressedOps {c : P256P384.CurveParams} {g : P256P384.GroupParams}
+    {nc : NistEC.Params} (hB : CurveBridge c g nc) :
+    noFlatIfTokens (cEncodeCompressedOps c) = true := by
+  unfold cEncodeCompressedOps
+  rw [noFlatIfTokens_append, noFlatIfTokens_cEmitPointCanonVerify hB]
   simp [noFlatIfTokens]
 
 theorem noFlatIfTokens_emitP256Add : noFlatIfTokens emitP256Add = true :=
@@ -5868,7 +5947,7 @@ theorem noFlatIfTokens_emitP256MulGen : noFlatIfTokens emitP256MulGen = true := 
 theorem noFlatIfTokens_emitP256Negate : noFlatIfTokens emitP256Negate = true :=
   noFlatIfTokens_cNegateOps p256Bridge
 theorem noFlatIfTokens_emitP256EncodeCompressed : noFlatIfTokens emitP256EncodeCompressed = true :=
-  noFlatIfTokens_cEncodeCompressedOps 32
+  noFlatIfTokens_cEncodeCompressedOps p256Bridge
 theorem noFlatIfTokens_emitVerifyECDSA_P256 : noFlatIfTokens emitVerifyECDSA_P256 = true :=
   noFlatIfTokens_cEmitVerifyECDSAOps p256Bridge p256B p256SqrtExp p256GX p256GY
 
@@ -5886,7 +5965,7 @@ theorem noFlatIfTokens_emitP384MulGen : noFlatIfTokens emitP384MulGen = true := 
 theorem noFlatIfTokens_emitP384Negate : noFlatIfTokens emitP384Negate = true :=
   noFlatIfTokens_cNegateOps p384Bridge
 theorem noFlatIfTokens_emitP384EncodeCompressed : noFlatIfTokens emitP384EncodeCompressed = true :=
-  noFlatIfTokens_cEncodeCompressedOps 48
+  noFlatIfTokens_cEncodeCompressedOps p384Bridge
 theorem noFlatIfTokens_emitVerifyECDSA_P384 : noFlatIfTokens emitVerifyECDSA_P384 = true :=
   noFlatIfTokens_cEmitVerifyECDSAOps p384Bridge p384B p384SqrtExp p384GX p384GY
 

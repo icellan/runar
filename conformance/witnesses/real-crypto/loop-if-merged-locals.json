@@ -95,9 +95,62 @@
       "expect": "reject",
       "note": "tampered continuation output — the K=2 merged result block must be committed to by hashOutputs",
       "satoshis": 1000
+    },
+    {
+      "method": "oneArm",
+      "args": [
+        "7n",
+        "10n"
+      ],
+      "expect": "accept",
+      "note": "Issue #280: the loop is in the then-arm of an `if`/`else` that declares no results. 7 < 10, so the loop runs: na 7 then 14; nb 7 then 21. All seven tiers refused this shape before the fix.",
+      "satoshis": 1000,
+      "expectedState": {
+        "a": "14n",
+        "b": "21n",
+        "c": "9n"
+      }
+    },
+    {
+      "method": "oneArm",
+      "args": [
+        "7n",
+        "7n"
+      ],
+      "expect": "accept",
+      "note": "Issue #280, other arm: 7 < 7 is false and the assert holds, so na and nb keep 0/0. The slots that the loop arm supersedes must not shift this arm's state.",
+      "satoshis": 1000,
+      "expectedState": {
+        "a": "0n",
+        "b": "0n",
+        "c": "9n"
+      }
+    },
+    {
+      "method": "oneArm",
+      "args": [
+        "0n",
+        "0n"
+      ],
+      "expect": "reject",
+      "note": "Issue #280: 0 < 0 is false, so the else-arm runs and assert(0 > 0) fails.",
+      "satoshis": 1000
+    },
+    {
+      "method": "oneArm",
+      "args": [
+        "7n",
+        "10n"
+      ],
+      "tamperOutput": true,
+      "cryptoNearMiss": true,
+      "expect": "reject",
+      "note": "tampered continuation output on the loop arm: hashOutputs must commit to the state the loop computed",
+      "satoshis": 1000
     }
   ],
   "goldenHashes": {
-    "expected-script.hex": "5b74f5145221a4bd0cf8baf13265ddba5d76f64eae861c6df5af3e94468b9b5e"
+    "expected-script.hex": "17ad90fd3512a2f4b53ab16dddedf38fdb7fb50819a97ae901dae5758a2906b0",
+    "expected-ir.json": "693e3870171e2f0e79d7d4fa10ff8d31e24f20f89de67a0983a74ed1bc119edd"
   }
 }

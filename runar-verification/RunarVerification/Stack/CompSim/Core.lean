@@ -1135,10 +1135,7 @@ theorem runOps_reconcileRoll_drop {d : Nat} {stk : StackState}
               have hNotGe : ¬(d3 + 3 ≥ st.length) := by omega
               simp only [Lower.reconcileRoll, List.cons_append, List.nil_append]
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, StackState.push]
-              rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, runOpcode_OP_ROLL_nat]
-              simp only [Stack.Eval.applyRoll, hNotGe, ↓reduceIte]
+              simp only [stepNonIf, Stack.Eval.applyRoll, hNotGe, ↓reduceIte]
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
               simp [stepNonIf, Stack.Eval.applyDrop, runOps]
 

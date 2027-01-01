@@ -204,10 +204,7 @@ theorem runOps_reconcileRoll {d : Nat} {stk : StackState}
               have hNotGe : ¬(d3 + 3 ≥ st.length) := by omega
               simp only [Lower.reconcileRoll]
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, StackState.push]
-              rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, runOpcode_OP_ROLL_if]
-              simp only [Stack.Eval.applyRoll, hNotGe, ↓reduceIte, runOps]
+              simp only [stepNonIf, Stack.Eval.applyRoll, hNotGe, ↓reduceIte, runOps]
 
 /-- `StackInvLive` under `liftFromDepth d` (lifting slot `d` to top). -/
 def liftTagFromDepth (tags : List SlotTag) (d : Nat) : List SlotTag :=
@@ -294,19 +291,13 @@ theorem runOps_dropSlotAtDepth {sm : StackMap} {tags : List SlotTag}
                       cases r2 with
                       | nil => simp at hdStk
                       | cons v2 r3 =>
-                          change runOps [.opcode "OP_ROT", .drop] _ = _
-                          rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-                          simp only [stepNonIf, runOpcode_OP_ROT_if]
-                          rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-                          simp [stepNonIf, Stack.Eval.applyDrop, runOps]
+                          change runOps [.rot, .drop] _ = _
+                          simp [runOps, stepNonIf, Stack.Eval.applyRot, Stack.Eval.applyDrop]
           | succ d3 =>
               have hNotGe : ¬(d3 + 3 ≥ st.length) := by omega
-              change runOps [.push (.bigint (Int.ofNat (d3 + 3))), .opcode "OP_ROLL", .drop] _ = _
+              change runOps [.roll (d3 + 3), .drop] _ = _
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, StackState.push]
-              rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, runOpcode_OP_ROLL_if]
-              simp only [Stack.Eval.applyRoll, hNotGe, ↓reduceIte]
+              simp only [stepNonIf, Stack.Eval.applyRoll, hNotGe, ↓reduceIte]
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
               simp [stepNonIf, Stack.Eval.applyDrop, runOps]
 
@@ -357,8 +348,8 @@ theorem runOps_removeConsumedAtDepths_go :
         have hStepRun' :
             runOps (if d = 0 then [StackOp.drop]
                     else if d = 1 then [StackOp.nip]
-                    else if d = 2 then [StackOp.opcode "OP_ROT", StackOp.drop]
-                    else [StackOp.push (PushVal.bigint (Int.ofNat d)), StackOp.opcode "OP_ROLL", StackOp.drop]) stk =
+                    else if d = 2 then [StackOp.rot, StackOp.drop]
+                    else [StackOp.roll d, StackOp.drop]) stk =
             .ok { stk with stack := stk.stack.eraseIdx d } := hStepRun
         rw [hStepRun']
         exact hRunRest

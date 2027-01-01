@@ -100,6 +100,12 @@ keeps the script it was created with. This list is not complete.
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.
 
+### All compilers: a loop in one arm of an `if` / `else` compiles (#280)
+
+- An `if` with an `else` was refused when an arm assigned an outer local only inside a `for` loop and neither arm
+  assigned a local or a property outside one, as in `if (c) { } else { for (...) { x = 2n; } }`. All seven compilers
+  now compile it. No in-repo contract compiles to different bytes.
+
 ### All compilers: `data[i]` on a ByteString is defined (F-1420)
 
 - `data[i]` on a `ByteString` (or `PubKey`, `Sha256`, ...) is the unsigned value, 0 to 255, of the byte at index `i`,

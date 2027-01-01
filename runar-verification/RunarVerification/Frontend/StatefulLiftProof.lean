@@ -425,14 +425,14 @@ private theorem checkSStmtsWF_add_lu {propNames : List String} {methods : List S
       simp only [noLuPrefixSStmts, noLuPrefixSStmt, Bool.and_eq_true] at hNoLu
       simp only [checkSStmtsWF, Bool.and_eq_true] at hWF ⊢
       have hDisj :
-          ((dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter
+          ((dedupStringsOrder [] (assignedNamesSStmts thn ++ assignedNamesSStmts els)).filter
               (locs2.contains ·)).all
             (fun r => !(updatedPropsSStmts thn ++ updatedPropsSStmts els).contains r) = true := by
         rw [List.all_eq_true]
         intro r hr
         rw [List.mem_filter] at hr
         by_cases hIn1 : r ∈ locs1
-        · have hInF1 : r ∈ (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter
+        · have hInF1 : r ∈ (dedupStringsOrder [] (assignedNamesSStmts thn ++ assignedNamesSStmts els)).filter
               (locs1.contains ·) :=
             List.mem_filter.mpr ⟨hr.1, List.contains_iff_mem.mpr hIn1⟩
           exact List.all_eq_true.mp hWF.1.1.1.1 r hInF1

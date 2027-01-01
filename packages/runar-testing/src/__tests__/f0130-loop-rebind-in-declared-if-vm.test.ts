@@ -17,7 +17,7 @@
  *
  * What it does NOT prove: the other six tiers' stateful output (the
  * conformance test pins their stateless bytes and that all tiers agree), nor
- * any shape outside the five below.
+ * any shape outside the seven below.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -83,6 +83,20 @@ const SHAPES: Record<string, { body: string; taken: bigint; skipped: bigint }> =
     this.count = this.count + acc * 10n + b;`,
     taken: 70n,
     skipped: 4n,
+  },
+  // Issue #280: no results are declared, because nothing outside a loop is
+  // assigned. Refused before that fix.
+  NoResultsLoopInElse: {
+    body: `    if (c) { } else { ${LOOP} }
+    this.count = this.count + acc * 10n + b;`,
+    taken: 0n,
+    skipped: 22n,
+  },
+  NoResultsLoopInBothArms: {
+    body: `    if (c) { ${LOOP} } else { for (let i = 0n; i < 3n; i++) { acc = i + 5n; } }
+    this.count = this.count + acc * 10n + b;`,
+    taken: 22n,
+    skipped: 70n,
   },
 };
 

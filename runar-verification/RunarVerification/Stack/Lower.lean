@@ -589,8 +589,8 @@ def removeConsumedAtDepths (sm : StackMap) (names : List String) :
         let ops : List StackOp :=
           if d = 0 then [.drop]
           else if d = 1 then [.nip]
-          else if d = 2 then [.opcode "OP_ROT", .drop]
-          else [.push (.bigint (Int.ofNat d)), .opcode "OP_ROLL", .drop]
+          else if d = 2 then [.rot, .drop]
+          else [.roll d, .drop]
         let sm' := sm.removeAtDepth d
         let (rest, smF) := go sm' ds
         (ops ++ rest, smF)
@@ -606,8 +606,8 @@ def dropSlotAtDepth (sm : StackMap) (d : Nat) : (List StackOp × StackMap) :=
   let ops : List StackOp :=
     if d = 0 then [.drop]
     else if d = 1 then [.nip]
-    else if d = 2 then [.opcode "OP_ROT", .drop]
-    else [.push (.bigint (Int.ofNat d)), .opcode "OP_ROLL", .drop]
+    else if d = 2 then [.rot, .drop]
+    else [.roll d, .drop]
   (ops, sm.removeAtDepth d)
 
 /-- Trim a declared-results branch arm down to `target` physical slots by
@@ -892,7 +892,7 @@ def reconcileRoll : Nat → List StackOp
   | 0     => []
   | 1     => [.swap]
   | 2     => [.rot]
-  | n + 3 => [.push (.bigint (Int.ofNat (n + 3))), .opcode "OP_ROLL"]
+  | n + 3 => [.roll (n + 3)]
 
 /-- Lift the slot at depth `d` to the top, preserving every other slot's
 relative order. Mirrors the reference's `removeAtDepth(d)` followed by pushing
@@ -3675,6 +3675,25 @@ def shaEmitFinalize : List StackOp :=
   [ shaPushI 9, shaOpc "OP_NUM2BIN"
   , shaPushI 8, shaOpc "OP_SPLIT"
   , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY"
+  -- F-0389: msgBitLen must satisfy msgBitLen = 512*k + 8*len(remaining), k >= 0.
+  , .dup
+  , .push (.bytes (ByteArray.mk #[0x00]))
+  , shaOpc "OP_CAT"
+  , shaOpc "OP_BIN2NUM"
+  , .pickStruct 2
+  , shaOpc "OP_SIZE"
+  , shaOpc "OP_NIP"
+  , shaPushI 8
+  , shaOpc "OP_MUL"
+  , shaOpc "OP_SUB"
+  , .dup
+  , shaPushI 0
+  , shaOpc "OP_GREATERTHANOREQUAL"
+  , shaOpc "OP_VERIFY"
+  , shaPushI 512
+  , shaOpc "OP_MOD"
+  , shaOpc "OP_NOT"
+  , shaOpc "OP_VERIFY"
   , shaPushI 4, shaOpc "OP_SPLIT" ]
   ++ shaReverseBytes4
   ++ [.swap]
@@ -4780,12 +4799,24 @@ def drainBranchPrivateResidue (preIfNames : List String) (sm : StackMap) :
     (List StackOp × StackMap) :=
   removeConsumedAtDepths.go sm (drainBranchPrivateResidueDepths preIfNames sm)
 
-/-- F-0130: enclosing declared-results `if` arm context (`parentSm` records the
+/-- F-0130: enclosing `if` arm context (`parentSm` records the
 parent stack at arm entry; `results` are the declared results). -/
 structure DeclaredArm where
   parentSm : StackMap
   results  : List String
   deriving Repr, BEq, DecidableEq
+
+/-- F-0130: the context the arms of an `if` get. `none` inside an inlined helper,
+and for an `if` without results and without an else-arm (issue #280) that is not
+nested in an arm with a context of its own. `declaredArm` is the enclosing arm's
+context, whose results do not carry over: the `if` applies its own list
+(`05-stack-lower.ts`, `lowerIf`). -/
+def armDeclaredOf (inInlinedHelper : Bool) (smBranch : StackMap)
+    (results : List String) (els : List ANFBinding)
+    (declaredArm : Option DeclaredArm) : Option DeclaredArm :=
+  if inInlinedHelper then none
+  else if results.isEmpty && els.isEmpty && declaredArm.isNone then none
+  else some { parentSm := smBranch, results := results }
 
 /-- F-0130 inner loop: drop the 2nd occurrence of `name` (immediately below the
 new top-of-stack slot) until `sm.countName name ≤ held`. -/
@@ -5251,7 +5282,10 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                   none ]
             let body : List StackOp :=
               (List.range 256).flatMap (fun _ => iter)
-            let trailer : List StackOp := [StackOp.drop]
+            -- F-0049: verify the loop converged (remainder b == 0) instead of
+            -- silently dropping a non-zero remainder.
+            let trailer : List StackOp :=
+              [StackOp.opcode "OP_NOT", StackOp.opcode "OP_VERIFY"]
             (loadA ++ loadB ++ header ++ body ++ trailer, smFinal, localBindings)
         | _ =>
             ([.opcode "OP_RUNAR_GCD_ARITY"], sm.push bindingName, localBindings)
@@ -5600,9 +5634,9 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                   | [] => []
                 else smRes
               let smFinal : StackMap := unhideCallerSlots hideSuffix smBound
-              -- Propagate the inner `localBindings` to the outer continuation
-              -- (the load-bearing TS bug).
-              (objDropOps ++ argLoads ++ bodyOps, smFinal, innerLocalBindings)
+              -- Restore caller's `localBindings` on return (PR #329 / F-0032 fix in
+              -- `05-stack-lower.ts`: `this.localBindings = prevLocalBindings`).
+              (objDropOps ++ argLoads ++ bodyOps, smFinal, localBindings)
   | .ifVal cond thn els results =>
       -- Bring the cond to top (consume on last use, modulo outerProtected).
       let (condOps₀, sm1) := loadRefLive sm cond currentIndex lastUses outerProtected
@@ -5644,19 +5678,8 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       let thnLocal := thn.map (fun b => b.name)
       let elsLocal := els.map (fun b => b.name)
       let preIfNames := smBranch.names
-      -- F-0130: arms of a declared-results `if` (or an `if` nested inside one,
-      -- outside an inlined helper) carry `declaredArm` so loop rebinds drop
-      -- stale predecessors (`05-stack-lower.ts:3187-3198`).
-      let enclosingResults : Option (List String) :=
-        match results with
-        | _ :: _ => some results
-        | []     => declaredArm.map (·.results)
-      let armDeclared : Option DeclaredArm :=
-        if inInlinedHelper then none
-        else
-          match enclosingResults with
-          | none => none
-          | some res => some { parentSm := smBranch, results := res }
+      -- F-0130: with a context, loop rebinds in the arms drop stale predecessors.
+      let armDeclared := armDeclaredOf inInlinedHelper smBranch results els declaredArm
       -- Each arm inherits the parent's raw-slot markers
       -- (`05-stack-lower.ts:2485`, `2503`); `collectRawSlots` already folded
       -- both arms' own contributions into the method-wide set.

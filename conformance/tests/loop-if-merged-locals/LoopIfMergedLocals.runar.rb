@@ -42,4 +42,19 @@ class LoopIfMergedLocals < Runar::StatefulSmartContract
     end
     add_output(1000, na, nb, @c)
   end
+
+  runar_public x: Bigint, limit: Bigint
+  def one_arm(x, limit)
+    na = 0
+    nb = 0
+    if x < limit
+      for i in 0...2
+        na = na + x
+        nb = nb + na
+      end
+    else
+      assert x > 0
+    end
+    add_output(1000, na, nb, @c)
+  end
 end
