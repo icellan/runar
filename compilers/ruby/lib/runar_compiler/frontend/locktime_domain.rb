@@ -333,7 +333,7 @@ module RunarCompiler
       FAILS_ZERO = { "safediv" => 1, "safemod" => 1, "divmod" => 1, "mulDiv" => 2, "ecModReduce" => 1 }.freeze
 
       def self.never_fails?(name)
-        SAFE_BUILTINS.include?(name) || (name.start_with?("extract") && name != "extractPrevOutputScript")
+        SAFE_BUILTINS.include?(name)
       end
 
       # Does this builtin call consume a boolean hazard, or may it fail for a
@@ -345,11 +345,17 @@ module RunarCompiler
         !never_fails?(name) && args.any? { |a| derived?(a) }
       end
 
-      # Does this operator fail for a small locktime (zero divisor, negative shift)?
-      def self.op_fails?(op, r)
+      # Does this operator fail for a small locktime? A zero divisor; or an
+      # operator on the BYTES of a value: OP_AND / OP_OR / OP_XOR abort when
+      # their operands differ in length, and the length of a number is its
+      # magnitude. OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on
+      # a negative count, but all of them can leave a number that is not minimally
+      # encoded, which aborts the next numeric opcode where that is enforced.
+      def self.op_fails?(op, l, r)
         case op
         when "/", "%" then on?(r, OPQ)
-        when "<<", ">>" then derived?(r)
+        when "&", "|", "^", "~" then carries?(l) || carries?(r)
+        when "<<", ">>" then carries?(l) || derived?(r)
         else false
         end
       end
@@ -359,7 +365,7 @@ module RunarCompiler
         n = rl.is_a?(Integer) ? rl : nil
         case op
         when "/", "%" then n.nil? || n <= 0
-        when "<<", ">>" then n.nil? || n.negative?
+        when "&", "|", "^", "~", "<<", ">>" then true
         else false
         end
       end
@@ -1071,11 +1077,13 @@ module RunarCompiler
               LocktimeDomain.branch_states(left, level(e.left), must, arms, *walks)
             else
               s = expr(e.right, expr(e.left, states))
-              return LocktimeDomain.or_all(s, G2) if LocktimeDomain.op_fails?(e.op, level(e.right))
+              return LocktimeDomain.or_all(s, G2) if LocktimeDomain.op_fails?(e.op, level(e.left), level(e.right))
 
               compare(e) == :gate ? LocktimeDomain.or_all(s, G) : s
             end
-          when UnaryExpr then expr(e.operand, states)
+          when UnaryExpr
+            s = expr(e.operand, states)
+            LocktimeDomain.op_fails?(e.op, level(e.operand), NONE) ? LocktimeDomain.or_all(s, G2) : s
           when IncrementExpr, DecrementExpr
             s = expr(e.operand, states)
             stored = !e.operand.is_a?(Identifier) && LocktimeDomain.escapes?(level(e.operand))
@@ -1115,6 +1123,7 @@ module RunarCompiler
               end
             when BinaryExpr
               arm.active = true if LocktimeDomain.op_may_fail?(x.op, LocktimeDomain.source_lit(x.right))
+            when UnaryExpr then arm.active = true if LocktimeDomain.op_may_fail?(x.op, nil)
             when IndexAccessExpr then arm.active = true unless x.index.is_a?(BigIntLiteral)
             when IncrementExpr, DecrementExpr then arm.active = arm.effect = true
             end

@@ -428,9 +428,11 @@ class _IrGates:
             v = b.value
             if len(self.defs.get(b.name, ())) != 1 or b.name in self.param_names:
                 active = effect = True
-            if v.kind in ("load_param", "load_prop", "load_const", "unary_op", "array_literal"):
+            if v.kind in ("load_param", "load_prop", "load_const", "array_literal"):
                 continue
-            if v.kind == "bin_op":
+            if v.kind == "unary_op":
+                active = active or op_may_fail(v.op, None)
+            elif v.kind == "bin_op":
                 active = active or op_may_fail(v.op, self._direct_lit(v.right))
             elif v.kind == "call":
                 active = active or not never_fails(v.func)
@@ -521,7 +523,10 @@ class _IrGates:
             if v.kind == "bin_op":
                 if self._compare(v) == "gate":
                     s = or_all(s, G)
-                if op_fails(v.op, self._level(v.right)):
+                if op_fails(v.op, self._level(v.left), self._level(v.right)):
+                    s = or_all(s, G2)
+            elif v.kind == "unary_op":
+                if op_fails(v.op, self._level(v.operand), NONE):
                     s = or_all(s, G2)
             elif v.kind == "call":
                 levels = [self._level(a) for a in v.args or []]

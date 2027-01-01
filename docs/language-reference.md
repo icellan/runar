@@ -998,7 +998,8 @@ is no gate. The spelling of the gate does not matter: `!(extractLocktime(p) < H)
 `within(extractLocktime(p), H, max)`, `max(extractLocktime(p), H) === extractLocktime(p)`,
 `if (extractLocktime(p) < H) { assert(false); }`, choosing a branch or storing a
 boolean by such a test, and an operation that fails for a small locktime (a
-divisor, a shift count, a length) all need the pin. So does a value the
+divisor, a shift count, a length, an operand of `&`, `|`, `^`, `~` or a shift,
+whose byte length follows the locktime) all need the pin. So does a value the
 compiler cannot follow further: a locktime stored in a property or committed by
 `addOutput`, `addRawOutput` or `addDataOutput`. An equality ties the other side
 to the locktime: after `assert(extractLocktime(p) === w)` a lower bound on `w`

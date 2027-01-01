@@ -447,7 +447,7 @@ public final class LocktimeDomain {
         Map.of("safediv", 1, "safemod", 1, "divmod", 1, "mulDiv", 2, "ecModReduce", 1);
 
     private static boolean neverFails(String name) {
-        return SAFE_BUILTINS.contains(name) || (name.startsWith("extract") && !name.equals("extractPrevOutputScript"));
+        return SAFE_BUILTINS.contains(name);
     }
 
     /** Does this builtin call consume a boolean hazard, or may it fail for a small locktime? */
@@ -462,16 +462,26 @@ public final class LocktimeDomain {
         return derived && !neverFails(name);
     }
 
-    /** Does this operator fail for a small locktime (zero divisor, negative shift)? */
-    private static boolean opFails(String op, int r) {
+    /**
+     * Operators on the BYTES of a value. OP_AND / OP_OR / OP_XOR abort when their
+     * operands differ in length, and the length of a number is its magnitude.
+     * OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on a negative
+     * count, but all of them can leave a number that is not minimally encoded,
+     * which aborts the next numeric opcode where minimal encoding is enforced.
+     */
+    private static final Set<String> BYTE_OPS = Set.of("&", "|", "^", "<<", ">>", "~");
+
+    /** Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS operand)? */
+    private static boolean opFails(String op, int l, int r) {
         if (op.equals("/") || op.equals("%")) return on(r, OPQ);
-        return (op.equals("<<") || op.equals(">>")) && isDerived(r);
+        return BYTE_OPS.contains(op)
+            && (carries(l) || (op.equals("<<") || op.equals(">>") ? isDerived(r) : carries(r)));
     }
 
     /** May this operator fail at all, given its right operand's literal? */
     private static boolean opMayFail(String op, Object rl) {
         if (op.equals("/") || op.equals("%")) return !positive(rl);
-        return (op.equals("<<") || op.equals(">>")) && !(rl instanceof BigInteger bi && bi.signum() >= 0);
+        return BYTE_OPS.contains(op);
     }
 
     /** Output intrinsics: what they are given leaves the analysis. */
@@ -1362,10 +1372,13 @@ public final class LocktimeDomain {
                         : branchStates(l, level(b.left()), must, skip, arm, s -> s, right);
                 }
                 long s = expr(b.right(), expr(b.left(), states));
-                if (opFails(b.op().canonical(), level(b.right()))) return orAll(s, G2);
+                if (opFails(b.op().canonical(), level(b.left()), level(b.right()))) return orAll(s, G2);
                 return compare(e) == Cls.GATE ? orAll(s, G) : s;
             }
-            if (e instanceof UnaryExpr u) return expr(u.operand(), states);
+            if (e instanceof UnaryExpr u) {
+                long s = expr(u.operand(), states);
+                return opFails(u.op().canonical(), level(u.operand()), NONE) ? orAll(s, G2) : s;
+            }
             if (e instanceof TernaryExpr t) {
                 long c = expr(t.condition(), states, must && Boolean.FALSE.equals(sourceLit(t.alternate())));
                 return branchStates(c, level(t.condition()), must, armOf(t.consequent()), armOf(t.alternate()),
@@ -1404,6 +1417,8 @@ public final class LocktimeDomain {
                     out[1] |= helper;
                 } else if (x instanceof BinaryExpr b) {
                     out[0] |= opMayFail(b.op().canonical(), sourceLit(b.right()));
+                } else if (x instanceof UnaryExpr u) {
+                    out[0] |= opMayFail(u.op().canonical(), null);
                 } else if (x instanceof IndexAccessExpr ia) {
                     out[0] |= !(ia.index() instanceof BigIntLiteral);
                 } else if (x instanceof IncrementExpr || x instanceof DecrementExpr) {
@@ -1836,11 +1851,13 @@ public final class LocktimeDomain {
                 for (AnfBinding b : work.poll()) {
                     AnfValue v = b.value();
                     if (single(b.name()) == null || paramNames.contains(b.name())) active = effect = true;
-                    if (v instanceof LoadParam || v instanceof LoadProp || v instanceof LoadConst || v instanceof UnaryOp
+                    if (v instanceof LoadParam || v instanceof LoadProp || v instanceof LoadConst
                         || v instanceof ArrayLiteral) {
                         continue;
                     }
-                    if (v instanceof BinOp op) {
+                    if (v instanceof UnaryOp u) {
+                        active |= opMayFail(u.op(), null);
+                    } else if (v instanceof BinOp op) {
                         active |= opMayFail(op.op(), directLit(op.right()));
                     } else if (v instanceof Call c) {
                         active |= !neverFails(c.func());
@@ -1972,7 +1989,9 @@ public final class LocktimeDomain {
                 AnfValue v = b.value();
                 if (v instanceof BinOp op) {
                     if (compare(v) == Cls.GATE) s = orAll(s, G);
-                    if (opFails(op.op(), level(op.right()))) s = orAll(s, G2);
+                    if (opFails(op.op(), level(op.left()), level(op.right()))) s = orAll(s, G2);
+                } else if (v instanceof UnaryOp u) {
+                    if (opFails(u.op(), level(u.operand()), NONE)) s = orAll(s, G2);
                 } else if (v instanceof Call c) {
                     int[] levels = levelsIn(c.args(), taint);
                     if ("exit".equals(c.func()) && levels.length > 0) s = assertStates(s, levels[0], lit(c.args().get(0)));

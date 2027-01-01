@@ -434,7 +434,8 @@ const Gates = struct {
             var active = rebound;
             var effect = rebound;
             switch (b.value) {
-                .load_param, .load_prop, .load_const, .unary_op, .array_literal => {},
+                .load_param, .load_prop, .load_const, .array_literal => {},
+                .unary_op => |u| active = active or eql(u.op, "~"),
                 .bin_op => |op| active = active or ld.opMayFail(types.BinOperator.fromTsString(op.op), g.directLit(op.right)),
                 .call => |c| active = active or !ld.neverFails(c.func),
                 .@"if" => |iff| for ([2][]const types.ANFBinding{ iff.then, iff.@"else" }) |inner| {
@@ -577,7 +578,10 @@ const Gates = struct {
             switch (b.value) {
                 .bin_op => |op| {
                     if (g.compare(b.value) == .gate) s = ld.orAll(s, ld.G);
-                    if (ld.opFails(types.BinOperator.fromTsString(op.op), g.level(op.right))) s = ld.orAll(s, ld.G2);
+                    if (ld.opFails(types.BinOperator.fromTsString(op.op), g.level(op.left), g.level(op.right))) s = ld.orAll(s, ld.G2);
+                },
+                .unary_op => |u| if (eql(u.op, "~") and ld.carries(g.level(u.operand))) {
+                    s = ld.orAll(s, ld.G2);
                 },
                 .call => |c| {
                     const lvs = try g.levels(c.args);

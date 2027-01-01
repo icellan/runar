@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { compile, lowerToANF, parse } from '../../packages/runar-compiler/src/index.js';
 import { locktimeDomainMessage } from '../../packages/runar-compiler/src/passes/locktime-domain.js';
+import { ScriptVM } from '../../packages/runar-testing/src/vm/script-vm.js';
+import { encodeScriptNumber, hexToBytes } from '../../packages/runar-testing/src/vm/utils.js';
 import { runStatefulSpend } from '../../packages/runar-testing/src/oracle/real-crypto-execution.js';
 import { buildIrTiers, buildSourceTiers, compileHex, judge, REPO, type Tier } from './tier-harness.js';
 
@@ -56,9 +58,10 @@ import { buildIrTiers, buildSourceTiers, compileHex, judge, REPO, type Tier } fr
  *     extractLocktime: no tier sees that as a locktime read, and a height lock
  *     written on it still compiles with no pin (recorded in the remediation
  *     report);
- *   - by execution, B1 and B3: the corpus holds them at compile level only,
- *     because the SDK's own pre-flight refuses to build the failing call below
- *     the lock;
+ *   - by a whole spend, B1, B3 and the bitwise operators: the corpus holds them
+ *     at compile level only, because the SDK's own pre-flight refuses to build
+ *     the failing call below the lock. That `&`, `|` and `^` abort on a number
+ *     of another length is executed here on a witness instead of a locktime;
  *   - execution of the other six tiers' bytes beyond their equality with the
  *     executed TS bytes.
  */
@@ -212,6 +215,28 @@ describe('F-0459: D26 sees a block-height lock however it is written', () => {
       expect(await spend(source, 800000, witness), 'at the lock').toBe(true);
       expect(await spend(source, 1700000000, witness), 'a timestamp nLockTime').toBe(false);
     }, 300_000);
+  }
+
+  for (const op of ['&', '|', '^']) {
+    it(`executed: \`${op}\` on numbers of unequal length aborts the script, so it can be a lower bound`, () => {
+      const r = compile(
+        `import { SmartContract, assert } from 'runar-lang';
+class Len extends SmartContract {
+  constructor() { super(); }
+  public go(n: bigint) { assert(((n + 7588608n) ${op} 2130706431n) !== 5n); }
+}`,
+        { fileName: 'Len.runar.ts' },
+      );
+      expect(r.success, r.diagnostics.map((d) => d.message).join('; ')).toBe(true);
+      const run = (n: bigint) => {
+        const num = encodeScriptNumber(n);
+        return new ScriptVM().execute(new Uint8Array([num.length, ...num]), hexToBytes(r.artifact!.script));
+      };
+      expect(run(799999n).success).toBe(false);
+      expect(run(799999n).error).toMatch(/same size/);
+      expect(run(800000n).success).toBe(true);
+      expect(run(1700000000n).success).toBe(true);
+    });
   }
 
   for (const s of SURFACES) {

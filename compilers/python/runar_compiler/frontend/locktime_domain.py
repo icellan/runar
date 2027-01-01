@@ -378,7 +378,7 @@ _FAILS_ZERO = {"safediv": 1, "safemod": 1, "divmod": 1, "mulDiv": 2, "ecModReduc
 
 
 def never_fails(name: str) -> bool:
-    return name in _SAFE_BUILTINS or (name.startswith("extract") and name != "extractPrevOutputScript")
+    return name in _SAFE_BUILTINS
 
 
 def call_consumes(name: str, args: list[int]) -> bool:
@@ -391,19 +391,27 @@ def call_consumes(name: str, args: list[int]) -> bool:
     return not never_fails(name) and any(is_derived(a) for a in args)
 
 
-def op_fails(op: str, r: int) -> bool:
-    """Does this operator fail for a small locktime (zero divisor, negative shift)?"""
+# Operators on the BYTES of a value. OP_AND / OP_OR / OP_XOR abort when their
+# operands differ in length, and the length of a number is its magnitude.
+# OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on a negative count,
+# but all of them can leave a number that is not minimally encoded, which aborts
+# the next numeric opcode where minimal encoding is enforced.
+_BYTE_OPS = frozenset({"&", "|", "^", "<<", ">>", "~"})
+
+
+def op_fails(op: str, l: int, r: int) -> bool:
+    """Does this operator fail for a small locktime (zero divisor, or a _BYTE_OPS operand)?"""
     if op in ("/", "%"):
         return r & OPQ != 0
-    return op in ("<<", ">>") and is_derived(r)
+    return op in _BYTE_OPS and (carries(l) or (is_derived(r) if op in ("<<", ">>") else carries(r)))
 
 
 def op_may_fail(op: str, rl) -> bool:
     """May this operator fail at all, given its right operand's literal?"""
-    n = _big(rl)
     if op in ("/", "%"):
+        n = _big(rl)
         return n is None or n <= 0
-    return op in ("<<", ">>") and (n is None or n < 0)
+    return op in _BYTE_OPS
 
 
 # Output intrinsics: what they are given leaves the analysis.
@@ -1125,11 +1133,12 @@ class _SourceGates:
                     right if conj else same, same if conj else right,
                 )
             s = self._expr(e.right, self._expr(e.left, states))
-            if op_fails(e.op, self._level(e.right)):
+            if op_fails(e.op, self._level(e.left), self._level(e.right)):
                 return or_all(s, G2)
             return or_all(s, G) if self._compare(e) == "gate" else s
         if isinstance(e, UnaryExpr):
-            return self._expr(e.operand, states)
+            s = self._expr(e.operand, states)
+            return or_all(s, G2) if op_fails(e.op, self._level(e.operand), NONE) else s
         if isinstance(e, (IncrementExpr, DecrementExpr)):
             s = self._expr(e.operand, states)
             return or_all(s, G2) if not isinstance(e.operand, Identifier) and escapes(self._level(e.operand)) else s
@@ -1169,6 +1178,8 @@ class _SourceGates:
                     active = True
             elif isinstance(x, BinaryExpr):
                 active = active or op_may_fail(x.op, _source_lit(x.right))
+            elif isinstance(x, UnaryExpr):
+                active = active or op_may_fail(x.op, None)
             elif isinstance(x, IndexAccessExpr):
                 active = active or not isinstance(x.index, BigIntLiteral)
             elif isinstance(x, (IncrementExpr, DecrementExpr)):

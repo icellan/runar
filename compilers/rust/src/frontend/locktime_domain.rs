@@ -467,7 +467,7 @@ fn never_fails(name: &str) -> bool {
         name,
         "sha256" | "ripemd160" | "hash160" | "hash256" | "len" | "cat" | "pack" | "unpack" | "bin2num"
             | "toByteString" | "abs" | "min" | "max" | "within" | "sign" | "bool"
-    ) || (name.starts_with("extract") && name != "extractPrevOutputScript")
+    )
 }
 /// The argument position at which a builtin fails only for zero.
 fn fails_zero(name: &str) -> Option<usize> {
@@ -489,11 +489,17 @@ fn call_consumes(name: &str, args: &[Level]) -> bool {
     }
 }
 
-/// Does this operator fail for a small locktime (zero divisor, negative shift)?
-fn op_fails(op: &str, r: Level) -> bool {
+/// Does this operator fail for a small locktime? A zero divisor; or an operator
+/// on the BYTES of a value: OP_AND / OP_OR / OP_XOR abort when their operands
+/// differ in length, and the length of a number is its magnitude. OP_LSHIFT /
+/// OP_RSHIFT / OP_INVERT abort by themselves only on a negative count, but all
+/// of them can leave a number that is not minimally encoded, which aborts the
+/// next numeric opcode where minimal encoding is enforced.
+fn op_fails(op: &str, l: Level, r: Level) -> bool {
     match op {
         "/" | "%" => r & OPQ != 0,
-        "<<" | ">>" => is_derived(r),
+        "&" | "|" | "^" | "~" => carries(l) || carries(r),
+        "<<" | ">>" => carries(l) || is_derived(r),
         _ => false,
     }
 }
@@ -502,7 +508,7 @@ fn op_fails(op: &str, r: Level) -> bool {
 fn op_may_fail(op: &str, rl: &Lit) -> bool {
     match op {
         "/" | "%" => !rl.positive(),
-        "<<" | ">>" => !rl.int().is_some_and(|i| !i.is_negative()),
+        "&" | "|" | "^" | "~" | "<<" | ">>" => true,
         _ => false,
     }
 }
@@ -1202,7 +1208,7 @@ impl<'a> SourceGates<'a> {
             Expression::BinaryExpr { op, left, right, .. } => {
                 let s = self.expr(left, states, false);
                 let s = self.expr(right, s, false);
-                if op_fails(op.as_str(), self.level(right)) {
+                if op_fails(op.as_str(), self.level(left), self.level(right)) {
                     return s.or_all(G2);
                 }
                 if self.compare(e) == Kind::Gate {
@@ -1211,7 +1217,10 @@ impl<'a> SourceGates<'a> {
                     s
                 }
             }
-            Expression::UnaryExpr { operand, .. } => self.expr(operand, states, false),
+            Expression::UnaryExpr { op, operand, .. } => {
+                let s = self.expr(operand, states, false);
+                s.or_all(path_bits(op_fails(op.as_str(), self.level(operand), NONE), G2))
+            }
             Expression::TernaryExpr { condition, consequent, alternate } => {
                 let (ca, aa) = (self.arm(consequent), self.arm(alternate));
                 let c = self.expr(condition, states, must && aa.lit == Some(false));
@@ -1261,6 +1270,7 @@ impl<'a> SourceGates<'a> {
                     (helper || !safe, helper)
                 }
                 Expression::BinaryExpr { op, right, .. } => (op_may_fail(op.as_str(), &source_lit(right)), false),
+                Expression::UnaryExpr { op, .. } => (op_may_fail(op.as_str(), &Lit::None), false),
                 Expression::IndexAccess { index, .. } => {
                     (!matches!(index.as_ref(), Expression::BigIntLiteral { .. }), false)
                 }
@@ -2092,8 +2102,8 @@ impl<'a> IrGates<'a> {
                 ANFValue::LoadParam { .. }
                 | ANFValue::LoadProp { .. }
                 | ANFValue::LoadConst { .. }
-                | ANFValue::UnaryOp { .. }
                 | ANFValue::ArrayLiteral { .. } => (false, false),
+                ANFValue::UnaryOp { op, .. } => (op_may_fail(op, &Lit::None), false),
                 ANFValue::BinOp { op, right, .. } => (op_may_fail(op, &self.direct_lit(right)), false),
                 ANFValue::Call { func, .. } => (!never_fails(func), false),
                 ANFValue::If { then, else_branch, .. } => {
@@ -2224,11 +2234,14 @@ impl<'a> IrGates<'a> {
         let mut s = states;
         for b in bs {
             match &b.value {
-                v @ ANFValue::BinOp { op, right, .. } => {
+                ANFValue::UnaryOp { op, operand, .. } => {
+                    s = s.or_all(path_bits(op_fails(op, self.level(operand), NONE), G2));
+                }
+                v @ ANFValue::BinOp { op, left, right, .. } => {
                     if self.compare(v) == Kind::Gate {
                         s = s.or_all(G);
                     }
-                    s = s.or_all(path_bits(op_fails(op, self.level(right)), G2));
+                    s = s.or_all(path_bits(op_fails(op, self.level(left), self.level(right)), G2));
                 }
                 ANFValue::Call { func, args, .. } => {
                     let levels: Vec<Level> = args.iter().map(|a| self.level(a)).collect();

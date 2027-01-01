@@ -445,7 +445,7 @@ var ltSafeBuiltins = map[string]bool{
 }
 
 func ltNeverFails(name string) bool {
-	return ltSafeBuiltins[name] || (strings.HasPrefix(name, "extract") && name != "extractPrevOutputScript")
+	return ltSafeBuiltins[name]
 }
 
 // ltFailsZero: builtins that fail only when this argument is zero.
@@ -467,13 +467,20 @@ func ltCallConsumes(name string, args []int) bool {
 	return derived && !ltNeverFails(name)
 }
 
-// ltOpFails: does this operator fail for a small locktime (zero divisor, negative shift)?
-func ltOpFails(op string, r int) bool {
+// ltOpFails: does this operator fail for a small locktime? A zero divisor; or an
+// operator on the BYTES of a value: OP_AND / OP_OR / OP_XOR abort when their
+// operands differ in length, and the length of a number is its magnitude.
+// OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on a negative
+// count, but all of them can leave a number that is not minimally encoded, which
+// aborts the next numeric opcode where minimal encoding is enforced.
+func ltOpFails(op string, l, r int) bool {
 	switch op {
 	case "/", "%":
 		return r&ltOpq != 0
+	case "&", "|", "^", "~":
+		return ltCarries(l) || ltCarries(r)
 	case "<<", ">>":
-		return ltIsDerived(r)
+		return ltCarries(l) || ltIsDerived(r)
 	}
 	return false
 }
@@ -483,8 +490,8 @@ func ltOpMayFail(op string, rl ltLit) bool {
 	switch op {
 	case "/", "%":
 		return !rl.positive()
-	case "<<", ">>":
-		return rl.big == nil || rl.big.Sign() < 0
+	case "&", "|", "^", "~", "<<", ">>":
+		return true
 	}
 	return false
 }
@@ -1198,7 +1205,7 @@ func (sg *sourceGates) expr(e Expression, states pathSet, must bool) pathSet {
 			return ltBranchStates(l, sg.level(x.Left), must, skip, arm, same, right)
 		}
 		s := sg.expr(x.Right, sg.expr(x.Left, states, false), false)
-		if ltOpFails(x.Op, sg.level(x.Right)) {
+		if ltOpFails(x.Op, sg.level(x.Left), sg.level(x.Right)) {
 			return s.orAll(ltGate2)
 		}
 		if sg.compare(x) == ltGateK {
@@ -1206,7 +1213,7 @@ func (sg *sourceGates) expr(e Expression, states pathSet, must bool) pathSet {
 		}
 		return s
 	case UnaryExpr:
-		return sg.expr(x.Operand, states, false)
+		return sg.expr(x.Operand, states, false).orAll(ltBits(ltOpFails(x.Op, sg.level(x.Operand), ltNone), ltGate2))
 	case TernaryExpr:
 		c := sg.expr(x.Condition, states, must && ltSourceLit(x.Alternate).is(false))
 		return ltBranchStates(c, sg.level(x.Condition), must, sg.arm(x.Consequent), sg.arm(x.Alternate),
@@ -1254,6 +1261,8 @@ func (sg *sourceGates) arm(e Expression) ltArm {
 			}
 		case BinaryExpr:
 			arm.active = arm.active || ltOpMayFail(x.Op, ltSourceLit(x.Right))
+		case UnaryExpr:
+			arm.active = arm.active || ltOpMayFail(x.Op, ltLit{})
 		case IndexAccessExpr:
 			arm.active = arm.active || ltSourceLit(x.Index).big == nil
 		case IncrementExpr, DecrementExpr:
@@ -2173,7 +2182,9 @@ func (g *irGates) arm(bs []ir.ANFBinding, lit ltLit) ltArm {
 				arm.active, arm.effect = true, true
 			}
 			switch v.Kind {
-			case "load_param", "load_prop", "load_const", "unary_op", "array_literal":
+			case "load_param", "load_prop", "load_const", "array_literal":
+			case "unary_op":
+				arm.active = arm.active || ltOpMayFail(v.Op, ltLit{})
 			case "bin_op":
 				arm.active = arm.active || ltOpMayFail(v.Op, g.directLit(v.Right))
 			case "call":
@@ -2297,9 +2308,11 @@ func (g *irGates) run(bs []ir.ANFBinding, states pathSet) pathSet {
 			if g.compare(v) == ltGateK {
 				s = s.orAll(ltGate)
 			}
-			if ltOpFails(v.Op, g.level(v.Right)) {
+			if ltOpFails(v.Op, g.level(v.Left), g.level(v.Right)) {
 				s = s.orAll(ltGate2)
 			}
+		case "unary_op":
+			s = s.orAll(ltBits(ltOpFails(v.Op, g.level(v.Operand), ltNone), ltGate2))
 		case "call":
 			levels := g.levels(v.Args)
 			if v.Func == "exit" && len(v.Args) > 0 {

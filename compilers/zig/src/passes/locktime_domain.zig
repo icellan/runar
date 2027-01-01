@@ -394,8 +394,7 @@ const safe_builtins = [_][]const u8{
 };
 
 pub fn neverFails(name: []const u8) bool {
-    return oneOf(name, &safe_builtins) or
-        (std.mem.startsWith(u8, name, "extract") and !std.mem.eql(u8, name, "extractPrevOutputScript"));
+    return oneOf(name, &safe_builtins);
 }
 
 /// The argument position at which a builtin fails only for zero.
@@ -416,12 +415,19 @@ pub fn callConsumes(name: []const u8, args: []const Level) bool {
     return derived and !neverFails(name);
 }
 
-/// Does this operator fail for a small locktime (zero divisor, negative shift)?
-pub fn opFails(op_: ?types.BinOperator, r: Level) bool {
+/// Does this operator fail for a small locktime? A zero divisor; or an operator
+/// on the BYTES of a value: OP_AND / OP_OR / OP_XOR abort when their operands
+/// differ in length, and the length of a number is its magnitude. OP_LSHIFT /
+/// OP_RSHIFT (and OP_INVERT, which the callers charge the same way) abort by
+/// themselves only on a negative count, but all of them can leave a number that
+/// is not minimally encoded, which aborts the next numeric opcode where minimal
+/// encoding is enforced.
+pub fn opFails(op_: ?types.BinOperator, l: Level, r: Level) bool {
     const op = op_ orelse return false;
     return switch (op) {
         .div, .mod => on(r, OPQ),
-        .lshift, .rshift => isDerived(r),
+        .bitand, .bitor, .bitxor => carries(l) or carries(r),
+        .lshift, .rshift => carries(l) or isDerived(r),
         else => false,
     };
 }
@@ -431,7 +437,7 @@ pub fn opMayFail(op_: ?types.BinOperator, rl: Lit) bool {
     const op = op_ orelse return false;
     return switch (op) {
         .div, .mod => !positive(rl),
-        .lshift, .rshift => !(rl == .int and rl.int >= 0),
+        .bitand, .bitor, .bitxor, .lshift, .rshift => true,
         else => false,
     };
 }
@@ -1222,10 +1228,13 @@ const SourceGates = struct {
                     return joinArms(in.then, try g.expr(b.right, in.alt, must), cond);
                 }
                 const s = try g.expr(b.right, try g.expr(b.left, states, false), false);
-                if (opFails(b.op, g.level(b.right))) return orAll(s, G2);
+                if (opFails(b.op, g.level(b.left), g.level(b.right))) return orAll(s, G2);
                 return if (g.compare(e) == .gate) orAll(s, G) else s;
             },
-            .unary_op => |u| return g.expr(u.operand, states, false),
+            .unary_op => |u| {
+                const s = try g.expr(u.operand, states, false);
+                return orAll(s, pathBits(u.op == .bitnot and carries(g.level(u.operand)), G2));
+            },
             .ternary => |t| {
                 const then = try g.armOf(t.then_expr);
                 const alt = try g.armOf(t.else_expr);
@@ -1270,6 +1279,9 @@ const SourceGates = struct {
                 if (g.lookupPrivate(mc.method) != null) arm.effect = true;
             },
             .binary_op => |b| if (opMayFail(b.op, sourceLit(b.right))) {
+                arm.active = true;
+            },
+            .unary_op => |u| if (u.op == .bitnot) {
                 arm.active = true;
             },
             .index_access => |ia| if (literalOf(ia.index) == null) {

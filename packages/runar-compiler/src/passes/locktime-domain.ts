@@ -53,8 +53,9 @@
  *   - a boolean passed to a builtin;
  *   - a locktime read, a number derived from one or such a boolean that leaves
  *     the analysis: stored in a property or committed in an output;
- *   - an operation that FAILS for a small locktime (a divisor, a shift amount, or
- *     a derived argument of any builtin not known never to fail).
+ *   - an operation that FAILS for a small locktime (a divisor, a shift amount, any
+ *     operand of a bitwise operator, or a derived argument of any builtin not
+ *     known never to fail).
  * An `===` with a number computed from the locktime ties the other side to it:
  * the names and properties that side is computed from are derived too, in the
  * whole method and the helpers it calls (`assert(lt === w); assert(w >= H)`).
@@ -315,8 +316,7 @@ const SAFE_BUILTINS = new Set([
   'sha256', 'ripemd160', 'hash160', 'hash256', 'len', 'cat', 'pack', 'unpack', 'bin2num', 'toByteString',
   'abs', 'min', 'max', 'within', 'sign', 'bool',
 ]);
-const neverFails = (name: string): boolean =>
-  SAFE_BUILTINS.has(name) || (name.startsWith('extract') && name !== 'extractPrevOutputScript');
+const neverFails = (name: string): boolean => SAFE_BUILTINS.has(name);
 /** Builtins that fail only when this argument is zero. */
 const FAILS_ZERO: Record<string, number> = { safediv: 1, safemod: 1, divmod: 1, mulDiv: 2, ecModReduce: 1 };
 
@@ -326,14 +326,20 @@ function callConsumes(name: string, args: number[]): boolean {
   if (Object.hasOwn(FAILS_ZERO, name)) return ((args[FAILS_ZERO[name]!] ?? NONE) & OPQ) !== 0;
   return !neverFails(name) && args.some(derived);
 }
-/** Does this operator fail for a small locktime (zero divisor, negative shift)? */
-const opFails = (op: string, r: number): boolean =>
-  op === '/' || op === '%' ? (r & OPQ) !== 0 : (op === '<<' || op === '>>') && derived(r);
+/**
+ * Operators on the BYTES of a value. OP_AND / OP_OR / OP_XOR abort when their
+ * operands differ in length, and the length of a number is its magnitude.
+ * OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on a negative
+ * count, but all of them can leave a number that is not minimally encoded,
+ * which aborts the next numeric opcode where minimal encoding is enforced.
+ */
+const BYTE_OPS = new Set(['&', '|', '^', '<<', '>>', '~']);
+/** Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS operand)? */
+const opFails = (op: string, l: number, r: number): boolean =>
+  op === '/' || op === '%' ? (r & OPQ) !== 0 : BYTE_OPS.has(op) && (carries(l) || (op === '<<' || op === '>>' ? derived(r) : carries(r)));
 /** May this operator fail at all, given its right operand's literal? */
-const opMayFail = (op: string, rl: Lit): boolean => {
-  const n = typeof rl === 'bigint' ? rl : null;
-  return op === '/' || op === '%' ? n === null || n <= 0n : (op === '<<' || op === '>>') && (n === null || n < 0n);
-};
+const opMayFail = (op: string, rl: Lit): boolean =>
+  op === '/' || op === '%' ? typeof rl !== 'bigint' || rl <= 0n : BYTE_OPS.has(op);
 /** Output intrinsics: what they are given leaves the analysis. */
 const OUTPUTS = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
 
@@ -792,11 +798,13 @@ class SourceGates {
           return new Set([...t, ...a]);
         }
         const s = this.expr(e.right, this.expr(e.left, states));
-        if (opFails(e.op, this.level(e.right))) return orAll(s, G2);
+        if (opFails(e.op, this.level(e.left), this.level(e.right))) return orAll(s, G2);
         return this.compare(e) === 'gate' ? orAll(s, G) : s;
       }
-      case 'unary_expr':
-        return this.expr(e.operand, states);
+      case 'unary_expr': {
+        const s = this.expr(e.operand, states);
+        return opFails(e.op, this.level(e.operand), NONE) ? orAll(s, G2) : s;
+      }
       case 'ternary_expr': {
         const c = this.expr(e.condition, states, must && sourceLiteral(e.alternate) === false);
         const [t, a] = branchStates(
@@ -843,6 +851,8 @@ class SourceGates {
         else if (x.callee.kind !== 'identifier' || !neverFails(x.callee.name)) arm.active = true;
       } else if (x.kind === 'binary_expr') {
         if (opMayFail(x.op, sourceLiteral(x.right))) arm.active = true;
+      } else if (x.kind === 'unary_expr') {
+        if (opMayFail(x.op, null)) arm.active = true;
       } else if (x.kind === 'index_access') {
         if (x.index.kind !== 'bigint_literal') arm.active = true;
       } else if (x.kind === 'increment_expr' || x.kind === 'decrement_expr') arm.active = arm.effect = true;
@@ -1557,8 +1567,10 @@ class IrGates {
         case 'load_param':
         case 'load_prop':
         case 'load_const':
-        case 'unary_op':
         case 'array_literal':
+          break;
+        case 'unary_op':
+          if (opMayFail(v.op, null)) arm.active = true;
           break;
         case 'bin_op':
           if (opMayFail(v.op, this.directLit(v.right))) arm.active = true;
@@ -1611,7 +1623,9 @@ class IrGates {
       const v = b.value;
       if (v.kind === 'bin_op') {
         if (this.compare(v) === 'gate') s = orAll(s, G);
-        if (opFails(v.op, this.level(v.right))) s = orAll(s, G2);
+        if (opFails(v.op, this.level(v.left), this.level(v.right))) s = orAll(s, G2);
+      } else if (v.kind === 'unary_op') {
+        if (opFails(v.op, this.level(v.operand), NONE)) s = orAll(s, G2);
       } else if (v.kind === 'call') {
         if (v.func === 'exit' && v.args[0] !== undefined) s = assertStates(s, this.level(v.args[0]), this.lit(v.args[0]));
         else if (callConsumes(v.func, v.args.map((a) => this.level(a)))) s = orAll(s, G2);

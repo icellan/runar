@@ -316,7 +316,9 @@ module RunarCompiler
             case v.kind
             when "bin_op"
               s = LD.or_all(s, LD::G) if compare(v) == :gate
-              s = LD.or_all(s, LD::G2) if LD.op_fails?(v.op, level(v.right))
+              s = LD.or_all(s, LD::G2) if LD.op_fails?(v.op, level(v.left), level(v.right))
+            when "unary_op"
+              s = LD.or_all(s, LD::G2) if LD.op_fails?(v.op, level(v.operand), LD::NONE)
             when "call"
               levels = (v.args || []).map { |a| level(a) }
               if v.func == "exit" && !levels.empty?
@@ -459,7 +461,8 @@ module RunarCompiler
 
             arm.active = arm.effect = true if (@defs[b.name] || []).length != 1 || @param_names.include?(b.name)
             case v.kind
-            when "load_param", "load_prop", "load_const", "unary_op", "array_literal" then next
+            when "load_param", "load_prop", "load_const", "array_literal" then next
+            when "unary_op" then arm.active = true if LD.op_may_fail?(v.op, nil)
             when "bin_op" then arm.active = true if LD.op_may_fail?(v.op, direct_lit(v.right))
             when "call" then arm.active = true unless LD.never_fails?(v.func)
             when "if" then work.concat(v.then || []).concat(v.else_ || [])

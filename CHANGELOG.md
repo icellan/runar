@@ -50,8 +50,11 @@ keeps the script it was created with. This list is not complete.
   these shapes, which were accepted before and now need the assertion even when nothing in them is a lock: storing a
   locktime in a property or committing it in an output; `if (lt < deadline) {...}` and `lt < deadline ? a : b`;
   `assert(lt === w)` in a method that also gives `w` a lower bound, encodes it or stores it; an equality with an
-  encoding of a number computed from the locktime. A locktime read by slicing the raw preimage instead of
-  `extractLocktime` is still not recognised. Contracts that still compile keep their bytes.
+  encoding of a number computed from the locktime; a locktime, or a number computed from it, as an operand of `&`, `|`,
+  `^`, `~` or on the left of `<<`, `>>` (the script aborts when `&`, `|`, `^` get numbers of unequal byte length); and a
+  boolean local such as `const ok = lt < deadline && checkSig(...)`, whose right side can abort. A locktime read by
+  slicing the raw preimage instead of `extractLocktime` is still not recognised. Contracts that still compile keep their
+  bytes.
 - **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never
   reached the chain. It is now a compile error.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
