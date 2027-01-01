@@ -84,6 +84,28 @@ export class VariantStateful extends StatefulSmartContract {
 
 const PLAIN = STATEFUL.replaceAll('@bindingVariant all', 'default').replaceAll('VariantStateful', 'VariantNone');
 
+/**
+ * The N-264 shape: 127 helpers, each called under 120 nested ifs. A walk that
+ * recurses once per nested if overflows the host stack here.
+ */
+const DEEP = `
+import { SmartContract, assert } from 'runar-lang';
+
+export class VariantDeep extends SmartContract {
+  readonly t: bigint;
+  constructor(t: bigint) { super(t); this.t = t; }
+${Array.from({ length: 127 }, (_, i) => `
+  private m${i}(x: bigint): bigint {
+    let r: bigint = x;
+    ${Array.from({ length: 120 }, (_, j) => `if (x > ${j}n) {`).join(' ')} r = this.m${i + 1}(x); ${'}'.repeat(120)}
+    return r;
+  }`).join('')}
+  private m127(x: bigint): bigint { return x; }
+
+  public verify(a: bigint) { assert(this.m0(a) === this.t); }
+}
+`;
+
 const SHAPES: { name: string; source: string; expected: Record<string, 'all' | undefined> }[] = [
   {
     name: 'VariantStateless',
@@ -92,6 +114,7 @@ const SHAPES: { name: string; source: string; expected: Record<string, 'all' | u
   },
   { name: 'VariantStateful', source: STATEFUL, expected: { bump: 'all', plain: undefined, close: 'all' } },
   { name: 'VariantNone', source: PLAIN, expected: { bump: undefined, plain: undefined, close: undefined } },
+  { name: 'VariantDeep', source: DEEP, expected: { verify: undefined } },
 ];
 
 type Method = { name: string; isPublic: boolean; bindingVariant?: string };
