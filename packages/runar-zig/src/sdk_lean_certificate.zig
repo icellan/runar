@@ -346,7 +346,22 @@ fn writeStateValueJson(
     }
 }
 
+/// Refuse text that is not exactly one JSON object, without repeated keys. The
+/// spec builder splices it in verbatim, so anything after the object would
+/// become fields of the spec itself.
+fn requireSingleJsonObject(allocator: std.mem.Allocator, text: []const u8) !void {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{
+        .duplicate_field_behavior = .@"error",
+    }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidIrJson,
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidIrJson;
+}
+
 /// Wave 89: Build the exact JSON string consumed by Lean's `runarVerify --verify-deployed <spec.json>`.
+/// `options.ir_json` must be one JSON object, else `error.InvalidIrJson`.
 /// Caller owns the returned slice and must free it with `allocator.free`.
 pub fn buildLeanDeployedVerifySpecJson(
     allocator: std.mem.Allocator,
@@ -497,6 +512,7 @@ pub fn buildLeanDeployedVerifySpecJson(
     if (options.ir_json) |ir_raw| {
         const trimmed_ir = std.mem.trim(u8, ir_raw, " \t\r\n");
         if (trimmed_ir.len > 0) {
+            try requireSingleJsonObject(allocator, trimmed_ir);
             try out.appendSlice(allocator, ",\"ir\":");
             try out.appendSlice(allocator, trimmed_ir);
         }
@@ -504,6 +520,42 @@ pub fn buildLeanDeployedVerifySpecJson(
 
     try out.append(allocator, '}');
     return out.toOwnedSlice(allocator);
+}
+
+test "buildLeanDeployedVerifySpecJson refuses ir_json that is not one JSON object" {
+    const allocator = std.testing.allocator;
+    var art = try RunarArtifact.fromJson(
+        allocator,
+        "{\"version\":\"runar-v0.4.4\",\"contractName\":\"T\",\"script\":\"51\",\"abi\":{\"constructor\":{\"params\":[]},\"methods\":[]}}",
+    );
+    defer art.deinit();
+    var contract = try RunarContract.init(allocator, &art, &.{});
+    defer contract.deinit();
+
+    // Spliced in verbatim: key order, spacing and a large integer survive.
+    const ir = "{\"b\": 123456789012345678901234567890, \"a\": [{}]}";
+    const spec = try buildLeanDeployedVerifySpecJson(allocator, &contract, &.{}, .{ .ir_json = " " ++ ir ++ "\n" });
+    defer allocator.free(spec);
+    try std.testing.expect(std.mem.endsWith(u8, spec, ",\"ir\":" ++ ir ++ "}"));
+
+    const refused = [_][]const u8{
+        // Would add a second templateHex to the spec.
+        "{},\"templateHex\":\"00\"",
+        // Would end the spec early.
+        "{}}",
+        "{} {}",
+        "{\"a\":1,\"a\":2}",
+        "[]",
+        "null",
+        "{",
+        "x",
+    };
+    for (refused) |text| {
+        try std.testing.expectError(
+            error.InvalidIrJson,
+            buildLeanDeployedVerifySpecJson(allocator, &contract, &.{}, .{ .ir_json = text }),
+        );
+    }
 }
 
 test "shared lean-certificate-vectors.json parity" {

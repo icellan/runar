@@ -265,6 +265,9 @@ keeps the script it was created with. This list is not complete.
 - Fixed: `WhatsOnChainProvider.buildTxPath` returns the path that the provider requests, `/tx/{txid}/hex`. It returned
   `/tx/hash/{txid}`, which the provider no longer uses (F-1605).
 - Fixed: a refusal text in `sdk_errors` that is longer than its buffer is cut and ends in `...`. It was empty (F-1730).
+- Changed: `buildLeanDeployedVerifySpecJson` returns `error.InvalidIrJson` when `ir_json` is not exactly one JSON object
+  without repeated keys. It copied the text into the spec unchecked, so text after the object could add or repeat
+  fields of the spec, such as `templateHex`.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 
