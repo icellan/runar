@@ -2532,6 +2532,8 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // deploy that pays from or sends change to a published test key is refused
     // unless the provider reports a test network. No line that builds the
     // transaction changed. It is spent, and must be deleted, on the next edit.
+    // 2027-01-01 — one entry (F-0901, user-approved), the Rust `script_utils.rs`:
+    // one struct-literal line inside its test module. Spent on the next edit.
     const entries = loadExceptions(REPO_ROOT);
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
@@ -2541,6 +2543,10 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java': {
         expires: '2027-06-29',
         reviewer: 'fix-session: F-1693 published test keys (independent review: remediation/reviews/c49.md)',
+      },
+      'packages/runar-rs/src/sdk/script_utils.rs': {
+        expires: '2027-06-29',
+        reviewer: 'fix-session: F-0901 PR gates (independent review: remediation/reviews/pr-gates.md)',
       },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());

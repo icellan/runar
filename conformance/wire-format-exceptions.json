@@ -16,6 +16,14 @@
       "expires": "2027-06-29",
       "sha256": "a6bf421ca3f58f67375e12302d391025b450c6f12f0bdc53c487c4de418dc2c6",
       "reviewer": "fix-session: F-1693 published test keys (independent review: remediation/reviews/c49.md)"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/script_utils.rs",
+      "reason": "test-only (F-0901): one line, `binding_variant: None`, in a struct literal inside `#[cfg(test)] mod tests`, needed because AbiMethod has a new field. No line outside the test module changed, so no pinned byte can move.",
+      "date": "2027-01-01",
+      "expires": "2027-06-29",
+      "sha256": "feea84c33285d82e425611bc7464a9c146e5c4598feb9e7aa281b6f93be54f58",
+      "reviewer": "fix-session: F-0901 PR gates (independent review: remediation/reviews/pr-gates.md)"
     }
   ]
 }
