@@ -1378,21 +1378,30 @@ def shippedFtTransferMethod : SMethodAST :=
     continuation := .autoMultiOutput }
 
 /-- Single input-skip step of `FungibleToken.merge`'s on-chain raw-transaction walker
-(`inCount ∈ {1,2,3}`, `scriptSigLen < 253`). -/
+(Wave 103 / F-0229: `inCount ∈ {1,2,3}`, BOTH 1-byte `< 253` AND 3-byte `0xfd` uint16 LE
+`253..65535` `scriptSig` varints, matching shipped `examples/*/token-ft/FungibleTokenExample.runar.*`). -/
 def ftWalkerSkipInput (tx : ByteArray) (inCount idx off : Nat) : Option Nat :=
   if idx < inCount then
     if off + 37 > tx.size then none
     else
-      let sl := decodeMinimalLE (tx.extract (off + 36) (off + 37) ++ ByteArray.mk #[0x00])
-      if sl < 0 || sl ≥ 253 then none
-      else some (off + 36 + 1 + sl.toNat + 4)
+      let sl0 := decodeMinimalLE (tx.extract (off + 36) (off + 37) ++ ByteArray.mk #[0x00])
+      if sl0 < 0 || sl0 > 253 then none
+      else if sl0 == 253 then
+        if off + 39 > tx.size then none
+        else
+          let sl2 := decodeMinimalLE (tx.extract (off + 37) (off + 39) ++ ByteArray.mk #[0x00])
+          if sl2 < 253 then none
+          else some (off + 2 + 36 + 1 + sl2.toNat + 4)
+      else some (off + 36 + 1 + sl0.toNat + 4)
   else some off
 
-/-- Pure Bitcoin wire-format output-0 locking-script extractor matching `FungibleToken.merge`'s
-on-chain `walkerStmts` byte-for-byte (`1 ≤ inCount ≤ 3`, `< 253`-byte scriptSigs, `outCount ≥ 1`,
-output-0 `0xfd` varint locking script of length `> 49`). -/
-def parseCompanionParentTxOutput0 (tx : ByteArray) : Option ByteArray :=
-  if 5 > tx.size then none
+/-- Pure Bitcoin wire-format companion output-`vout` (`vout ∈ {0, 1}`) locking-script extractor
+matching shipped `FungibleToken.merge`'s on-chain `walkerStmts` byte-for-byte (`1 ≤ inCount ≤ 3`,
+`< 65536`-byte 1-byte or `0xfd` scriptSigs, `outCount > vout`, optional output-0 skip when
+`vout = 1`, and target `0xfd` varint locking script of length `> 49`). -/
+def parseCompanionParentTxOutput (tx : ByteArray) (vout : Nat) : Option ByteArray :=
+  if vout > 1 then none
+  else if 5 > tx.size then none
   else
     let inCountI := decodeMinimalLE (tx.extract 4 5 ++ ByteArray.mk #[0x00])
     if inCountI < 1 || inCountI > 3 then none
@@ -1430,34 +1439,58 @@ def parseCompanionParentTxOutput0 (tx : ByteArray) : Option ByteArray :=
               match outPair with
               | none => none
               | some (outCount, outCountSize) =>
-                if outCount < 1 then none
+                if outCount ≤ (vout : Int) then none
                 else
-                  let offOut := off3 + outCountSize
-                  if offOut + 9 > tx.size then none
-                  else
-                    let marker := decodeMinimalLE (tx.extract (offOut + 8) (offOut + 9) ++ ByteArray.mk #[0x00])
-                    if marker != 253 then none
-                    else if offOut + 11 > tx.size then none
-                    else
-                      let scriptLenI := decodeMinimalLE (tx.extract (offOut + 9) (offOut + 11) ++ ByteArray.mk #[0x00])
-                      if scriptLenI < 0 then none
+                  let offOut0 := off3 + outCountSize
+                  let offTargetOpt : Option Nat :=
+                    if vout == 1 then
+                      if offOut0 + 9 > tx.size then none
                       else
-                        let scriptLen := scriptLenI.toNat
-                        let scriptStart := offOut + 11
-                        if tx.size < scriptStart + scriptLen then none
-                        else if scriptLen ≤ 49 then none
-                        else some (tx.extract scriptStart (scriptStart + scriptLen))
+                        let rMarker := decodeMinimalLE (tx.extract (offOut0 + 8) (offOut0 + 9) ++ ByteArray.mk #[0x00])
+                        if rMarker != 253 then none
+                        else if offOut0 + 11 > tx.size then none
+                        else
+                          let rLenI := decodeMinimalLE (tx.extract (offOut0 + 9) (offOut0 + 11) ++ ByteArray.mk #[0x00])
+                          if rLenI < 0 then none
+                          else some (offOut0 + 11 + rLenI.toNat)
+                    else some offOut0
+                  match offTargetOpt with
+                  | none => none
+                  | some offOut =>
+                    if offOut + 9 > tx.size then none
+                    else
+                      let marker := decodeMinimalLE (tx.extract (offOut + 8) (offOut + 9) ++ ByteArray.mk #[0x00])
+                      if marker != 253 then none
+                      else if offOut + 11 > tx.size then none
+                      else
+                        let scriptLenI := decodeMinimalLE (tx.extract (offOut + 9) (offOut + 11) ++ ByteArray.mk #[0x00])
+                        if scriptLenI < 0 then none
+                        else
+                          let scriptLen := scriptLenI.toNat
+                          let scriptStart := offOut + 11
+                          if tx.size < scriptStart + scriptLen then none
+                          else if scriptLen ≤ 49 then none
+                          else some (tx.extract scriptStart (scriptStart + scriptLen))
 
-/-- **Wave 69 Companion Parent-Tx Specification (`CompanionParentOutput0Spec`):**
-Captures the exact assertions verified by `FungibleToken.merge`'s on-chain raw-tx walker (`walkerStmts`):
-1. `parseCompanionParentTxOutput0 otherParentTx = some companionScript` with `companionScript.size > 49`,
-2. `companionScript` shares the exact code-part body prefix (contract bytecode + `tokenId`) with
+/-- Output-0 specialization of `parseCompanionParentTxOutput` (now supporting `0xfd` `< 65536B`
+companion parent inputs!). -/
+def parseCompanionParentTxOutput0 (tx : ByteArray) : Option ByteArray :=
+  parseCompanionParentTxOutput tx 0
+
+/-- **Wave 69 + Wave 103 Companion Parent-Tx Specification (`CompanionParentOutputSpec`):**
+Captures the exact assertions verified by shipped `FungibleToken.merge`'s on-chain raw-tx walker:
+1. `parseCompanionParentTxOutput otherParentTx vout = some companionScript` (`vout ∈ {0, 1}`,
+   supporting 1-byte AND `0xfd` `< 65536B` scriptSigs) with `companionScript.size > 49`,
+2. `companionScript` begins with the 2-byte `OP_NOP OP_CODESEPARATOR` (`0x61ab` = `43873` LE)
+   prologue so an arbitrary 2-byte prefix cannot bypass execution,
+3. `companionScript` shares the exact code-part body prefix (contract bytecode + `tokenId`) with
    `extractScriptCode pre`, AND
-3. The two trailing 8-byte little-endian balance slots of `companionScript` sum to `otherBalance`! -/
-def CompanionParentOutput0Spec (pre otherParentTx : ByteArray) (otherBalance : Int) : Prop :=
+4. The two trailing 8-byte little-endian balance slots of `companionScript` sum to `otherBalance`! -/
+def CompanionParentOutputSpec (pre otherParentTx : ByteArray) (vout : Nat) (otherBalance : Int) : Prop :=
   ∃ companionScript : ByteArray,
-    parseCompanionParentTxOutput0 otherParentTx = some companionScript ∧
+    parseCompanionParentTxOutput otherParentTx vout = some companionScript ∧
     companionScript.size > 49 ∧
+    decodeMinimalLE (companionScript.extract 0 2 ++ ByteArray.mk #[0x00]) = 43873 ∧
     let sc := pre.extract 104 (pre.size - 52)
     sc.size > 52 ∧
     decodeMinimalLE (sc.extract 0 1 ++ ByteArray.mk #[0x00]) = 253 ∧
@@ -1469,21 +1502,24 @@ def CompanionParentOutput0Spec (pre otherParentTx : ByteArray) (otherBalance : I
     decodeMinimalLE (companionScript.extract (companionScript.size - 8) companionScript.size ++ ByteArray.mk #[0x00]) =
       otherBalance
 
-/-- Independent semantic specification of shipped `FungibleToken.merge` (`SIGHASH_ALL | FORKID = 65`, Wave 59 R2 + Wave 69 companion walker):
+abbrev CompanionParentOutput0Spec (pre otherParentTx : ByteArray) (otherBalance : Int) : Prop :=
+  CompanionParentOutputSpec pre otherParentTx 0 otherBalance
+
+/-- Independent semantic specification of shipped `FungibleToken.merge` (`SIGHASH_ALL | FORKID = 65`,
+Wave 59 R2 + Wave 69 + Wave 103 F-0229 `0xfd` multi-byte varint & `vout ∈ {0, 1}` companion walker):
 - Valid preimage (`65`), owner authorization (`checkSig sig oldOwner = true`), `outputSatoshis ≥ 1`,
   `otherBalance ≥ 0`, `tokenId.size > 0`
 - `allPrevouts` bound to transaction via `Crypto.hash256 allPrevouts = extractHashPrevouts pre`
   and `allPrevouts.size ≥ 72` (at least 2 inputs)
 - Current input outpoint (`extractOutpoint pre`) is either `firstOutpoint = allPrevouts[0..36]` or
   `secondOutpoint = allPrevouts[36..72]`, and the companion outpoint is the other of those two
-- Companion outpoint has `vout = 0` and `Crypto.hash256 otherParentTx = companionTxid`
-- **`CompanionParentOutput0Spec pre otherParentTx otherBalance` (Wave 69):**
-  Companion output-0 locking script parses cleanly from `otherParentTx` (1..3 inputs, `0xfd` varint,
-  `scriptLen > 49`), shares the exact code prefix with `extractScriptCode pre`, and has state-tail
-  balances summing to `otherPrimary + otherMerge = otherBalance`!
-- Single merged continuation output `[oldOwner, slot1, slot2]` (where `(slot1, slot2)` is
-  `(oldBal + oldMerge, otherBalance)` when first, or `(otherBalance, oldBal + oldMerge)` when second),
-  preserving **exact joint input/output balance conservation** `slot1 + slot2 = (oldBal + oldMerge) + otherBalance`
+- Companion outpoint has `vout ≤ 1` (`0` or `1`) and `Crypto.hash256 otherParentTx = companionTxid`
+- **`CompanionParentOutputSpec pre otherParentTx companionVout.toNat otherBalance` (Wave 69 + Wave 103):**
+  Companion output locking script parses cleanly from `otherParentTx` (1..3 inputs with `< 65536B`
+  1-byte or `0xfd` scriptSigs, `0xfd` locking script `> 49B`, `0x61ab` prologue), shares the exact
+  code prefix with `extractScriptCode pre`, and has state-tail balances summing to `otherBalance`!
+- Single merged continuation output `[oldOwner, slot1, slot2]` preserving **exact joint
+  input/output balance conservation** `slot1 + slot2 = (oldBal + oldMerge) + otherBalance`
   and committing `outMerged ++ chgBytes` to `extractOutputHash pre` under `65`! -/
 def ShippedFtMergeSpec
     (props : List ANFProperty) (tokenId codePart pre sig allPrevouts otherParentTx changePkh : ByteArray)
@@ -1505,10 +1541,11 @@ def ShippedFtMergeSpec
     let firstOutpoint := allPrevouts.extract 0 36
     let secondOutpoint := allPrevouts.extract 36 72
     let companionOutpoint := if myOutpoint = firstOutpoint then secondOutpoint else firstOutpoint
+    let companionVout := decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])
     (myOutpoint = firstOutpoint ∨ myOutpoint = secondOutpoint) ∧
-    decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) = 0 ∧
+    companionVout ≤ 1 ∧
     Crypto.hash256 otherParentTx = companionOutpoint.extract 0 32 ∧
-    CompanionParentOutput0Spec pre otherParentTx otherBalance ∧
+    CompanionParentOutputSpec pre otherParentTx companionVout.toNat otherBalance ∧
     ((myOutpoint = firstOutpoint ∧ slot1 = oldBal + oldMerge ∧ slot2 = otherBalance) ∨
      (myOutpoint ≠ firstOutpoint ∧ myOutpoint = secondOutpoint ∧ slot1 = otherBalance ∧ slot2 = oldBal + oldMerge)) ∧
     slot1 + slot2 = (oldBal + oldMerge) + otherBalance ∧
@@ -1534,8 +1571,9 @@ def shippedFtSendMethod : SMethodAST :=
     isPublic := true
     continuation := .autoMultiOutput }
 
-/-- Shipped `FungibleToken.merge` matching `examples/ts/token-ft/FungibleTokenExample.runar.ts:110-213`
-(exact 3rd public method of the shipped `token-ft` contract, Wave 59 R2). -/
+/-- Shipped `FungibleToken.merge` matching `examples/ts/token-ft/FungibleTokenExample.runar.ts:125-257`
+(exact 3rd public method of the shipped `token-ft` contract, Wave 59 R2 + Wave 103 F-0229
+`0xfd` multi-byte varint + `vout ≤ 1` + `0x61ab` prologue). -/
 def shippedFtMergeMethod : SMethodAST :=
   let u8At (e : SExpr) (off : SExpr) : SExpr :=
     .call "bin2num" [.call "cat" [.call "substr" [e, off, .intLit 1], .var "pad00"]]
@@ -1548,7 +1586,12 @@ def shippedFtMergeMethod : SMethodAST :=
   let skipInput (idx : Int) : SStmt :=
     .ifStmt (.binOp "<" (.intLit idx) (.var "inCount"))
       [ .varDecl s!"sl_{idx}" (u8At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 36)))
-      , .assert (.binOp "<" (.var s!"sl_{idx}") (.intLit 253))
+      , .assert (.binOp "<=" (.var s!"sl_{idx}") (.intLit 253))
+      , .ifStmt (.binOp "===" (.var s!"sl_{idx}") (.intLit 253))
+          [ .assign s!"sl_{idx}" (u16At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 37)))
+          , .assert (.binOp ">=" (.var s!"sl_{idx}") (.intLit 253))
+          , .assign "off" (.binOp "+" (.var "off") (.intLit 2)) ]
+          []
       , .assign "off" (.binOp "+" (.binOp "+" (.binOp "+" (.binOp "+" (.var "off") (.intLit 36)) (.intLit 1)) (.var s!"sl_{idx}")) (.intLit 4)) ]
       []
   { name := "merge"
@@ -1576,7 +1619,7 @@ def shippedFtMergeMethod : SMethodAST :=
           [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]
       , .varDecl "companionTxid" (.call "substr" [.var "companionOutpoint", .intLit 0, .intLit 32])
       , .varDecl "companionVout" (u32At (.var "companionOutpoint") (.intLit 32))
-      , .assert (.binOp "===" (.var "companionVout") (.intLit 0))
+      , .assert (.binOp "<=" (.var "companionVout") (.intLit 1))
       , .assert (.binOp "===" (.call "hash256" [.var "otherParentTx"]) (.var "companionTxid") (some "bytes"))
       , .varDecl "inCount" (u8At (.var "otherParentTx") (.intLit 4))
       , .assert (.binOp ">=" (.var "inCount") (.intLit 1))
@@ -1603,8 +1646,14 @@ def shippedFtMergeMethod : SMethodAST :=
           , .assert (.binOp ">" (.var "outCount") (.intLit 4294967295))
           , .assign "outCountSize" (.intLit 9) ]
           []
-      , .assert (.binOp ">=" (.var "outCount") (.intLit 1))
+      , .assert (.binOp ">" (.var "outCount") (.var "companionVout"))
       , .assign "off" (.binOp "+" (.var "off") (.var "outCountSize"))
+      , .ifStmt (.binOp "===" (.var "companionVout") (.intLit 1))
+          [ .varDecl "recipientMarker" (u8At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 8)))
+          , .assert (.binOp "===" (.var "recipientMarker") (.intLit 253))
+          , .varDecl "recipientLen" (u16At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 9)))
+          , .assign "off" (.binOp "+" (.binOp "+" (.var "off") (.intLit 11)) (.var "recipientLen")) ]
+          []
       , .varDecl "marker" (u8At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 8)))
       , .assert (.binOp "===" (.var "marker") (.intLit 253))
       , .varDecl "scriptLen" (u16At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 9)))
@@ -1612,6 +1661,8 @@ def shippedFtMergeMethod : SMethodAST :=
       , .assert (.binOp ">=" (.call "len" [.var "otherParentTx"]) (.binOp "+" (.var "scriptStart") (.var "scriptLen")))
       , .varDecl "companionScript" (.call "substr" [.var "otherParentTx", .var "scriptStart", .var "scriptLen"])
       , .assert (.binOp ">" (.var "scriptLen") (.intLit 49))
+      , .varDecl "prologue" (u16At (.var "companionScript") (.intLit 0))
+      , .assert (.binOp "===" (.var "prologue") (.intLit 43873))
       , .varDecl "sc" (.call "extractScriptCode" [.var "txPreimage"])
       , .varDecl "scMarker" (u8At (.var "sc") (.intLit 0))
       , .assert (.binOp "===" (.var "scMarker") (.intLit 253))
@@ -2576,19 +2627,25 @@ private theorem evalSExpr_uAt_ok
 
 private theorem evalSStmt_ftSkipInput_ok
     (props : List ANFProperty) (codePart otherParentTx : ByteArray) (sMethods : List SMethodAST)
-    (s : SASTState) (inCount idx off : Nat) (res : Option Value × SASTState)
-    (hSlNe : ∀ x ∈ ["pad00", "inCount", "off", "otherParentTx", "otherBalance", "txPreimage"],
+    (s : SASTState) (inCount idx off : Nat) (cvVal : Int) (res : Option Value × SASTState)
+    (hSlNe : ∀ x ∈ ["pad00", "inCount", "off", "companionVout", "otherParentTx", "otherBalance", "txPreimage"],
       s!"sl_{idx}" ≠ x)
     (hPad : s.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])))
     (hInC : s.lookupLocal "inCount" = some (.vBigint (inCount : Int)))
     (hOff : s.lookupLocal "off" = some (.vBigint (off : Int)))
+    (hCV : s.lookupLocal "companionVout" = some (.vBigint cvVal))
     (hOpt : s.lookupLocal "otherParentTx" = none ∧ s.lookupParam "otherParentTx" = some (.vBytes otherParentTx))
     (hOB : s.lookupLocal "otherBalance" = none)
     (hPre : s.lookupLocal "txPreimage" = none)
     (hSt : evalSStmt props true codePart sMethods s
       (.ifStmt (.binOp "<" (.intLit (idx : Int)) (.var "inCount"))
         [ .varDecl s!"sl_{idx}" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 36), .intLit 1], .var "pad00"]])
-        , .assert (.binOp "<" (.var s!"sl_{idx}") (.intLit 253))
+        , .assert (.binOp "<=" (.var s!"sl_{idx}") (.intLit 253))
+        , .ifStmt (.binOp "===" (.var s!"sl_{idx}") (.intLit 253))
+            [ .assign s!"sl_{idx}" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 37), .intLit 2], .var "pad00"]])
+            , .assert (.binOp ">=" (.var s!"sl_{idx}") (.intLit 253))
+            , .assign "off" (.binOp "+" (.var "off") (.intLit 2)) ]
+            []
         , .assign "off" (.binOp "+" (.binOp "+" (.binOp "+" (.binOp "+" (.var "off") (.intLit 36)) (.intLit 1)) (.var s!"sl_{idx}")) (.intLit 4)) ]
         []) = .ok res) :
     ∃ off' : Nat,
@@ -2597,6 +2654,7 @@ private theorem evalSStmt_ftSkipInput_ok
       res.2.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) ∧
       res.2.lookupLocal "inCount" = some (.vBigint (inCount : Int)) ∧
       res.2.lookupLocal "off" = some (.vBigint (off' : Int)) ∧
+      res.2.lookupLocal "companionVout" = some (.vBigint cvVal) ∧
       res.2.lookupLocal "otherParentTx" = none ∧
       res.2.lookupLocal "otherBalance" = none ∧
       res.2.lookupLocal "txPreimage" = none := by
@@ -2627,89 +2685,414 @@ private theorem evalSStmt_ftSkipInput_ok
               simp only [evalSExpr, hOpt.1, hOpt.2]
             obtain ⟨hBound, hSlEq⟩ := evalSExpr_uAt_ok props true codePart sMethods s _ _ otherParentTx (off + 36) 1 slV hEBs hEOff hPad hU
             subst hSlEq
-            let sl := decodeMinimalLE (otherParentTx.extract (off + 36) (off + 36 + 1) ++ ByteArray.mk #[0x00])
-            have hSlNN : 0 ≤ sl := decodeMinimalLE_append_zero_nonNeg _
-            have hP1S : p1.2 = s.setLocal s!"sl_{idx}" (.vBigint sl) := by rw [← hP1]
+            let sl0 := decodeMinimalLE (otherParentTx.extract (off + 36) (off + 36 + 1) ++ ByteArray.mk #[0x00])
+            have hSlNN : 0 ≤ sl0 := decodeMinimalLE_append_zero_nonNeg _
+            let s1 := s.setLocal s!"sl_{idx}" (.vBigint sl0)
+            have hP1S : p1.2 = s1 := by rw [← hP1]
             rw [hP1S] at hSt
             rw [evalSStmts.eq_3] at hSt
-            have hLkSl : (s.setLocal s!"sl_{idx}" (.vBigint sl)).lookupLocal s!"sl_{idx}" = some (.vBigint sl) := by
-              simp [SASTState.setLocal, SASTState.lookupLocal]
-            have hAsst : evalSStmt props true codePart sMethods (s.setLocal s!"sl_{idx}" (.vBigint sl))
-                (.assert (.binOp "<" (.var s!"sl_{idx}") (.intLit 253))) =
-                if decide (sl < 253) then .ok (none, s.setLocal s!"sl_{idx}" (.vBigint sl)) else .error .assertFailed := by
+            have hLkSl : s1.lookupLocal s!"sl_{idx}" = some (.vBigint sl0) := by
+              simp [s1, SASTState.setLocal, SASTState.lookupLocal]
+            have hLkOff1 : s1.lookupLocal "off" = some (.vBigint (off : Int)) := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "off" (by simp))]; exact hOff
+            have hLkPad1 : s1.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "pad00" (by simp))]; exact hPad
+            have hLkInC1 : s1.lookupLocal "inCount" = some (.vBigint (inCount : Int)) := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "inCount" (by simp))]; exact hInC
+            have hLkCV1 : s1.lookupLocal "companionVout" = some (.vBigint cvVal) := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "companionVout" (by simp))]; exact hCV
+            have hLkOpt1 : s1.lookupLocal "otherParentTx" = none := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherParentTx" (by simp))]; exact hOpt.1
+            have hLkOB1 : s1.lookupLocal "otherBalance" = none := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherBalance" (by simp))]; exact hOB
+            have hLkPre1 : s1.lookupLocal "txPreimage" = none := by
+              rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "txPreimage" (by simp))]; exact hPre
+            have hAsst : evalSStmt props true codePart sMethods s1
+                (.assert (.binOp "<=" (.var s!"sl_{idx}") (.intLit 253))) =
+                if decide (sl0 ≤ 253) then .ok (none, s1) else .error .assertFailed := by
               simp only [evalSStmt, evalSExpr, hLkSl, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
-              cases decide (sl < 253) <;> rfl
+              cases decide (sl0 ≤ 253) <;> rfl
             rw [hAsst] at hSt
-            by_cases hSlLt : sl < 253
-            · have hD253 : decide (sl < 253) = true := decide_eq_true hSlLt
-              rw [hD253, if_pos rfl] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
-              rw [evalSStmts.eq_2] at hSt
-              have hLkOff1 : (s.setLocal s!"sl_{idx}" (.vBigint sl)).lookupLocal "off" = some (.vBigint (off : Int)) := by
-                rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "off" (by simp))]; exact hOff
-              let off' : Nat := off + 36 + 1 + sl.toNat + 4
-              have hAssign : evalSStmt props true codePart sMethods (s.setLocal s!"sl_{idx}" (.vBigint sl))
-                  (.assign "off" (.binOp "+" (.binOp "+" (.binOp "+" (.binOp "+" (.var "off") (.intLit 36)) (.intLit 1)) (.var s!"sl_{idx}")) (.intLit 4))) =
-                  .ok (none, (s.setLocal s!"sl_{idx}" (.vBigint sl)).setLocal "off" (.vBigint (off' : Int))) := by
-                simp only [evalSStmt, evalSExpr, hLkOff1, hLkSl, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                have hAr : (off : Int) + 36 + 1 + sl + 4 = (off' : Int) := by simp only [off']; omega
-                rw [hAr]
-              rw [hAssign] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
-              injection hSt with hRes
-              have hResS : res.2 = SASTState.restoreScope ((s.setLocal s!"sl_{idx}" (.vBigint sl)).setLocal "off" (.vBigint (off' : Int))) s := by
-                rw [← hRes]
-              refine ⟨off', ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-              · unfold ftWalkerSkipInput
-                have hNotGt : ¬ (off + 37 > otherParentTx.size) := by omega
-                simp only [hLt, ↓reduceIte, hNotGt]
-                have hSlDef : decodeMinimalLE (otherParentTx.extract (off + 36) (off + 37) ++ ByteArray.mk #[0x00]) = sl := rfl
-                rw [hSlDef]
-                simp only [show (decide (sl < 0) || decide (sl ≥ 253)) = false by
-                  simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]; omega, Bool.false_eq_true, ↓reduceIte]
-                rfl
-              · rw [hResS]; rfl
-              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "pad00" (by simp [hPad]),
-                    lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                    lookupLocal_setLocal_ne _ _ _ _ (hSlNe "pad00" (by simp))]; exact hPad
-              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "inCount" (by simp [hInC]),
-                    lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                    lookupLocal_setLocal_ne _ _ _ _ (hSlNe "inCount" (by simp))]; exact hInC
-              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "off" (by simp [hOff])]
-                simp [SASTState.setLocal, SASTState.lookupLocal]
-              · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherParentTx"
-                  (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                          lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherParentTx" (by simp))]) |>.trans hOpt.1
-              · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherBalance"
-                  (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                          lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherBalance" (by simp))]) |>.trans hOB
-              · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "txPreimage"
-                  (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                          lookupLocal_setLocal_ne _ _ _ _ (hSlNe "txPreimage" (by simp))]) |>.trans hPre
-            · have hD253 : decide (sl < 253) = false := decide_eq_false hSlLt
-              rw [hD253] at hSt; simp [Bind.bind, Except.bind] at hSt
+            by_cases hSlLe : sl0 ≤ 253
+            · rw [decide_eq_true hSlLe, if_pos rfl] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+              rw [evalSStmts.eq_3] at hSt
+              cases hInner : evalSStmt props true codePart sMethods s1
+                  (.ifStmt (.binOp "===" (.var s!"sl_{idx}") (.intLit 253))
+                    [ .assign s!"sl_{idx}" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 37), .intLit 2], .var "pad00"]])
+                    , .assert (.binOp ">=" (.var s!"sl_{idx}") (.intLit 253))
+                    , .assign "off" (.binOp "+" (.var "off") (.intLit 2)) ]
+                    []) with
+              | error _ => rw [hInner] at hSt; cases hSt
+              | ok pIn =>
+                  rw [hInner] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+                  have hCondIn : evalSExpr props true codePart sMethods s1 (.binOp "===" (.var s!"sl_{idx}") (.intLit 253)) =
+                      .ok (.vBool (decide (sl0 = 253))) := by
+                    simp only [evalSExpr, hLkSl, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                  unfold evalSStmt at hInner; rw [hCondIn] at hInner; dsimp only [Bind.bind, Except.bind] at hInner
+                  by_cases hEq253 : sl0 = 253
+                  · rw [decide_eq_true hEq253] at hInner; dsimp only at hInner
+                    rw [evalSStmts.eq_3] at hInner
+                    cases hA1 : evalSStmt props true codePart sMethods s1
+                        (.assign s!"sl_{idx}" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 37), .intLit 2], .var "pad00"]])) with
+                    | error _ => rw [hA1] at hInner; cases hInner
+                    | ok q1 =>
+                        rw [hA1] at hInner; dsimp only [Bind.bind, Except.bind] at hInner
+                        unfold evalSStmt at hA1
+                        cases hU2 : evalSExpr props true codePart sMethods s1
+                            (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 37), .intLit 2], .var "pad00"]]) with
+                        | error _ => rw [hU2] at hA1; cases hA1
+                        | ok sl2V =>
+                            rw [hU2] at hA1; injection hA1 with hQ1
+                            have hEOff37 : evalSExpr props true codePart sMethods s1 (.binOp "+" (.var "off") (.intLit 37)) =
+                                .ok (.vBigint ((off + 37 : Nat) : Int)) := by
+                              simp only [evalSExpr, hLkOff1, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                              rfl
+                            have hEBs1 : evalSExpr props true codePart sMethods s1 (.var "otherParentTx") = .ok (.vBytes otherParentTx) := by
+                              have hP1 : s1.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := hOpt.2
+                              simp only [evalSExpr, hLkOpt1, hP1]
+                            obtain ⟨hBd39, hSl2Eq⟩ := evalSExpr_uAt_ok props true codePart sMethods s1 _ _ otherParentTx (off + 37) 2 sl2V hEBs1 hEOff37 hLkPad1 hU2
+                            subst hSl2Eq
+                            let sl2 := decodeMinimalLE (otherParentTx.extract (off + 37) (off + 37 + 2) ++ ByteArray.mk #[0x00])
+                            let s2 := s1.setLocal s!"sl_{idx}" (.vBigint sl2)
+                            have hQ1S : q1.2 = s2 := by rw [← hQ1]
+                            rw [hQ1S] at hInner
+                            rw [evalSStmts.eq_3] at hInner
+                            have hLkSl2 : s2.lookupLocal s!"sl_{idx}" = some (.vBigint sl2) := by
+                              simp [s2, SASTState.setLocal, SASTState.lookupLocal]
+                            have hAsst2 : evalSStmt props true codePart sMethods s2
+                                (.assert (.binOp ">=" (.var s!"sl_{idx}") (.intLit 253))) =
+                                if decide (sl2 ≥ 253) then .ok (none, s2) else .error .assertFailed := by
+                              simp only [evalSStmt, evalSExpr, hLkSl2, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                              cases decide (sl2 ≥ 253) <;> rfl
+                            rw [hAsst2] at hInner
+                            by_cases hSl2Ge : sl2 ≥ 253
+                            · rw [decide_eq_true hSl2Ge, if_pos rfl] at hInner; dsimp only [Bind.bind, Except.bind] at hInner
+                              rw [evalSStmts.eq_2] at hInner
+                              have hLkOff2 : s2.lookupLocal "off" = some (.vBigint (off : Int)) := by
+                                rw [lookupLocal_setLocal_ne _ _ _ _ (hSlNe "off" (by simp))]; exact hLkOff1
+                              have hAsOff2 : evalSStmt props true codePart sMethods s2
+                                  (.assign "off" (.binOp "+" (.var "off") (.intLit 2))) =
+                                  .ok (none, s2.setLocal "off" (.vBigint ((off + 2 : Nat) : Int))) := by
+                                simp only [evalSStmt, evalSExpr, hLkOff2, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                rfl
+                              rw [hAsOff2] at hInner; dsimp only [Bind.bind, Except.bind] at hInner
+                              injection hInner with hPIn
+                              have hPInS : pIn.2 = SASTState.restoreScope (s2.setLocal "off" (.vBigint ((off + 2 : Nat) : Int))) s1 := by
+                                rw [← hPIn]
+                              have hLkOffIn : pIn.2.lookupLocal "off" = some (.vBigint ((off + 2 : Nat) : Int)) := by
+                                rw [hPInS, restoreScope_lookupLocal_of_isSome _ s1 "off" (by simp [hLkOff1])]
+                                simp [SASTState.setLocal, SASTState.lookupLocal]
+                              have hLkSlIn : pIn.2.lookupLocal s!"sl_{idx}" = some (.vBigint sl2) := by
+                                rw [hPInS, restoreScope_lookupLocal_of_isSome _ s1 s!"sl_{idx}" (by rw [hLkSl]; rfl),
+                                    lookupLocal_setLocal_ne _ _ _ _ (Ne.symm (hSlNe "off" (by simp)))]
+                                exact hLkSl2
+                              rw [evalSStmts.eq_2] at hSt
+                              let off' : Nat := off + 2 + 36 + 1 + sl2.toNat + 4
+                              have hAssign : evalSStmt props true codePart sMethods pIn.2
+                                  (.assign "off" (.binOp "+" (.binOp "+" (.binOp "+" (.binOp "+" (.var "off") (.intLit 36)) (.intLit 1)) (.var s!"sl_{idx}")) (.intLit 4))) =
+                                  .ok (none, pIn.2.setLocal "off" (.vBigint (off' : Int))) := by
+                                simp only [evalSStmt, evalSExpr, hLkOffIn, hLkSlIn, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                have hAr : ((off + 2 : Nat) : Int) + 36 + 1 + sl2 + 4 = (off' : Int) := by simp only [off']; omega
+                                rw [hAr]
+                              rw [hAssign] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+                              injection hSt with hRes
+                              have hResS : res.2 = SASTState.restoreScope (pIn.2.setLocal "off" (.vBigint (off' : Int))) s := by
+                                rw [← hRes]
+                              refine ⟨off', ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                              · unfold ftWalkerSkipInput
+                                have hNotGt37 : ¬ (off + 37 > otherParentTx.size) := by omega
+                                have hNotGt39 : ¬ (off + 39 > otherParentTx.size) := by omega
+                                simp only [hLt, ↓reduceIte, hNotGt37]
+                                have hSlDef : decodeMinimalLE (otherParentTx.extract (off + 36) (off + 37) ++ ByteArray.mk #[0x00]) = sl0 := rfl
+                                have hSl2Def : decodeMinimalLE (otherParentTx.extract (off + 37) (off + 39) ++ ByteArray.mk #[0x00]) = sl2 := rfl
+                                rw [hSlDef]
+                                simp only [show (decide (sl0 < 0) || decide (sl0 > 253)) = false by
+                                  simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]; omega,
+                                  show (sl0 == 253) = true from beq_iff_eq.mpr hEq253,
+                                  Bool.false_eq_true, ↓reduceIte, hNotGt39, hSl2Def,
+                                  show ¬ (sl2 < 253) by omega]
+                                rfl
+                              · rw [hResS]; change pIn.2.params = s.params; rw [hPInS]; rfl
+                              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "pad00" (by simp [hPad]),
+                                    lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                                    restoreScope_lookupLocal_of_isSome _ s1 "pad00" (by simp [hLkPad1]),
+                                    lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                    lookupLocal_setLocal_ne _ _ _ _ (hSlNe "pad00" (by simp))]; exact hLkPad1
+                              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "inCount" (by simp [hInC]),
+                                    lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                                    restoreScope_lookupLocal_of_isSome _ s1 "inCount" (by simp [hLkInC1]),
+                                    lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                    lookupLocal_setLocal_ne _ _ _ _ (hSlNe "inCount" (by simp))]; exact hLkInC1
+                              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "off" (by simp [hOff])]
+                                simp [SASTState.setLocal, SASTState.lookupLocal]
+                              · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "companionVout" (by simp [hCV]),
+                                    lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                                    restoreScope_lookupLocal_of_isSome _ s1 "companionVout" (by simp [hLkCV1]),
+                                    lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                    lookupLocal_setLocal_ne _ _ _ _ (hSlNe "companionVout" (by simp))]; exact hLkCV1
+                              · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherParentTx"
+                                  (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS]
+                                      exact (restoreScope_preserves_local_of_preserved _ s1 "otherParentTx"
+                                        (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherParentTx" (by simp))])).trans
+                                        (lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherParentTx" (by simp)))) |>.trans hOpt.1
+                              · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherBalance"
+                                  (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS]
+                                      exact (restoreScope_preserves_local_of_preserved _ s1 "otherBalance"
+                                        (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherBalance" (by simp))])).trans
+                                        (lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherBalance" (by simp)))) |>.trans hOB
+                              · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "txPreimage"
+                                  (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS]
+                                      exact (restoreScope_preserves_local_of_preserved _ s1 "txPreimage"
+                                        (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                lookupLocal_setLocal_ne _ _ _ _ (hSlNe "txPreimage" (by simp))])).trans
+                                        (lookupLocal_setLocal_ne _ _ _ _ (hSlNe "txPreimage" (by simp)))) |>.trans hPre
+                            · rw [decide_eq_false hSl2Ge] at hInner; simp [Bind.bind, Except.bind] at hInner
+                  · rw [decide_eq_false hEq253] at hInner; dsimp only at hInner
+                    rw [evalSStmts.eq_1] at hInner; dsimp only [Bind.bind, Except.bind] at hInner
+                    injection hInner with hPIn
+                    have hPInS : pIn.2 = SASTState.restoreScope s1 s1 := by rw [← hPIn]
+                    have hLkOffIn : pIn.2.lookupLocal "off" = some (.vBigint (off : Int)) := by
+                      rw [hPInS, restoreScope_preserves_local_of_preserved s1 s1 "off" rfl]; exact hLkOff1
+                    have hLkSlIn : pIn.2.lookupLocal s!"sl_{idx}" = some (.vBigint sl0) := by
+                      rw [hPInS, restoreScope_preserves_local_of_preserved s1 s1 s!"sl_{idx}" rfl]; exact hLkSl
+                    rw [evalSStmts.eq_2] at hSt
+                    let off' : Nat := off + 36 + 1 + sl0.toNat + 4
+                    have hAssign : evalSStmt props true codePart sMethods pIn.2
+                        (.assign "off" (.binOp "+" (.binOp "+" (.binOp "+" (.binOp "+" (.var "off") (.intLit 36)) (.intLit 1)) (.var s!"sl_{idx}")) (.intLit 4))) =
+                        .ok (none, pIn.2.setLocal "off" (.vBigint (off' : Int))) := by
+                      simp only [evalSStmt, evalSExpr, hLkOffIn, hLkSlIn, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                      have hAr : (off : Int) + 36 + 1 + sl0 + 4 = (off' : Int) := by simp only [off']; omega
+                      rw [hAr]
+                    rw [hAssign] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+                    injection hSt with hRes
+                    have hResS : res.2 = SASTState.restoreScope (pIn.2.setLocal "off" (.vBigint (off' : Int))) s := by
+                      rw [← hRes]
+                    refine ⟨off', ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                    · unfold ftWalkerSkipInput
+                      have hNotGt37 : ¬ (off + 37 > otherParentTx.size) := by omega
+                      simp only [hLt, ↓reduceIte, hNotGt37]
+                      have hSlDef : decodeMinimalLE (otherParentTx.extract (off + 36) (off + 37) ++ ByteArray.mk #[0x00]) = sl0 := rfl
+                      rw [hSlDef]
+                      simp only [show (decide (sl0 < 0) || decide (sl0 > 253)) = false by
+                        simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]; omega,
+                        show (sl0 == 253) = false from beq_false_of_ne hEq253,
+                        Bool.false_eq_true, ↓reduceIte]
+                      rfl
+                    · rw [hResS]; change pIn.2.params = s.params; rw [hPInS]; rfl
+                    · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "pad00" (by simp [hPad]),
+                          lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                          restoreScope_preserves_local_of_preserved s1 s1 "pad00" rfl]; exact hLkPad1
+                    · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "inCount" (by simp [hInC]),
+                          lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                          restoreScope_preserves_local_of_preserved s1 s1 "inCount" rfl]; exact hLkInC1
+                    · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "off" (by simp [hOff])]
+                      simp [SASTState.setLocal, SASTState.lookupLocal]
+                    · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "companionVout" (by simp [hCV]),
+                          lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                          restoreScope_preserves_local_of_preserved s1 s1 "companionVout" rfl]; exact hLkCV1
+                    · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherParentTx"
+                        (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                                restoreScope_preserves_local_of_preserved s1 s1 "otherParentTx" rfl]
+                            exact lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherParentTx" (by simp))) |>.trans hOpt.1
+                    · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherBalance"
+                        (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                                restoreScope_preserves_local_of_preserved s1 s1 "otherBalance" rfl]
+                            exact lookupLocal_setLocal_ne _ _ _ _ (hSlNe "otherBalance" (by simp))) |>.trans hOB
+                    · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "txPreimage"
+                        (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), hPInS,
+                                restoreScope_preserves_local_of_preserved s1 s1 "txPreimage" rfl]
+                            exact lookupLocal_setLocal_ne _ _ _ _ (hSlNe "txPreimage" (by simp))) |>.trans hPre
+            · rw [decide_eq_false hSlLe] at hSt; simp [Bind.bind, Except.bind] at hSt
   · have hDF : decide ((idx : Int) < (inCount : Int)) = false := decide_eq_false (by omega)
     rw [hDF] at hSt; dsimp only at hSt
     rw [evalSStmts.eq_1] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
     injection hSt with hRes
     have hResS : res.2 = SASTState.restoreScope s s := by rw [← hRes]
-    refine ⟨off, by unfold ftWalkerSkipInput; rw [if_neg hLt], by rw [hResS]; rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨off, by unfold ftWalkerSkipInput; rw [if_neg hLt], by rw [hResS]; rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hResS, restoreScope_preserves_local_of_preserved s s "pad00" rfl]; exact hPad
     · rw [hResS, restoreScope_preserves_local_of_preserved s s "inCount" rfl]; exact hInC
+    · rw [hResS, restoreScope_preserves_local_of_preserved s s "off" rfl]; exact hOff
+    · rw [hResS, restoreScope_preserves_local_of_preserved s s "companionVout" rfl]; exact hCV
+    · rw [hResS, restoreScope_preserves_local_of_preserved s s "otherParentTx" rfl]; exact hOpt.1
+    · rw [hResS, restoreScope_preserves_local_of_preserved s s "otherBalance" rfl]; exact hOB
+    · rw [hResS, restoreScope_preserves_local_of_preserved s s "txPreimage" rfl]; exact hPre
+
+private theorem evalSStmt_ftSkipOutput0_ok
+    (props : List ANFProperty) (codePart otherParentTx : ByteArray)
+    (sMethods : List SMethodAST) (s : SASTState) (companionVout off0 : Nat)
+    (res : Option Value × SASTState)
+    (hPad : s.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])))
+    (hOff : s.lookupLocal "off" = some (.vBigint (off0 : Int)))
+    (hCV : s.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)))
+    (hOpt : s.lookupLocal "otherParentTx" = none ∧ s.lookupParam "otherParentTx" = some (.vBytes otherParentTx))
+    (hOB : s.lookupLocal "otherBalance" = none)
+    (hPre : s.lookupLocal "txPreimage" = none)
+    (hSt : evalSStmt props true codePart sMethods s
+      (.ifStmt (.binOp "===" (.var "companionVout") (.intLit 1))
+        [ .varDecl "recipientMarker" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 8), .intLit 1], .var "pad00"]])
+        , .assert (.binOp "===" (.var "recipientMarker") (.intLit 253))
+        , .varDecl "recipientLen" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 9), .intLit 2], .var "pad00"]])
+        , .assign "off" (.binOp "+" (.binOp "+" (.var "off") (.intLit 11)) (.var "recipientLen")) ]
+        []) = .ok res) :
+    ∃ off' : Nat,
+      (if companionVout == 1 then
+        if off0 + 9 > otherParentTx.size then none
+        else
+          let rMarker := decodeMinimalLE (otherParentTx.extract (off0 + 8) (off0 + 9) ++ ByteArray.mk #[0x00])
+          if rMarker != 253 then none
+          else if off0 + 11 > otherParentTx.size then none
+          else
+            let rLenI := decodeMinimalLE (otherParentTx.extract (off0 + 9) (off0 + 11) ++ ByteArray.mk #[0x00])
+            if rLenI < 0 then none
+            else some (off0 + 11 + rLenI.toNat)
+      else some off0) = some off' ∧
+      res.2.params = s.params ∧
+      res.2.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) ∧
+      res.2.lookupLocal "off" = some (.vBigint (off' : Int)) ∧
+      res.2.lookupLocal "otherParentTx" = none ∧
+      res.2.lookupLocal "otherBalance" = none ∧
+      res.2.lookupLocal "txPreimage" = none := by
+  have hCond : evalSExpr props true codePart sMethods s (.binOp "===" (.var "companionVout") (.intLit 1)) =
+      .ok (.vBool (decide ((companionVout : Int) = 1))) := by
+    simp only [evalSExpr, hCV, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  unfold evalSStmt at hSt; rw [hCond] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+  by_cases hV1 : companionVout = 1
+  · have hDT : decide ((companionVout : Int) = 1) = true := decide_eq_true (by omega)
+    rw [hDT] at hSt; dsimp only at hSt
+    rw [evalSStmts.eq_3] at hSt
+    cases hS1 : evalSStmt props true codePart sMethods s _ with
+    | error _ => rw [hS1] at hSt; cases hSt
+    | ok p1 =>
+        rw [hS1] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+        unfold evalSStmt at hS1
+        cases hU1 : evalSExpr props true codePart sMethods s _ with
+        | error _ => rw [hU1] at hS1; cases hS1
+        | ok rmV =>
+            rw [hU1] at hS1; injection hS1 with hP1
+            have hEOff8 : evalSExpr props true codePart sMethods s (.binOp "+" (.var "off") (.intLit 8)) =
+                .ok (.vBigint ((off0 + 8 : Nat) : Int)) := by
+              simp only [evalSExpr, hOff, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]; rfl
+            have hEBs : evalSExpr props true codePart sMethods s (.var "otherParentTx") = .ok (.vBytes otherParentTx) := by
+              simp only [evalSExpr, hOpt.1, hOpt.2]
+            obtain ⟨hBd9, hRmEq⟩ := evalSExpr_uAt_ok props true codePart sMethods s _ _ otherParentTx (off0 + 8) 1 rmV hEBs hEOff8 hPad hU1
+            subst hRmEq
+            let rMk := decodeMinimalLE (otherParentTx.extract (off0 + 8) (off0 + 8 + 1) ++ ByteArray.mk #[0x00])
+            let s1 := s.setLocal "recipientMarker" (.vBigint rMk)
+            have hP1S : p1.2 = s1 := by rw [← hP1]
+            rw [hP1S] at hSt
+            rw [evalSStmts.eq_3] at hSt
+            have hLkRM : s1.lookupLocal "recipientMarker" = some (.vBigint rMk) := by
+              simp [s1, SASTState.setLocal, SASTState.lookupLocal]
+            have hAsst : evalSStmt props true codePart sMethods s1 (.assert (.binOp "===" (.var "recipientMarker") (.intLit 253))) =
+                if decide (rMk = 253) then .ok (none, s1) else .error .assertFailed := by
+              simp only [evalSStmt, evalSExpr, hLkRM, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+              cases decide (rMk = 253) <;> rfl
+            rw [hAsst] at hSt
+            by_cases hRM253 : rMk = 253
+            · rw [decide_eq_true hRM253, if_pos rfl] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+              rw [evalSStmts.eq_3] at hSt
+              cases hS3 : evalSStmt props true codePart sMethods s1 _ with
+              | error _ => rw [hS3] at hSt; cases hSt
+              | ok p3 =>
+                  rw [hS3] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+                  unfold evalSStmt at hS3
+                  cases hU3 : evalSExpr props true codePart sMethods s1 _ with
+                  | error _ => rw [hU3] at hS3; cases hS3
+                  | ok rlV =>
+                      rw [hU3] at hS3; injection hS3 with hP3
+                      have hOff1 : s1.lookupLocal "off" = some (.vBigint (off0 : Int)) := by
+                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOff
+                      have hPad1 : s1.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
+                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPad
+                      have hOpt1 : s1.lookupLocal "otherParentTx" = none := by
+                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOpt.1
+                      have hEOff9 : evalSExpr props true codePart sMethods s1 (.binOp "+" (.var "off") (.intLit 9)) =
+                          .ok (.vBigint ((off0 + 9 : Nat) : Int)) := by
+                        simp only [evalSExpr, hOff1, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]; rfl
+                      have hEBs1 : evalSExpr props true codePart sMethods s1 (.var "otherParentTx") = .ok (.vBytes otherParentTx) := by
+                        have hP1 : s1.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := hOpt.2
+                        simp only [evalSExpr, hOpt1, hP1]
+                      obtain ⟨hBd11, hRlEq⟩ := evalSExpr_uAt_ok props true codePart sMethods s1 _ _ otherParentTx (off0 + 9) 2 rlV hEBs1 hEOff9 hPad1 hU3
+                      subst hRlEq
+                      let rLenI := decodeMinimalLE (otherParentTx.extract (off0 + 9) (off0 + 9 + 2) ++ ByteArray.mk #[0x00])
+                      have hRLNN : 0 ≤ rLenI := decodeMinimalLE_append_zero_nonNeg _
+                      let s3 := s1.setLocal "recipientLen" (.vBigint rLenI)
+                      have hP3S : p3.2 = s3 := by rw [← hP3]
+                      rw [hP3S] at hSt
+                      rw [evalSStmts.eq_2] at hSt
+                      have hOff3 : s3.lookupLocal "off" = some (.vBigint (off0 : Int)) := by
+                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOff1
+                      have hRL3 : s3.lookupLocal "recipientLen" = some (.vBigint rLenI) := by
+                        simp [s3, SASTState.setLocal, SASTState.lookupLocal]
+                      let off' : Nat := off0 + 11 + rLenI.toNat
+                      have hAssign : evalSStmt props true codePart sMethods s3
+                          (.assign "off" (.binOp "+" (.binOp "+" (.var "off") (.intLit 11)) (.var "recipientLen"))) =
+                          .ok (none, s3.setLocal "off" (.vBigint (off' : Int))) := by
+                        simp only [evalSStmt, evalSExpr, hOff3, hRL3, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                        have hAr : (off0 : Int) + 11 + rLenI = (off' : Int) := by simp only [off']; omega
+                        rw [hAr]
+                      rw [hAssign] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+                      injection hSt with hRes
+                      have hResS : res.2 = SASTState.restoreScope (s3.setLocal "off" (.vBigint (off' : Int))) s := by
+                        rw [← hRes]
+                      refine ⟨off', ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                      · simp only [show (companionVout == 1) = true from beq_iff_eq.mpr hV1, ↓reduceIte,
+                          show ¬ (off0 + 9 > otherParentTx.size) by omega,
+                          show ¬ (off0 + 11 > otherParentTx.size) by omega]
+                        have hRMDef : decodeMinimalLE (otherParentTx.extract (off0 + 8) (off0 + 9) ++ ByteArray.mk #[0x00]) = rMk := rfl
+                        have hRLDef : decodeMinimalLE (otherParentTx.extract (off0 + 9) (off0 + 11) ++ ByteArray.mk #[0x00]) = rLenI := rfl
+                        rw [hRMDef]
+                        simp only [show (rMk != 253) = false by simp [hRM253], Bool.false_eq_true, ↓reduceIte,
+                          hRLDef, show ¬ (rLenI < 0) by omega]
+                        rfl
+                      · rw [hResS]; rfl
+                      · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "pad00" (by simp [hPad]),
+                            lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                            lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPad1
+                      · rw [hResS, restoreScope_lookupLocal_of_isSome _ s "off" (by simp [hOff])]
+                        simp [SASTState.setLocal, SASTState.lookupLocal]
+                      · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherParentTx"
+                          (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                  lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                  lookupLocal_setLocal_ne _ _ _ _ (by decide)]) |>.trans hOpt.1
+                      · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "otherBalance"
+                          (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                  lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                  lookupLocal_setLocal_ne _ _ _ _ (by decide)]) |>.trans hOB
+                      · rw [hResS]; exact restoreScope_preserves_local_of_preserved _ s "txPreimage"
+                          (by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                  lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                  lookupLocal_setLocal_ne _ _ _ _ (by decide)]) |>.trans hPre
+            · rw [decide_eq_false hRM253] at hSt; simp [Bind.bind, Except.bind] at hSt
+  · have hDF : decide ((companionVout : Int) = 1) = false := decide_eq_false (by omega)
+    rw [hDF] at hSt; dsimp only at hSt
+    rw [evalSStmts.eq_1] at hSt; dsimp only [Bind.bind, Except.bind] at hSt
+    injection hSt with hRes
+    have hResS : res.2 = SASTState.restoreScope s s := by rw [← hRes]
+    refine ⟨off0, by simp [show (companionVout == 1) = false from beq_false_of_ne hV1],
+      by rw [hResS]; rfl, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hResS, restoreScope_preserves_local_of_preserved s s "pad00" rfl]; exact hPad
     · rw [hResS, restoreScope_preserves_local_of_preserved s s "off" rfl]; exact hOff
     · rw [hResS, restoreScope_preserves_local_of_preserved s s "otherParentTx" rfl]; exact hOpt.1
     · rw [hResS, restoreScope_preserves_local_of_preserved s s "otherBalance" rfl]; exact hOB
     · rw [hResS, restoreScope_preserves_local_of_preserved s s "txPreimage" rfl]; exact hPre
 
 private theorem walkerStmts_ok_implies_companionSpec
-    (props : List ANFProperty) (codePart pre otherParentTx : ByteArray) (otherBalance : Int)
+    (props : List ANFProperty) (codePart pre otherParentTx : ByteArray)
+    (companionVout : Nat) (otherBalance : Int)
     (sMethods : List SMethodAST) (sMid1 sAfterWalk : SASTState) (retW : Option Value)
     (hPreSz : pre.size ≥ 156)
+    (hCVLe1 : companionVout ≤ 1)
+    (hCV : sMid1.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)))
     (hPad : sMid1.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])))
     (hOpt : sMid1.lookupLocal "otherParentTx" = none ∧ sMid1.lookupParam "otherParentTx" = some (.vBytes otherParentTx))
     (hOB : sMid1.lookupLocal "otherBalance" = none ∧ sMid1.lookupParam "otherBalance" = some (.vBigint otherBalance))
     (hPre : sMid1.lookupLocal "txPreimage" = none ∧ sMid1.lookupParam "txPreimage" = some (.vBytes pre))
-    (hWalkEv : evalSStmts props true codePart sMethods sMid1 ((shippedFtMergeMethod.body.drop 16).take 33) =
+    (hWalkEv : evalSStmts props true codePart sMethods sMid1 ((shippedFtMergeMethod.body.drop 16).take 36) =
       .ok (retW, sAfterWalk)) :
-    CompanionParentOutput0Spec pre otherParentTx otherBalance := by
+    CompanionParentOutputSpec pre otherParentTx companionVout otherBalance := by
   -- Decompose `walkerStmts` cleanly step by step using `evalSStmts.eq_3`
   simp only [shippedFtMergeMethod, List.drop, List.take] at hWalkEv
   -- 1. inCount := u8At(otherParentTx, 4)
@@ -2767,6 +3150,8 @@ private theorem walkerStmts_ok_implies_companionSpec
                 ⟨by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOpt.1, hOpt.2⟩
               have hOB4 : s4.lookupLocal "otherBalance" = none := by
                 rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOB.1
+              have hCV4 : s4.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)) := by
+                rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hCV
               have hPre4 : s4.lookupLocal "txPreimage" = none := by
                 rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPre.1
               -- 5..7. skipInput 0, skipInput 1, skipInput 2
@@ -2775,9 +3160,9 @@ private theorem walkerStmts_ok_implies_companionSpec
               | error _ => rw [hSk0] at hWalkEv; cases hWalkEv
               | ok pSk0 =>
                   rw [hSk0] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                  obtain ⟨off1, hSkip0, hPar0, hPad0, hIC0, hOff0, hOpt0, hOB0, hPre0⟩ :=
-                    evalSStmt_ftSkipInput_ok props codePart otherParentTx sMethods s4 inCount 0 5 pSk0
-                      (by decide) hPad4 hIC4 hOff4 hOpt4 hOB4 hPre4 hSk0
+                  obtain ⟨off1, hSkip0, hPar0, hPad0, hIC0, hOff0, hCV0, hOpt0, hOB0, hPre0⟩ :=
+                    evalSStmt_ftSkipInput_ok props codePart otherParentTx sMethods s4 inCount 0 5 (companionVout : Int) pSk0
+                      (by decide) hPad4 hIC4 hOff4 hCV4 hOpt4 hOB4 hPre4 hSk0
                   have hOptP0 : pSk0.2.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
                     unfold SASTState.lookupParam; rw [hPar0]; exact hOpt.2
                   rw [evalSStmts.eq_3] at hWalkEv
@@ -2785,9 +3170,9 @@ private theorem walkerStmts_ok_implies_companionSpec
                   | error _ => rw [hSk1] at hWalkEv; cases hWalkEv
                   | ok pSk1 =>
                       rw [hSk1] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                      obtain ⟨off2, hSkip1, hPar1, hPad1, hIC1, hOff1, hOpt1, hOB1, hPre1⟩ :=
-                        evalSStmt_ftSkipInput_ok props codePart otherParentTx sMethods pSk0.2 inCount 1 off1 pSk1
-                          (by decide) hPad0 hIC0 hOff0 ⟨hOpt0, hOptP0⟩ hOB0 hPre0 hSk1
+                      obtain ⟨off2, hSkip1, hPar1, hPad1, hIC1, hOff1, hCV1, hOpt1, hOB1, hPre1⟩ :=
+                        evalSStmt_ftSkipInput_ok props codePart otherParentTx sMethods pSk0.2 inCount 1 off1 (companionVout : Int) pSk1
+                          (by decide) hPad0 hIC0 hOff0 hCV0 ⟨hOpt0, hOptP0⟩ hOB0 hPre0 hSk1
                       have hOptP1 : pSk1.2.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
                         unfold SASTState.lookupParam; rw [hPar1]; exact hOptP0
                       rw [evalSStmts.eq_3] at hWalkEv
@@ -2795,9 +3180,9 @@ private theorem walkerStmts_ok_implies_companionSpec
                       | error _ => rw [hSk2] at hWalkEv; cases hWalkEv
                       | ok pSk2 =>
                           rw [hSk2] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                          obtain ⟨off3, hSkip2, hPar2, hPad2, _, hOff2, hOpt2, hOB2, hPre2⟩ :=
-                            evalSStmt_ftSkipInput_ok props codePart otherParentTx sMethods pSk1.2 inCount 2 off2 pSk2
-                              (by decide) hPad1 hIC1 hOff1 ⟨hOpt1, hOptP1⟩ hOB1 hPre1 hSk2
+                          obtain ⟨off3, hSkip2, hPar2, hPad2, _, hOff2, hCV2, hOpt2, hOB2, hPre2⟩ :=
+                            evalSStmt_ftSkipInput_ok props codePart otherParentTx sMethods pSk1.2 inCount 2 off2 (companionVout : Int) pSk2
+                              (by decide) hPad1 hIC1 hOff1 hCV1 ⟨hOpt1, hOptP1⟩ hOB1 hPre1 hSk2
                           have hParAll : pSk2.2.params = sMid1.params := by rw [hPar2, hPar1, hPar0]; rfl
                           have hOptP2 : pSk2.2.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
                             unfold SASTState.lookupParam; rw [hParAll]; exact hOpt.2
@@ -2839,11 +3224,12 @@ private theorem walkerStmts_ok_implies_companionSpec
                                       s10.lookupLocal "outCount" = some (.vBigint outMarker) ∧
                                       s10.lookupLocal "outCountSize" = some (.vBigint 1) ∧
                                       s10.lookupLocal "off" = some (.vBigint (off3 : Int)) ∧
+                                      s10.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)) ∧
                                       s10.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) ∧
                                       s10.lookupLocal "otherParentTx" = none ∧
                                       s10.lookupLocal "otherBalance" = none ∧
                                       s10.lookupLocal "txPreimage" = none := by
-                                    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                                    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
                                     · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]
                                       simp [s8, SASTState.setLocal, SASTState.lookupLocal]
                                     · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]
@@ -2851,6 +3237,8 @@ private theorem walkerStmts_ok_implies_companionSpec
                                     · simp [s10, SASTState.setLocal, SASTState.lookupLocal]
                                     · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
                                           lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOff2
+                                    · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                          lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hCV2
                                     · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
                                           lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPad2
                                     · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
@@ -2867,6 +3255,7 @@ private theorem walkerStmts_ok_implies_companionSpec
                                       st.lookupLocal "outCount" = some (.vBigint curC) →
                                       st.lookupLocal "outCountSize" = some (.vBigint (curSz : Int)) →
                                       st.lookupLocal "off" = some (.vBigint (off3 : Int)) →
+                                      st.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)) →
                                       st.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) →
                                       st.lookupLocal "otherParentTx" = none →
                                       st.lookupLocal "otherBalance" = none →
@@ -2890,12 +3279,13 @@ private theorem walkerStmts_ok_implies_companionSpec
                                         pOut.2.lookupLocal "outCount" = some (.vBigint newC) ∧
                                         pOut.2.lookupLocal "outCountSize" = some (.vBigint (newSz : Int)) ∧
                                         pOut.2.lookupLocal "off" = some (.vBigint (off3 : Int)) ∧
+                                        pOut.2.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)) ∧
                                         pOut.2.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) ∧
                                         pOut.2.lookupLocal "otherParentTx" = none ∧
                                         pOut.2.lookupLocal "otherBalance" = none ∧
                                         pOut.2.lookupLocal "txPreimage" = none := by
                                     intro st mVal lenB szVal cmpOp boundVal curC curSz pOut
-                                      hP hOM hOC hOS hOF hPd hOT hOBs hPr hCmp hEv
+                                      hP hOM hOC hOS hOF hCVs hPd hOT hOBs hPr hCmp hEv
                                     have hC : evalSExpr props true codePart sMethods st (.binOp "===" (.var "outCountMarker") (.intLit mVal)) =
                                         .ok (.vBool (decide (outMarker = mVal))) := by
                                       simp only [evalSExpr, hOM, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
@@ -2920,8 +3310,8 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                 have hP' : st.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
                                                   unfold SASTState.lookupParam; rw [hP]; exact hOpt.2
                                                 simp only [evalSExpr, hOT, hP']
-                                              obtain ⟨hBd, hCV⟩ := evalSExpr_uAt_ok props true codePart sMethods st _ _ otherParentTx (off3 + 1) lenB cV hEBs hEOff hPd hU
-                                              subst hCV
+                                              obtain ⟨hBd, hCVu⟩ := evalSExpr_uAt_ok props true codePart sMethods st _ _ otherParentTx (off3 + 1) lenB cV hEBs hEOff hPd hU
+                                              subst hCVu
                                               let newC := decodeMinimalLE (otherParentTx.extract (off3 + 1) (off3 + 1 + lenB) ++ ByteArray.mk #[0x00])
                                               have hQ1S : q1.2 = st.setLocal "outCount" (.vBigint newC) := by rw [← hQ1]
                                               rw [hQ1S] at hEv
@@ -2962,7 +3352,7 @@ private theorem walkerStmts_ok_implies_companionSpec
                                               have hOS2 : pOut.2 = SASTState.restoreScope ((st.setLocal "outCount" (.vBigint newC)).setLocal "outCountSize" (.vBigint (szVal : Int))) st := by
                                                 rw [← hOutEq]
                                               refine ⟨newC, szVal, by rw [if_pos hEqM]; exact ⟨hBd, rfl, hCmpOk.1, rfl⟩,
-                                                by rw [hOS2]; exact hP, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                                                by rw [hOS2]; exact hP, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
                                               · rw [hOS2, restoreScope_lookupLocal_of_isSome _ st "outCountMarker" (by simp [hOM]),
                                                     lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOM
                                               · rw [hOS2, restoreScope_lookupLocal_of_isSome _ st "outCount" (by simp [hOC]),
@@ -2971,6 +3361,8 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                 simp [SASTState.setLocal, SASTState.lookupLocal]
                                               · rw [hOS2, restoreScope_lookupLocal_of_isSome _ st "off" (by simp [hOF]),
                                                     lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOF
+                                              · rw [hOS2, restoreScope_lookupLocal_of_isSome _ st "companionVout" (by simp [hCVs]),
+                                                    lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hCVs
                                               · rw [hOS2, restoreScope_lookupLocal_of_isSome _ st "pad00" (by simp [hPd]),
                                                     lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPd
                                               · rw [hOS2]; exact (restoreScope_preserves_local_of_preserved _ st "otherParentTx"
@@ -2984,11 +3376,12 @@ private theorem walkerStmts_ok_implies_companionSpec
                                       injection hEv with hOutEq
                                       have hOS2 : pOut.2 = SASTState.restoreScope st st := by rw [← hOutEq]
                                       refine ⟨curC, curSz, by rw [if_neg hEqM]; exact ⟨rfl, rfl⟩,
-                                        by rw [hOS2]; exact hP, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                                        by rw [hOS2]; exact hP, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hOM
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hOC
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hOS
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hOF
+                                      · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hCVs
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hPd
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hOT
                                       · rw [hOS2, restoreScope_preserves_local_of_preserved st st _ rfl]; exact hOBs
@@ -2999,55 +3392,76 @@ private theorem walkerStmts_ok_implies_companionSpec
                                   | error _ => rw [hOB1] at hWalkEv; cases hWalkEv
                                   | ok pOB1 =>
                                       rw [hOB1] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                                      obtain ⟨c1, sz1, hBr1, hP11, hOM1, hOC1, hOS1, hOF1, hPd1, hOT1, hOBs1, hPr1⟩ :=
+                                      obtain ⟨c1, sz1, hBr1, hP11, hOM1, hOC1, hOS1, hOF1, hCVb1, hPd1, hOT1, hOBs1, hPr1⟩ :=
                                         hOutBranch s10 253 2 3 ">=" 253 outMarker 1 pOB1 hParAll
                                           hLk10.1 hLk10.2.1 hLk10.2.2.1 hLk10.2.2.2.1 hLk10.2.2.2.2.1 hLk10.2.2.2.2.2.1
-                                          hLk10.2.2.2.2.2.2.1 hLk10.2.2.2.2.2.2.2 (Or.inl rfl) hOB1
+                                          hLk10.2.2.2.2.2.2.1 hLk10.2.2.2.2.2.2.2.1 hLk10.2.2.2.2.2.2.2.2 (Or.inl rfl) hOB1
                                       rw [evalSStmts.eq_3] at hWalkEv
                                       cases hOB2 : evalSStmt props true codePart sMethods pOB1.2 _ with
                                       | error _ => rw [hOB2] at hWalkEv; cases hWalkEv
                                       | ok pOB2 =>
                                           rw [hOB2] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                                          obtain ⟨c2, sz2, hBr2, hP12, hOM2, hOC2, hOS2, hOF2, hPd2, hOT2, hOBs2, hPr2⟩ :=
+                                          obtain ⟨c2, sz2, hBr2, hP12, hOM2, hOC2, hOS2, hOF2, hCVb2, hPd2, hOT2, hOBs2, hPr2⟩ :=
                                             hOutBranch pOB1.2 254 4 5 ">" 65535 c1 sz1 pOB2 hP11
-                                              hOM1 hOC1 hOS1 hOF1 hPd1 hOT1 hOBs1 hPr1 (Or.inr rfl) hOB2
+                                              hOM1 hOC1 hOS1 hOF1 hCVb1 hPd1 hOT1 hOBs1 hPr1 (Or.inr rfl) hOB2
                                           rw [evalSStmts.eq_3] at hWalkEv
                                           cases hOB3 : evalSStmt props true codePart sMethods pOB2.2 _ with
                                           | error _ => rw [hOB3] at hWalkEv; cases hWalkEv
                                           | ok pOB3 =>
                                               rw [hOB3] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                                              obtain ⟨outCount, outCountSize, hBr3, hP13, _, hOC3, hOS3, hOF3, hPd3, hOT3, hOBs3, hPr3⟩ :=
+                                              obtain ⟨outCount, outCountSize, hBr3, hP13, _, hOC3, hOS3, hOF3, hCVb3, hPd3, hOT3, hOBs3, hPr3⟩ :=
                                                 hOutBranch pOB2.2 255 8 9 ">" 4294967295 c2 sz2 pOB3 hP12
-                                                  hOM2 hOC2 hOS2 hOF2 hPd2 hOT2 hOBs2 hPr2 (Or.inr rfl) hOB3
-                                              -- 14. assert(outCount >= 1)
+                                                  hOM2 hOC2 hOS2 hOF2 hCVb2 hPd2 hOT2 hOBs2 hPr2 (Or.inr rfl) hOB3
+                                              -- 14. assert(outCount > companionVout)
                                               rw [evalSStmts.eq_3] at hWalkEv
-                                              have hSt14 : evalSStmt props true codePart sMethods pOB3.2 (.assert (.binOp ">=" (.var "outCount") (.intLit 1))) =
-                                                  if decide (outCount ≥ 1) then .ok (none, pOB3.2) else .error .assertFailed := by
-                                                simp only [evalSStmt, evalSExpr, hOC3, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                                cases decide (outCount ≥ 1) <;> rfl
+                                              have hSt14 : evalSStmt props true codePart sMethods pOB3.2 (.assert (.binOp ">" (.var "outCount") (.var "companionVout"))) =
+                                                  if decide (outCount > (companionVout : Int)) then .ok (none, pOB3.2) else .error .assertFailed := by
+                                                simp only [evalSStmt, evalSExpr, hOC3, hCVb3, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                cases decide (outCount > (companionVout : Int)) <;> rfl
                                               rw [hSt14] at hWalkEv
-                                              by_cases hOCGe1 : outCount ≥ 1
+                                              by_cases hOCGe1 : outCount > (companionVout : Int)
                                               · rw [decide_eq_true hOCGe1, if_pos rfl] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
                                                 -- 15. off := off + outCountSize
                                                 rw [evalSStmts.eq_3] at hWalkEv
-                                                let offOut := off3 + outCountSize
+                                                let offOut0 := off3 + outCountSize
                                                 have hSt15 : evalSStmt props true codePart sMethods pOB3.2 (.assign "off" (.binOp "+" (.var "off") (.var "outCountSize"))) =
-                                                    .ok (none, pOB3.2.setLocal "off" (.vBigint (offOut : Int))) := by
+                                                    .ok (none, pOB3.2.setLocal "off" (.vBigint (offOut0 : Int))) := by
                                                   simp only [evalSStmt, evalSExpr, hOF3, hOS3, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                   congr 3
                                                 rw [hSt15] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                                                let s15 := pOB3.2.setLocal "off" (.vBigint (offOut : Int))
-                                                have hPd15 : s15.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
+                                                let s15a := pOB3.2.setLocal "off" (.vBigint (offOut0 : Int))
+                                                have hPd15a : s15a.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
                                                   rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPd3
-                                                have hOT15 : s15.lookupLocal "otherParentTx" = none := by
+                                                have hOT15a : s15a.lookupLocal "otherParentTx" = none := by
                                                   rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOT3
-                                                have hOB15 : s15.lookupLocal "otherBalance" = none := by
+                                                have hOB15a : s15a.lookupLocal "otherBalance" = none := by
                                                   rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOBs3
-                                                have hPr15 : s15.lookupLocal "txPreimage" = none := by
+                                                have hPr15a : s15a.lookupLocal "txPreimage" = none := by
                                                   rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPr3
-                                                have hOF15 : s15.lookupLocal "off" = some (.vBigint (offOut : Int)) := by
-                                                  simp [s15, SASTState.setLocal, SASTState.lookupLocal]
-                                                have hP15 : s15.params = sMid1.params := hP13
+                                                have hCV15a : s15a.lookupLocal "companionVout" = some (.vBigint (companionVout : Int)) := by
+                                                  rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hCVb3
+                                                have hOF15a : s15a.lookupLocal "off" = some (.vBigint (offOut0 : Int)) := by
+                                                  simp [s15a, SASTState.setLocal, SASTState.lookupLocal]
+                                                have hOptP15a : s15a.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
+                                                  unfold SASTState.lookupParam; change (pOB3.2.params.find? _).map _ = _; rw [hP13]; exact hOpt.2
+                                                -- 15b. if (companionVout === 1) skip output 0
+                                                rw [evalSStmts.eq_3] at hWalkEv
+                                                have hSkOut0Ex : ∃ pSkO0, evalSStmt props true codePart sMethods s15a
+                                                    (.ifStmt (.binOp "===" (.var "companionVout") (.intLit 1))
+                                                      [ .varDecl "recipientMarker" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 8), .intLit 1], .var "pad00"]])
+                                                      , .assert (.binOp "===" (.var "recipientMarker") (.intLit 253))
+                                                      , .varDecl "recipientLen" (.call "bin2num" [.call "cat" [.call "substr" [.var "otherParentTx", .binOp "+" (.var "off") (.intLit 9), .intLit 2], .var "pad00"]])
+                                                      , .assign "off" (.binOp "+" (.binOp "+" (.var "off") (.intLit 11)) (.var "recipientLen")) ] []) = .ok pSkO0 := by
+                                                  cases h : evalSStmt props true codePart sMethods s15a _ with
+                                                  | error _ => rw [h] at hWalkEv; cases hWalkEv
+                                                  | ok p => exact ⟨p, rfl⟩
+                                                obtain ⟨pSkO0, hSkOut0⟩ := hSkOut0Ex
+                                                rw [hSkOut0] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
+                                                obtain ⟨offOut, hOffTgt, hP15', hPd15, hOF15, hOT15, hOB15, hPr15⟩ :=
+                                                  evalSStmt_ftSkipOutput0_ok props codePart otherParentTx sMethods s15a companionVout offOut0 pSkO0
+                                                    hPd15a hOF15a hCV15a ⟨hOT15a, hOptP15a⟩ hOB15a hPr15a hSkOut0
+                                                let s15 := pSkO0.2
+                                                have hP15 : s15.params = sMid1.params := by rw [hP15']; exact hP13
                                                 -- 16. marker := u8At(otherParentTx, off + 8)
                                                 rw [evalSStmts.eq_3] at hWalkEv
                                                 cases hSt16 : evalSStmt props true codePart sMethods s15 _ with
@@ -3061,12 +3475,12 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                         rw [hU16] at hSt16; injection hSt16 with hP16
                                                         have hEOff16 : evalSExpr props true codePart sMethods s15 (.binOp "+" (.var "off") (.intLit 8)) =
                                                             .ok (.vBigint ((offOut + 8 : Nat) : Int)) := by
-                                                          simp only [evalSExpr, hOF15, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                          simp only [evalSExpr, s15, hOF15, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                           congr 2
                                                         have hEBs15 : evalSExpr props true codePart sMethods s15 (.var "otherParentTx") = .ok (.vBytes otherParentTx) := by
                                                           have hP' : s15.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
                                                             unfold SASTState.lookupParam; rw [hP15]; exact hOpt.2
-                                                          simp only [evalSExpr, hOT15, hP']
+                                                          simp only [evalSExpr, s15, hOT15, hP']
                                                         obtain ⟨hBMk, hMkV⟩ := evalSExpr_uAt_ok props true codePart sMethods s15 _ _ otherParentTx (offOut + 8) 1 mkV hEBs15 hEOff16 hPd15 hU16
                                                         subst hMkV
                                                         let mkI := decodeMinimalLE (otherParentTx.extract (offOut + 8) (offOut + 8 + 1) ++ ByteArray.mk #[0x00])
@@ -3181,23 +3595,54 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                     rw [hSt22] at hWalkEv
                                                                     by_cases hSlGt49 : (scriptLen : Int) > 49
                                                                     · rw [decide_eq_true hSlGt49, if_pos rfl] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
+                                                                      -- 22b. prologue := u16At(companionScript, 0); assert(prologue === 43873)
+                                                                      rw [evalSStmts.eq_3] at hWalkEv
+                                                                      have hCS21 : s21.lookupLocal "companionScript" = some (.vBytes compScr) := by
+                                                                        simp [s21, SASTState.setLocal, SASTState.lookupLocal]
+                                                                      have hPd21 : s21.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
+                                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPd19
+                                                                      let prologueI := decodeMinimalLE (compScr.extract 0 2 ++ ByteArray.mk #[0x00])
+                                                                      have hSt22b : evalSStmt props true codePart sMethods s21
+                                                                          (.varDecl "prologue" (.call "bin2num" [.call "cat" [.call "substr" [.var "companionScript", .intLit 0, .intLit 2], .var "pad00"]])) =
+                                                                          .ok (none, s21.setLocal "prologue" (.vBigint prologueI)) := by
+                                                                        simp only [evalSStmt, evalSExpr, evalSExprs, hCS21, hPd21, Bind.bind, Except.bind]
+                                                                        have hLit0 : (0 : Int) = ((0 : Nat) : Int) := rfl
+                                                                        have hLit2 : (2 : Int) = ((2 : Nat) : Int) := rfl
+                                                                        rw [hLit0, hLit2, callBuiltin_substr codePart compScr 0 2 (by omega)]
+                                                                        dsimp only; rw [callBuiltin_cat_s]; dsimp only; rw [callBuiltin_bin2num]
+                                                                      rw [hSt22b] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
+                                                                      let s22 := s21.setLocal "prologue" (.vBigint prologueI)
+                                                                      rw [evalSStmts.eq_3] at hWalkEv
+                                                                      have hLkPr22 : s22.lookupLocal "prologue" = some (.vBigint prologueI) := by
+                                                                        simp [s22, SASTState.setLocal, SASTState.lookupLocal]
+                                                                      have hSt22c : evalSStmt props true codePart sMethods s22
+                                                                          (.assert (.binOp "===" (.var "prologue") (.intLit 43873))) =
+                                                                          if decide (prologueI = 43873) then .ok (none, s22) else .error .assertFailed := by
+                                                                        simp only [evalSStmt, evalSExpr, hLkPr22, evalBinOp, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                                        cases decide (prologueI = 43873) <;> rfl
+                                                                      rw [hSt22c] at hWalkEv
+                                                                      have hProlEq : prologueI = 43873 := by
+                                                                        by_cases h : prologueI = 43873
+                                                                        · exact h
+                                                                        · rw [decide_eq_false h] at hWalkEv; simp [Bind.bind, Except.bind] at hWalkEv
+                                                                      rw [decide_eq_true hProlEq, if_pos rfl] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
                                                                       -- 23. sc := extractScriptCode(txPreimage)
                                                                       rw [evalSStmts.eq_3] at hWalkEv
                                                                       let sc := pre.extract 104 (pre.size - 52)
-                                                                      have hPr21 : s21.lookupLocal "txPreimage" = none := by
-                                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPr19
-                                                                      have hPrP21 : s21.lookupParam "txPreimage" = some (.vBytes pre) := by
+                                                                      have hPr22 : s22.lookupLocal "txPreimage" = none := by
+                                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPr19
+                                                                      have hPrP22 : s22.lookupParam "txPreimage" = some (.vBytes pre) := by
                                                                         unfold SASTState.lookupParam; change (s15.params.find? _).map _ = _; rw [hP15]; exact hPre.2
-                                                                      have hSt23 : evalSStmt props true codePart sMethods s21 (.varDecl "sc" (.call "extractScriptCode" [.var "txPreimage"])) =
-                                                                          .ok (none, s21.setLocal "sc" (.vBytes sc)) := by
-                                                                        simp only [evalSStmt, evalSExpr, evalSExprs, hPr21, hPrP21,
+                                                                      have hSt23 : evalSStmt props true codePart sMethods s22 (.varDecl "sc" (.call "extractScriptCode" [.var "txPreimage"])) =
+                                                                          .ok (none, s22.setLocal "sc" (.vBytes sc)) := by
+                                                                        simp only [evalSStmt, evalSExpr, evalSExprs, hPr22, hPrP22,
                                                                           callBuiltin_extractScriptCode_s codePart pre hPreSz,
                                                                           Bind.bind, Except.bind]
                                                                         rfl
                                                                       rw [hSt23] at hWalkEv; dsimp only [Bind.bind, Except.bind] at hWalkEv
-                                                                      let s23 := s21.setLocal "sc" (.vBytes sc)
+                                                                      let s23 := s22.setLocal "sc" (.vBytes sc)
                                                                       have hPd23 : s23.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
-                                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPd19
+                                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hPd21
                                                                       -- 24. scMarker := u8At(sc, 0)
                                                                       rw [evalSStmts.eq_3] at hWalkEv
                                                                       cases hSt24 : evalSStmt props true codePart sMethods s23 _ with
@@ -3257,10 +3702,10 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                             rw [evalSStmts.eq_3] at hWalkEv
                                                                                             have hCS26 : s26.lookupLocal "companionScript" = some (.vBytes compScr) := by
                                                                                               rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                                                                                                  lookupLocal_setLocal_ne _ _ _ _ (by decide)]; simp [s21, SASTState.setLocal, SASTState.lookupLocal]
+                                                                                                  lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hCS21
                                                                                             have hSL26 : s26.lookupLocal "scriptLen" = some (.vBigint (scriptLen : Int)) := by
                                                                                               rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                                                                                                  lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hSL21
+                                                                                                  lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hSL21
                                                                                             let compBody := compScr.extract 2 compScr.size
                                                                                             have hSt27 : evalSStmt props true codePart sMethods s26
                                                                                                 (.varDecl "companionBody" (.call "substr" [.var "companionScript", .intLit 2, .binOp "-" (.var "scriptLen") (.intLit 2)])) =
@@ -3335,7 +3780,7 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                                   have hOB27 : s27.lookupLocal "otherBalance" = none := by
                                                                                                     rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
                                                                                                         lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
-                                                                                                        lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOB19
+                                                                                                        lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hOB19
                                                                                                   have hOBP27 : s27.lookupParam "otherBalance" = some (.vBigint otherBalance) := by
                                                                                                     unfold SASTState.lookupParam; change (s15.params.find? _).map _ = _; rw [hP15]; exact hOB.2
                                                                                                   rw [evalSStmts.eq_3] at hWalkEv
@@ -3388,9 +3833,10 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                                   cases hSumEq : decide (otherPrimary + otherMerge = otherBalance) with
                                                                                                   | false => rw [hSumEq] at hWalkEv; cases hWalkEv
                                                                                                   | true =>
-                                                                                                      -- Assemble `parseCompanionParentTxOutput0 otherParentTx = some compScr`!
-                                                                                                      have hParse : parseCompanionParentTxOutput0 otherParentTx = some compScr := by
-                                                                                                        unfold parseCompanionParentTxOutput0
+                                                                                                      -- Assemble `parseCompanionParentTxOutput otherParentTx companionVout = some compScr`!
+                                                                                                      have hParse : parseCompanionParentTxOutput otherParentTx companionVout = some compScr := by
+                                                                                                        unfold parseCompanionParentTxOutput
+                                                                                                        have hNotGtV1 : ¬ (companionVout > 1) := by omega
                                                                                                         have hNotGt5 : ¬ (5 > otherParentTx.size) := by omega
                                                                                                         have hICOk : (decide (inCountI < 1) || decide (inCountI > 3)) = false := by
                                                                                                           simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]; omega
@@ -3398,7 +3844,7 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                                         have hSk0 : ftWalkerSkipInput otherParentTx (decodeMinimalLE (otherParentTx.extract 4 5 ++ ByteArray.mk #[0x00])).toNat 0 5 = some off1 := hSkip0
                                                                                                         have hSk1 : ftWalkerSkipInput otherParentTx (decodeMinimalLE (otherParentTx.extract 4 5 ++ ByteArray.mk #[0x00])).toNat 1 off1 = some off2 := hSkip1
                                                                                                         have hSk2 : ftWalkerSkipInput otherParentTx (decodeMinimalLE (otherParentTx.extract 4 5 ++ ByteArray.mk #[0x00])).toNat 2 off2 = some off3 := hSkip2
-                                                                                                        rw [if_neg hNotGt5]
+                                                                                                        rw [if_neg hNotGtV1, if_neg hNotGt5]
                                                                                                         change (if (decide (inCountI < 1) || decide (inCountI > 3)) = true then none else _) = _
                                                                                                         rw [hICOk]; simp only [Bool.false_eq_true, ↓reduceIte]
                                                                                                         rw [hSk0]; dsimp only
@@ -3474,14 +3920,16 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                                                   Bool.false_eq_true, ↓reduceIte]
                                                                                                         dsimp only [outMarker] at hOutPair
                                                                                                         rw [hOutPair]; dsimp only
-                                                                                                        have hNotOcLt : ¬ (outCount < 1) := by omega
+                                                                                                        have hNotOcLe : ¬ (outCount ≤ (companionVout : Int)) := by omega
                                                                                                         have hNotGt9 : ¬ (offOut + 9 > otherParentTx.size) := by omega
                                                                                                         have hNotGt11 : ¬ (offOut + 11 > otherParentTx.size) := by omega
                                                                                                         have hNotSlNeg : ¬ (scriptLenI < 0) := by omega
                                                                                                         have hNotSzLt : ¬ (otherParentTx.size < scriptStart + scriptLen) := by omega
                                                                                                         have hNotSlLe49 : ¬ (scriptLen ≤ 49) := by omega
                                                                                                         have hMkF : (mkI != 253) = false := by simp [hMk253]
-                                                                                                        rw [if_neg hNotOcLt]
+                                                                                                        rw [if_neg hNotOcLe]
+                                                                                                        change (match (if companionVout == 1 then _ else some offOut0) with | none => none | some _ => _) = _
+                                                                                                        rw [hOffTgt]; dsimp only
                                                                                                         change (if offOut + 9 > otherParentTx.size then none else _) = _
                                                                                                         rw [if_neg hNotGt9]
                                                                                                         change (if (mkI != 253) = true then none else _) = _
@@ -3496,7 +3944,7 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                                         have hMbSz : myBody.size = sc.size - 3 := by
                                                                                                           simp only [myBody, ByteArray.size_extract]; omega
                                                                                                         omega
-                                                                                                      exact ⟨compScr, hParse, by omega, hScSzGt52, hSc253, hCbNatEq,
+                                                                                                      exact ⟨compScr, hParse, by omega, hProlEq, hScSzGt52, hSc253, hCbNatEq,
                                                                                                         (byteArray_toList_eq_iff_s _ _).mp hPfxMatch,
                                                                                                         of_decide_eq_true hSumEq⟩
                                                                                                 · rw [decide_eq_false hPfxMatch] at hWalkEv; simp [Bind.bind, Except.bind] at hWalkEv
@@ -3554,7 +4002,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
     , .assert (.binOp "==="
         (.call "hash256" [.call "cat" [.var "___ep_out_0", .var "___ep_chgOut"]])
         (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ]
-  let walkerStmts : List SStmt := (shippedFtMergeMethod.body.drop 16).take 33
+  let walkerStmts : List SStmt := (shippedFtMergeMethod.body.drop 16).take 36
   have hWalkPreserve : stmtsPreservePropsAndLocals ["myOutpoint", "firstOutpoint"] walkerStmts = true := by
     decide +kernel
   have hExpDecomp : expandStatefulBodyWith sMethods shippedFtMergeMethod =
@@ -3883,15 +4331,15 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                               let s17 := s16.setLocal "companionVout" (.vBigint (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])))
                                               rw [evalSStmts.eq_3] at hPrefix
                                               cases hSt18 : evalSStmt props true codePart sMethods s17
-                                                  (.assert (.binOp "===" (.var "companionVout") (.intLit 0))) with
+                                                  (.assert (.binOp "<=" (.var "companionVout") (.intLit 1))) with
                                               | error _ => rw [hSt18] at hPrefix; cases hPrefix
                                               | ok p18 =>
                                                   rw [hSt18] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
-                                                  have hVout0 : decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) = 0 ∧ p18.2 = s17 := by
+                                                  have hVout0 : decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) ≤ 1 ∧ p18.2 = s17 := by
                                                     have hLkV : s17.lookupLocal "companionVout" = some (.vBigint (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]))) := by
                                                       simp [s17, SASTState.setLocal, SASTState.lookupLocal]
                                                     simp only [evalSStmt, evalSExpr, hLkV, evalBinOp, Pure.pure, Except.pure, Bind.bind, Except.bind] at hSt18
-                                                    cases hZ : decide (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) = 0)
+                                                    cases hZ : decide (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) ≤ 1)
                                                     · rw [hZ] at hSt18; cases hSt18
                                                     · rw [hZ] at hSt18; simp only [Except.ok.injEq] at hSt18
                                                       exact ⟨of_decide_eq_true hZ, by rw [← hSt18]⟩
@@ -3927,43 +4375,43 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                                     · rw [hEqH] at hPrefix; simp only [Except.ok.injEq, Prod.mk.injEq] at hPrefix
                                                       exact ⟨(byteArray_toList_eq_iff_s _ _).mp (of_decide_eq_true hEqH), hPrefix.2.symm⟩
                                                   obtain ⟨hParentEq, hSMid1Eq⟩ := hParentHash
-                                                  -- Wave 69: Extract `CompanionParentOutput0Spec` from `walkerStmts` (`hWalkEv`)!
-                                                  have hCompSpec : CompanionParentOutput0Spec pre otherParentTx otherBalance := by
+                                                  -- Wave 69 + Wave 103: Extract `CompanionParentOutputSpec` from `walkerStmts` (`hWalkEv`)!
+                                                  have hCVNN : 0 ≤ decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) :=
+                                                    decodeMinimalLE_append_zero_nonNeg _
+                                                  have hCompSpec : CompanionParentOutputSpec pre otherParentTx
+                                                      (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])).toNat otherBalance := by
+                                                    have hCVToNat : ((decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])).toNat : Int) =
+                                                        decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) := Int.toNat_of_nonneg hCVNN
+                                                    have hCVM1 : sMid1.lookupLocal "companionVout" =
+                                                        some (.vBigint ((decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])).toNat : Int)) := by
+                                                      rw [hCVToNat, hSMid1Eq]; simp [s17, SASTState.setLocal, SASTState.lookupLocal]
                                                     have hPadM1 : sMid1.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
                                                       rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide),
                                                           lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hP15Pad
+                                                    have hP15Pres := evalSStmts_preserve_props_and_locals props true codePart sMethods
+                                                      ["otherParentTx", "otherBalance", "txPreimage"]
+                                                      [.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+                                                        [ .assign "companionOutpoint" (.var "secondOutpoint") ]
+                                                        [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]]
+                                                      s14 p15.2 p15.1 (by decide +kernel) (by rw [evalSStmts.eq_2]; exact hSt15)
                                                     have hOptM1 : sMid1.lookupLocal "otherParentTx" = none ∧ sMid1.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
                                                       refine ⟨?_, ?_⟩
-                                                      · rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]
-                                                        have hPres := evalSStmts_preserve_props_and_locals props true codePart sMethods ["otherParentTx"]
-                                                          [.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
-                                                            [ .assign "companionOutpoint" (.var "secondOutpoint") ]
-                                                            [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]]
-                                                          s14 p15.2 p15.1 (by decide +kernel) (by rw [evalSStmts.eq_2]; exact hSt15)
-                                                        rw [hPres.2.2.2 "otherParentTx" (by decide)]; rfl
+                                                      · rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                            hP15Pres.2.2.2 "otherParentTx" (by decide)]; rfl
                                                       · unfold SASTState.lookupParam; rw [hSMid1Eq]; change (p15.2.params.find? _).map _ = _; rw [hP15Par]; rfl
                                                     have hOBM1 : sMid1.lookupLocal "otherBalance" = none ∧ sMid1.lookupParam "otherBalance" = some (.vBigint otherBalance) := by
                                                       refine ⟨?_, ?_⟩
-                                                      · rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]
-                                                        have hPres := evalSStmts_preserve_props_and_locals props true codePart sMethods ["otherBalance"]
-                                                          [.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
-                                                            [ .assign "companionOutpoint" (.var "secondOutpoint") ]
-                                                            [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]]
-                                                          s14 p15.2 p15.1 (by decide +kernel) (by rw [evalSStmts.eq_2]; exact hSt15)
-                                                        rw [hPres.2.2.2 "otherBalance" (by decide)]; rfl
+                                                      · rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                            hP15Pres.2.2.2 "otherBalance" (by decide)]; rfl
                                                       · unfold SASTState.lookupParam; rw [hSMid1Eq]; change (p15.2.params.find? _).map _ = _; rw [hP15Par]; rfl
                                                     have hPreM1 : sMid1.lookupLocal "txPreimage" = none ∧ sMid1.lookupParam "txPreimage" = some (.vBytes pre) := by
                                                       refine ⟨?_, ?_⟩
-                                                      · rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]
-                                                        have hPres := evalSStmts_preserve_props_and_locals props true codePart sMethods ["txPreimage"]
-                                                          [.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
-                                                            [ .assign "companionOutpoint" (.var "secondOutpoint") ]
-                                                            [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]]
-                                                          s14 p15.2 p15.1 (by decide +kernel) (by rw [evalSStmts.eq_2]; exact hSt15)
-                                                        rw [hPres.2.2.2 "txPreimage" (by decide)]; rfl
+                                                      · rw [hSMid1Eq, lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                            hP15Pres.2.2.2 "txPreimage" (by decide)]; rfl
                                                       · unfold SASTState.lookupParam; rw [hSMid1Eq]; change (p15.2.params.find? _).map _ = _; rw [hP15Par]; rfl
-                                                    exact walkerStmts_ok_implies_companionSpec props codePart pre otherParentTx otherBalance
-                                                      sMethods sMid1 sAfterWalk _ hSz156 hPadM1 hOptM1 hOBM1 hPreM1 hWalkEv
+                                                    exact walkerStmts_ok_implies_companionSpec props codePart pre otherParentTx
+                                                      (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])).toNat otherBalance
+                                                      sMethods sMid1 sAfterWalk _ hSz156 (by omega) hCVM1 hPadM1 hOptM1 hOBM1 hPreM1 hWalkEv
                                                   -- Now transport `props`, `params`, `myOutpoint`, `firstOutpoint` across `walkerStmts` into `tailStart`!
                                                   have hAWParams : sAfterWalk.params = params0 := by
                                                     rw [hWParams, hSMid1Eq]; exact hP15Par
@@ -4002,16 +4450,9 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                                       ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"].contains nm = true →
                                                       sAfterWalk.lookupLocal nm = none := by
                                                     intro nm hIn
-                                                    have hPAll : stmtsPreservePropsAndLocals
-                                                        ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"]
-                                                        (shippedFtMergeMethod.body.take 43) = true := by decide +kernel
-                                                    -- Prove directly from `s0` → `sAfterWalk` using `stmtsPreservePropsAndLocals` on `body.take 43`:
                                                     have hWalkP : stmtsPreservePropsAndLocals
                                                         ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"]
                                                         walkerStmts = true := by decide +kernel
-                                                    have hPreP : stmtsPreservePropsAndLocals
-                                                        ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"]
-                                                        (shippedFtMergeMethod.body.take 16) = true := by decide +kernel
                                                     have h1 := (evalSStmts_preserve_props_and_locals props true codePart sMethods _
                                                       walkerStmts sMid1 sAfterWalk _ hWalkP hWalkEv).2.2.2 nm hIn
                                                     rw [h1, hSMid1Eq]

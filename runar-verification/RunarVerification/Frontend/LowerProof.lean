@@ -398,10 +398,10 @@ theorem lowerExprs_append (ctx : LowerCtx) (pre : List ANFBinding) :
 end
 
 mutual
-theorem lowerStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
+theorem lowerStmt_append (ctx : LowerCtx) (pre : List ANFBinding) (ra : List String) :
     ∀ (st : Stmt),
-      let r1 := lowerStmt { ctx with bindings := pre ++ ctx.bindings } st
-      let r2 := lowerStmt ctx st
+      let r1 := lowerStmt { ctx with bindings := pre ++ ctx.bindings } st ra
+      let r2 := lowerStmt ctx st ra
       r1.nextTemp = r2.nextTemp ∧
       r1.params = r2.params ∧
       r1.locals = r2.locals ∧
@@ -451,10 +451,10 @@ theorem lowerStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
       unfold lowerStmt
       simp [LowerCtx.emitFresh, List.append_assoc]
 
-theorem lowerStmts_append (ctx : LowerCtx) (pre : List ANFBinding) :
+theorem lowerStmts_append (ctx : LowerCtx) (pre : List ANFBinding) (ra : List String) :
     ∀ (ss : List Stmt),
-      let r1 := lowerStmts { ctx with bindings := pre ++ ctx.bindings } ss
-      let r2 := lowerStmts ctx ss
+      let r1 := lowerStmts { ctx with bindings := pre ++ ctx.bindings } ss ra
+      let r2 := lowerStmts ctx ss ra
       r1.nextTemp = r2.nextTemp ∧
       r1.params = r2.params ∧
       r1.locals = r2.locals ∧
@@ -462,16 +462,16 @@ theorem lowerStmts_append (ctx : LowerCtx) (pre : List ANFBinding) :
   | [] => ⟨rfl, rfl, rfl, rfl⟩
   | st :: rest => by
       unfold lowerStmts
-      have h1 := lowerStmt_append ctx pre st
+      have h1 := lowerStmt_append ctx pre (stmtsReads rest ++ ra) st
       dsimp only at h1 ⊢
       obtain ⟨hT1, hP1, hL1, hB1⟩ := h1
-      have hEq1 : lowerStmt { ctx with bindings := pre ++ ctx.bindings } st =
-          { lowerStmt ctx st with bindings := pre ++ (lowerStmt ctx st).bindings } := by
-        cases hC1 : lowerStmt { ctx with bindings := pre ++ ctx.bindings } st
-        cases hC2 : lowerStmt ctx st
+      have hEq1 : lowerStmt { ctx with bindings := pre ++ ctx.bindings } st (stmtsReads rest ++ ra) =
+          { lowerStmt ctx st (stmtsReads rest ++ ra) with bindings := pre ++ (lowerStmt ctx st (stmtsReads rest ++ ra)).bindings } := by
+        cases hC1 : lowerStmt { ctx with bindings := pre ++ ctx.bindings } st (stmtsReads rest ++ ra)
+        cases hC2 : lowerStmt ctx st (stmtsReads rest ++ ra)
         simp_all
       rw [hEq1]
-      exact lowerStmts_append (lowerStmt ctx st) pre rest
+      exact lowerStmts_append (lowerStmt ctx st (stmtsReads rest ++ ra)) pre ra rest
 end
 
 /-! ## 3. Multi-Result Merge Tail Preservation & State Refinement -/
@@ -1115,12 +1115,12 @@ theorem lowerExprs_refs_safe_or_lt (ctx : LowerCtx) (hLS : ∀ x ∈ ctx.locals,
           (fun x hx => hLS x (h1.2.2.1 ▸ hx)) es r hrTail
 
 mutual
-theorem lowerStmt_shape (ctx : LowerCtx) :
+theorem lowerStmt_shape (ctx : LowerCtx) (ra : List String) :
     ∀ (st : Stmt),
-      ctx.nextTemp ≤ (lowerStmt ctx st).nextTemp ∧
-      (lowerStmt ctx st).params = ctx.params ∧
-      (∀ x ∈ ctx.locals, x ∈ (lowerStmt ctx st).locals) ∧
-      (∀ x ∈ (lowerStmt ctx st).locals, x ∈ ctx.locals ∨ x ∈ declaredNamesStmt st)
+      ctx.nextTemp ≤ (lowerStmt ctx st ra).nextTemp ∧
+      (lowerStmt ctx st ra).params = ctx.params ∧
+      (∀ x ∈ ctx.locals, x ∈ (lowerStmt ctx st ra).locals) ∧
+      (∀ x ∈ (lowerStmt ctx st ra).locals, x ∈ ctx.locals ∨ x ∈ declaredNamesStmt st)
   | .varDecl nm init => by
       unfold lowerStmt
       have h := lowerExpr_shape ctx init
@@ -1144,17 +1144,17 @@ theorem lowerStmt_shape (ctx : LowerCtx) :
       unfold lowerStmt
       have h := lowerExpr_shape ctx cond
       let ctx1 := (lowerExpr ctx cond).2
-      have hT := lowerStmts_shape { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } thn
-      have hE := lowerStmts_shape { nextTemp := (lowerStmts { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } thn).nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } els
+      have hT := lowerStmts_shape { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } ra thn
+      have hE := lowerStmts_shape { nextTemp := (lowerStmts { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } thn ra).nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } ra els
       dsimp only at h hT hE ⊢
-      have hLeAll : ctx.nextTemp ≤ (lowerStmts { nextTemp := (lowerStmts { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } thn).nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } els).nextTemp :=
+      have hLeAll : ctx.nextTemp ≤ (lowerStmts { nextTemp := (lowerStmts { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } thn ra).nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] } els ra).nextTemp :=
         Nat.le_trans h.1 (Nat.le_trans hT.1 hE.1)
       refine ⟨by simp only [LowerCtx.emitFresh]; exact Nat.le_succ_of_le hLeAll, by simp [LowerCtx.emitFresh, h.2.1],
         fun x hx => by simpa [LowerCtx.emitFresh, h.2.2.1] using hx,
         fun x hx => Or.inl (by simpa [LowerCtx.emitFresh, h.2.2.1] using hx)⟩
   | .forLoop iv start count step body => by
       unfold lowerStmt
-      have hB := lowerStmts_shape { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] } body
+      have hB := lowerStmts_shape { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] } (stmtsReads body ++ ra) body
       dsimp only at hB ⊢
       exact ⟨by simp [LowerCtx.emitFresh]; omega, rfl, fun x hx => hx, fun x hx => Or.inl hx⟩
   | .exprStmt e => by
@@ -1177,17 +1177,17 @@ theorem lowerStmt_shape (ctx : LowerCtx) :
       unfold lowerStmt
       exact ⟨by simp [LowerCtx.emitFresh], rfl, fun x hx => hx, fun x hx => Or.inl hx⟩
 
-theorem lowerStmts_shape (ctx : LowerCtx) :
+theorem lowerStmts_shape (ctx : LowerCtx) (ra : List String) :
     ∀ (ss : List Stmt),
-      ctx.nextTemp ≤ (lowerStmts ctx ss).nextTemp ∧
-      (lowerStmts ctx ss).params = ctx.params ∧
-      (∀ x ∈ ctx.locals, x ∈ (lowerStmts ctx ss).locals) ∧
-      (∀ x ∈ (lowerStmts ctx ss).locals, x ∈ ctx.locals ∨ x ∈ declaredNamesStmts ss)
+      ctx.nextTemp ≤ (lowerStmts ctx ss ra).nextTemp ∧
+      (lowerStmts ctx ss ra).params = ctx.params ∧
+      (∀ x ∈ ctx.locals, x ∈ (lowerStmts ctx ss ra).locals) ∧
+      (∀ x ∈ (lowerStmts ctx ss ra).locals, x ∈ ctx.locals ∨ x ∈ declaredNamesStmts ss)
   | [] => ⟨Nat.le_refl _, rfl, fun _ h => h, fun _ h => Or.inl h⟩
   | st :: rest => by
       unfold lowerStmts
-      have h1 := lowerStmt_shape ctx st
-      have h2 := lowerStmts_shape (lowerStmt ctx st) rest
+      have h1 := lowerStmt_shape ctx (stmtsReads rest ++ ra) st
+      have h2 := lowerStmts_shape (lowerStmt ctx st (stmtsReads rest ++ ra)) ra rest
       refine ⟨Nat.le_trans h1.1 h2.1, h2.2.1.trans h1.2.1,
         fun x hx => h2.2.2.1 x (h1.2.2.1 x hx), ?_⟩
       intro x hx
@@ -1563,7 +1563,7 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                 ⟨rfl, hPr1.trans hRef.propsEq, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h),
                  (evalBindingsPFuel_txCtx_eq _ (fuel + 1) anf anf1 _ hEv1).trans hRef.txCtxEq, (fun _ h => by cases h)⟩
               let mInit : LowerCtx := { nextTemp := 0, params := m.params.map (·.name), locals := [], bindings := [] }
-              have hBodySim := evalStmts_lowerStmts_eq c hWF fuel mInit (!m.isPublic) calleeAst calleeAnf m.body
+              have hBodySim := evalStmts_lowerStmts_eq c hWF fuel mInit (!m.isPublic) calleeAst calleeAnf m.body []
                 rfl hCalleeRef hBodyWF hPSafeM' (fun _ h => by cases h)
               have hLowerM : (lowerMethod m).body = (lowerStmts mInit m.body).bindings := rfl
               dsimp only
@@ -1923,13 +1923,14 @@ termination_by fuel _ _ _ es _ _ _ _ _ => (fuel, sizeOf es, 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = true) :
-    ∀ (fuel : Nat) (ctx : LowerCtx) (allowRet : Bool) (ast : ASTState) (anf : State) (st : Stmt),
+    ∀ (fuel : Nat) (ctx : LowerCtx) (allowRet : Bool) (ast : ASTState) (anf : State) (st : Stmt)
+      (ra : List String),
       ctx.bindings = [] →
       StateRefines ctx.params ctx.locals ast anf →
       checkStmtsWF c.methods allowRet ctx.params ctx.locals [st] = true →
       (∀ p ∈ ctx.params, isSafeUserName p = true) →
       (∀ x ∈ ctx.locals, isSafeUserName x = true) →
-      let ctx' := lowerStmt ctx st
+      let ctx' := lowerStmt ctx st ra
       match evalStmtFuel c.methods fuel ast st with
       | .error _ =>
           ∃ err, evalBindingsPFuel fuel (lowerContract c).methods anf ctx'.bindings = .error err
@@ -1943,7 +1944,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             (∀ v, retOpt = some v → ∃ lb, ctx'.bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v) ∧
             (retOpt = none → (∃ cond, st = .assert cond) →
               ∃ lb, ctx'.bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some (.vBool true))
-  | fuel, ctx, allowRet, ast, anf, .varDecl nm init, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .varDecl nm init, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true, Bool.not_eq_true'] at hS
       obtain ⟨⟨⟨⟨hNmSafe, hNotP⟩, hNotL⟩, hInitWF⟩, _⟩ := hS
       unfold lowerStmt evalStmtFuel
@@ -1995,7 +1996,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
           · intro x hxSafe hxND _
             simp only [declaredNamesStmt, List.mem_singleton] at hxND
             exact (lookupBinding_addBinding_ne anf1 v (Ne.symm hxND)).trans (hSf1 x hxSafe)
-  | fuel, ctx, allowRet, ast, anf, .assign nm val, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .assign nm val, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true, Bool.not_eq_true', List.contains_iff_mem] at hS
       obtain ⟨⟨⟨⟨hNmSafe, hInL⟩, hNotP⟩, hValWF⟩, _⟩ := hS
       unfold lowerStmt evalStmtFuel
@@ -2038,7 +2039,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
           · intro x hxSafe _ hxNA
             simp only [assignedNamesStmt, List.mem_singleton] at hxNA
             exact (lookupBinding_addBinding_ne anf1 v (Ne.symm hxNA)).trans (hSf1 x hxSafe)
-  | fuel, ctx, allowRet, ast, anf, .assert cond, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .assert cond, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true] at hS
       obtain ⟨hCondWF, _⟩ := hS
       unfold lowerStmt evalStmtFuel
@@ -2085,7 +2086,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                     exact (lookupBinding_addBinding_ne anf1 _ (tempName_ne_of_safe hxSafe)).trans (hSf1 x hxSafe)
                   · exact ⟨⟨tempName (lowerExpr ctx cond).2.nextTemp, .assert (lowerExpr ctx cond).1, none⟩,
                       List.getLast?_concat, lookupBinding_addBinding_self anf1 _ _⟩
-  | fuel, ctx, allowRet, ast, anf, .ifStmt cond thn els, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .ifStmt cond thn els, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true] at hS
       obtain ⟨⟨⟨hCondWF, hThnWF⟩, hElsWF⟩, _⟩ := hS
       unfold lowerStmt evalStmtFuel
@@ -2094,17 +2095,21 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
       dsimp only at hShC hIHc ⊢
       let cRef := (lowerExpr ctx cond).1
       let ctx1 := (lowerExpr ctx cond).2
-      let reassigned := (dedupStringsOrder [] (directAssignedNamesStmts thn ++ directAssignedNamesStmts els)).filter (ctx1.locals.contains ·)
+      let directLocals := (dedupStringsOrder [] (directAssignedNamesStmts thn ++ directAssignedNamesStmts els)).filter (ctx1.locals.contains ·)
+      let nestedLocals := (dedupStringsOrder directLocals (nestedAssignedNamesStmts false thn ++ nestedAssignedNamesStmts false els)).filter (fun nm => ctx1.locals.contains nm && ra.contains nm)
+      let reassigned := directLocals ++ nestedLocals
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let tCtx := lowerStmts tInit thn
+      let tCtx := lowerStmts tInit thn ra
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let eCtx := lowerStmts eInit els
-      have hShT := lowerStmts_shape tInit thn
-      have hShE := lowerStmts_shape eInit els
+      let eCtx := lowerStmts eInit els ra
+      have hShT := lowerStmts_shape tInit ra thn
+      have hShE := lowerStmts_shape eInit ra els
       have hReassMem : ∀ r ∈ reassigned, r ∈ ctx.locals := by
         intro r hr
-        simp only [reassigned, List.mem_filter, List.contains_iff_mem] at hr
-        rw [← hShC.2.2.1]; exact hr.2
+        simp only [reassigned, directLocals, nestedLocals, List.mem_append, List.mem_filter,
+          Bool.and_eq_true, List.contains_iff_mem] at hr
+        rw [← hShC.2.2.1]
+        rcases hr with ⟨_, hL⟩ | ⟨_, hL, _⟩ <;> exact hL
       cases hEvC : evalExprFuel c.methods fuel ast cond with
       | error eC =>
           rw [hEvC] at hIHc
@@ -2131,7 +2136,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
           | vBool b =>
               cases b with
               | true =>
-                  have hIHt := evalStmts_lowerStmts_eq c hWF fuel tInit false ast anf1 thn rfl hRef1
+                  have hIHt := evalStmts_lowerStmts_eq c hWF fuel tInit false ast anf1 thn ra rfl hRef1
                     (by rw [show tInit.params = ctx.params from hShC.2.1, show tInit.locals = ctx.locals from hShC.2.2.1]; exact hThnWF)
                     (by rw [show tInit.params = ctx.params from hShC.2.1]; exact hPS)
                     (by rw [show tInit.locals = ctx.locals from hShC.2.2.1]; exact hLS)
@@ -2218,7 +2223,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                         simp only [declaredNamesStmt, assignedNamesStmt, List.mem_append, not_or] at hxND hxNA
                         exact (lookupBinding_addBinding_ne anfT' resV (tempName_ne_of_safe hxSafe)).trans ((hSfT' x hxSafe).trans ((hSfT x hxSafe hxND.1 hxNA.1).trans (hSf1 x hxSafe)))
               | false =>
-                  have hIHe := evalStmts_lowerStmts_eq c hWF fuel eInit false ast anf1 els rfl hRef1
+                  have hIHe := evalStmts_lowerStmts_eq c hWF fuel eInit false ast anf1 els ra rfl hRef1
                     (by rw [show eInit.params = ctx.params from hShC.2.1, show eInit.locals = ctx.locals from hShC.2.2.1]; exact hElsWF)
                     (by rw [show eInit.params = ctx.params from hShC.2.1]; exact hPS)
                     (by rw [show eInit.locals = ctx.locals from hShC.2.2.1]; exact hLS)
@@ -2304,14 +2309,15 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       · intro x hxSafe hxND hxNA
                         simp only [declaredNamesStmt, assignedNamesStmt, List.mem_append, not_or] at hxND hxNA
                         exact (lookupBinding_addBinding_ne anfE' resV (tempName_ne_of_safe hxSafe)).trans ((hSfE' x hxSafe).trans ((hSfE x hxSafe hxND.2 hxNA.2).trans (hSf1 x hxSafe)))
-  | fuel, ctx, allowRet, ast, anf, .forLoop iv start count step body, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .forLoop iv start count step body, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true, Bool.not_eq_true'] at hS
       obtain ⟨⟨⟨⟨⟨hIvSafe, hIvNotP⟩, hIvNotL⟩, hIvNotDecl⟩, hBodyWF⟩, _⟩ := hS
       unfold lowerStmt evalStmtFuel
+      let bodyReads := stmtsReads body ++ ra
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      let bCtx := lowerStmts bInit body
-      have hShB := lowerStmts_shape bInit body
-      have hLoopIH := runForLoop_lowerLoop_eq c hWF fuel ctx iv body count ast anf start step
+      let bCtx := lowerStmts bInit body bodyReads
+      have hShB := lowerStmts_shape bInit bodyReads body
+      have hLoopIH := runForLoop_lowerLoop_eq c hWF fuel ctx iv body bodyReads count ast anf start step
         hRef hIvSafe (not_mem_of_contains_false hIvNotP) (not_mem_of_contains_false hIvNotL) hBodyWF hPS hLS
       cases hEvL : runForLoopFuel c.methods fuel iv body count ast start step with
       | error eL =>
@@ -2339,7 +2345,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
           · intro x hxSafe hxND hxNA
             simp only [declaredNamesStmt, assignedNamesStmt, List.mem_cons, not_or] at hxND hxNA
             exact (lookupBinding_addBinding_ne anfL _ (tempName_ne_of_safe hxSafe)).trans (hSfL x hxSafe hxND.2 hxNA)
-  | fuel, ctx, allowRet, ast, anf, .exprStmt e, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .exprStmt e, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true] at hS
       obtain ⟨hEWF, _⟩ := hS
       unfold lowerStmt evalStmtFuel
@@ -2358,7 +2364,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             hRef.noExtraLocal, hRef.localsBound,
             (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq,
             fun x hx => State.contains_eq_false_of_sublist (evalBindingsPFuel_shadowedIters_sublist _ fuel anf anf1 _ hAnf1) (hRef.shadowedNotLocal x hx)⟩
-  | fuel, ctx, allowRet, ast, anf, .rawScript bytes inA outA, hEmpty, hRef, _, _, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .rawScript bytes inA outA, ra, hEmpty, hRef, _, _, hLS => by
       unfold lowerStmt evalStmtFuel
       simp only [LowerCtx.emitFresh, hEmpty, List.nil_append]
       refine ⟨anf.addBinding (tempName ctx.nextTemp) (.vBytes bytes), ?_, ?_, ?_, ?_, (fun _ h => by cases h), (fun _ ⟨_, h⟩ => by cases h)⟩
@@ -2372,7 +2378,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
         exact lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_lt hk)
       · intro x hxSafe _ _
         exact lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_safe hxSafe)
-  | fuel, ctx, allowRet, ast, anf, .returnStmt e, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, .returnStmt e, ra, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true] at hS
       obtain ⟨_, hEWF⟩ := hS
       unfold lowerStmt evalStmtFuel
@@ -2422,17 +2428,18 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             · intro v' hv'; injection hv' with hEqV; subst hEqV
               exact ⟨⟨tempName (lowerExpr ctx e).2.nextTemp, .loadConst (.refAlias (lowerExpr ctx e).1), none⟩,
                 List.getLast?_concat, lookupBinding_addBinding_self anf1 _ v⟩
-termination_by fuel _ _ _ _ st _ _ _ _ _ => (fuel, sizeOf st, 1)
+termination_by fuel _ _ _ _ st _ _ _ _ _ _ => (fuel, sizeOf st, 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 theorem evalStmts_lowerStmts_eq (c : ContractAST) (hWF : checkContractASTWF c = true) :
-    ∀ (fuel : Nat) (ctx : LowerCtx) (allowRet : Bool) (ast : ASTState) (anf : State) (ss : List Stmt),
+    ∀ (fuel : Nat) (ctx : LowerCtx) (allowRet : Bool) (ast : ASTState) (anf : State) (ss : List Stmt)
+      (ra : List String),
       ctx.bindings = [] →
       StateRefines ctx.params ctx.locals ast anf →
       checkStmtsWF c.methods allowRet ctx.params ctx.locals ss = true →
       (∀ p ∈ ctx.params, isSafeUserName p = true) →
       (∀ x ∈ ctx.locals, isSafeUserName x = true) →
-      let ctx' := lowerStmts ctx ss
+      let ctx' := lowerStmts ctx ss ra
       match evalStmtsFuel c.methods fuel ast ss with
       | .error _ =>
           ∃ err, evalBindingsPFuel fuel (lowerContract c).methods anf ctx'.bindings = .error err
@@ -2446,20 +2453,21 @@ theorem evalStmts_lowerStmts_eq (c : ContractAST) (hWF : checkContractASTWF c = 
             (∀ v, retOpt = some v → ∃ lb, ctx'.bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v) ∧
             (retOpt = none → (∃ cond, ss.getLast? = some (.assert cond)) →
               ∃ lb, ctx'.bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some (.vBool true))
-  | fuel, ctx, allowRet, ast, anf, [], hEmpty, hRef, _, _, _ => by
+  | fuel, ctx, allowRet, ast, anf, [], ra, hEmpty, hRef, _, _, _ => by
       simp only [lowerStmts, evalStmtsFuel, hEmpty]
       exact ⟨anf, by rw [evalBindingsPFuel.eq_1], hRef, fun _ _ => rfl, fun _ _ _ _ => rfl,
         (fun _ h => by cases h), (fun _ ⟨_, h⟩ => by simp at h)⟩
-  | fuel, ctx, allowRet, ast, anf, [st], hEmpty, hRef, hS, hPS, hLS => by
-      have h1 := evalStmt_lowerStmt_eq c hWF fuel ctx allowRet ast anf st hEmpty hRef hS hPS hLS
+  | fuel, ctx, allowRet, ast, anf, [st], ra, hEmpty, hRef, hS, hPS, hLS => by
+      have h1 := evalStmt_lowerStmt_eq c hWF fuel ctx allowRet ast anf st (stmtsReads [] ++ ra) hEmpty hRef hS hPS hLS
       simp only [lowerStmts, evalStmtsFuel, declaredNamesStmts, assignedNamesStmts, List.append_nil,
         List.getLast?_singleton, Option.some.injEq] at h1 ⊢
       exact h1
-  | fuel, ctx, allowRet, ast, anf, st :: st2 :: rest, hEmpty, hRef, hS, hPS, hLS => by
+  | fuel, ctx, allowRet, ast, anf, st :: st2 :: rest, ra, hEmpty, hRef, hS, hPS, hLS => by
+      let raSt := stmtsReads (st2 :: rest) ++ ra
       have hSplit :
           checkStmtsWF c.methods false ctx.params ctx.locals [st] = true ∧
-          checkStmtsWF c.methods allowRet (lowerStmt ctx st).params (lowerStmt ctx st).locals (st2 :: rest) = true ∧
-          (∀ x ∈ (lowerStmt ctx st).locals, isSafeUserName x = true) := by
+          checkStmtsWF c.methods allowRet (lowerStmt ctx st raSt).params (lowerStmt ctx st raSt).locals (st2 :: rest) = true ∧
+          (∀ x ∈ (lowerStmt ctx st raSt).locals, isSafeUserName x = true) := by
         cases st with
         | returnStmt _ => simp [checkStmtsWF] at hS
         | varDecl nm init =>
@@ -2497,14 +2505,14 @@ theorem evalStmts_lowerStmts_eq (c : ContractAST) (hWF : checkContractASTWF c = 
             exact ⟨trivial, hS, hLS⟩
       obtain ⟨hS1, hS2, hLS1⟩ := hSplit
       unfold lowerStmts evalStmtsFuel
-      have hSh1 := lowerStmt_shape ctx st
-      let ctx1 := lowerStmt ctx st
+      have hSh1 := lowerStmt_shape ctx raSt st
+      let ctx1 := lowerStmt ctx st raSt
       let ctx1Nil : LowerCtx := { ctx1 with bindings := [] }
-      have hApp2 := lowerStmts_append ctx1Nil ctx1.bindings (st2 :: rest)
+      have hApp2 := lowerStmts_append ctx1Nil ctx1.bindings ra (st2 :: rest)
       have hCtx1Eq : { ctx1Nil with bindings := ctx1.bindings ++ ctx1Nil.bindings } = ctx1 :=
         LowerCtx.with_bindings_nil ctx1
       rw [hCtx1Eq] at hApp2
-      have hIH1 := evalStmt_lowerStmt_eq c hWF fuel ctx false ast anf st hEmpty hRef hS1 hPS hLS
+      have hIH1 := evalStmt_lowerStmt_eq c hWF fuel ctx false ast anf st raSt hEmpty hRef hS1 hPS hLS
       dsimp only [ctx1] at hSh1 hApp2 hIH1 ⊢
       cases hEv1 : evalStmtFuel c.methods fuel ast st with
       | error e1 =>
@@ -2516,7 +2524,7 @@ theorem evalStmts_lowerStmts_eq (c : ContractAST) (hWF : checkContractASTWF c = 
           rcases r1 with ⟨_, ast1⟩
           rw [hEv1] at hIH1
           obtain ⟨anf1, hAnf1, hRef1, hTmp1, hSf1, _, _⟩ := hIH1
-          have hIH2 := evalStmts_lowerStmts_eq c hWF fuel ctx1Nil allowRet ast1 anf1 (st2 :: rest)
+          have hIH2 := evalStmts_lowerStmts_eq c hWF fuel ctx1Nil allowRet ast1 anf1 (st2 :: rest) ra
             rfl hRef1 hS2 (by rw [show ctx1Nil.params = ctx.params from hSh1.2.1]; exact hPS) hLS1
           simp only [Bind.bind, Except.bind]
           cases hEv2 : evalStmtsFuel c.methods fuel ast1 (st2 :: rest) with
@@ -2547,12 +2555,12 @@ theorem evalStmts_lowerStmts_eq (c : ContractAST) (hWF : checkContractASTWF c = 
                 have hGL2 : (st2 :: rest).getLast? = some (.assert cond) := by simpa using hGL
                 obtain ⟨lb, hLb, hLbVal⟩ := hAss2 hNone ⟨cond, hGL2⟩
                 exact ⟨lb, by rw [hApp2.2.2.2]; exact getLast?_append_of_some _ _ lb hLb, hLbVal⟩
-termination_by fuel _ _ _ _ ss _ _ _ _ _ => (fuel, sizeOf ss, 1)
+termination_by fuel _ _ _ _ ss _ _ _ _ _ _ => (fuel, sizeOf ss, 1)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
 theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = true) :
-    ∀ (fuel : Nat) (ctx : LowerCtx) (iv : String) (body : List Stmt) (rem : Nat)
-      (ast : ASTState) (anf : State) (cur step : Int),
+    ∀ (fuel : Nat) (ctx : LowerCtx) (iv : String) (body : List Stmt) (bodyReads : List String)
+      (rem : Nat) (ast : ASTState) (anf : State) (cur step : Int),
       StateRefines ctx.params ctx.locals ast anf →
       isSafeUserName iv = true →
       iv ∉ ctx.params →
@@ -2561,7 +2569,7 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
       (∀ p ∈ ctx.params, isSafeUserName p = true) →
       (∀ x ∈ ctx.locals, isSafeUserName x = true) →
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      let bCtx := lowerStmts bInit body
+      let bCtx := lowerStmts bInit body bodyReads
       match runForLoopFuel c.methods fuel iv body rem ast cur step with
       | .error _ =>
           ∃ err, runLoopPFuel fuel (lowerContract c).methods rem bCtx.bindings iv anf cur step = .error err
@@ -2572,14 +2580,14 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
             (∀ k, k < ctx.nextTemp → anf'.lookupBinding (tempName k) = anf.lookupBinding (tempName k)) ∧
             (∀ x, isSafeUserName x = true → x ∉ declaredNamesStmts body → x ∉ assignedNamesStmts body →
               anf'.lookupBinding x = anf.lookupBinding x)
-  | fuel, ctx, iv, body, 0, ast, anf, cur, step, hRef, _, _, _, _, _, _ => by
+  | fuel, ctx, iv, body, bodyReads, 0, ast, anf, cur, step, hRef, _, _, _, _, _, _ => by
       simp only [runForLoopFuel]
       exact ⟨anf, by rw [runLoopPFuel.eq_1], hRef, fun _ _ => rfl, fun _ _ _ _ => rfl⟩
-  | fuel, ctx, iv, body, rem + 1, ast, anf, cur, step, hRef, hIvSafe, hIvNotP, hIvNotL, hBodyWF, hPS, hLS => by
+  | fuel, ctx, iv, body, bodyReads, rem + 1, ast, anf, cur, step, hRef, hIvSafe, hIvNotP, hIvNotL, hBodyWF, hPS, hLS => by
       unfold runForLoopFuel
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      let bCtx := lowerStmts bInit body
-      have hShB := lowerStmts_shape bInit body
+      let bCtx := lowerStmts bInit body bodyReads
+      have hShB := lowerStmts_shape bInit bodyReads body
       let astIn : ASTState := { ast with params := (iv, .vBigint cur) :: ast.params }
       let anfIn : State := anf.enterLoopIter iv cur
       have hRefIn : StateRefines (iv :: ctx.params) ctx.locals astIn anfIn :=
@@ -2591,7 +2599,7 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
       have hPS' : ∀ p ∈ iv :: ctx.params, isSafeUserName p = true := by
         intro p hp; simp only [List.mem_cons] at hp
         rcases hp with rfl | hp'; exact hIvSafe; exact hPS p hp'
-      have hIHB := evalStmts_lowerStmts_eq c hWF fuel bInit false astIn anfIn body rfl hRefIn hBodyWF hPS' hLS
+      have hIHB := evalStmts_lowerStmts_eq c hWF fuel bInit false astIn anfIn body bodyReads rfl hRefIn hBodyWF hPS' hLS
       cases hEvB : evalStmtsFuel c.methods fuel astIn body with
       | error eB =>
           rw [hEvB] at hIHB
@@ -2627,7 +2635,7 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
               have hne : x ≠ iv := fun h => hIvNotL (h ▸ hx)
               rw [State.shadowedIters_contains_exitLoopIter_ne anf1 iv x hne]
               exact hRef1.shadowedNotLocal x (hShB.2.2.1 x hx)
-          have hIHR := runForLoop_lowerLoop_eq c hWF fuel ctx iv body rem astNext anfNext (cur + step) step
+          have hIHR := runForLoop_lowerLoop_eq c hWF fuel ctx iv body bodyReads rem astNext anfNext (cur + step) step
             hRefNext hIvSafe hIvNotP hIvNotL hBodyWF hPS hLS
           simp only [Bind.bind, Except.bind]
           cases hEvR : runForLoopFuel c.methods fuel iv body rem astNext (cur + step) step with
@@ -2648,7 +2656,7 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
               change (do let sNext ← evalBindingsPFuel fuel (lowerContract c).methods anfIn bCtx.bindings
                          runLoopPFuel fuel (lowerContract c).methods rem bCtx.bindings iv (sNext.exitLoopIter iv) (cur + step) step) = _
               rw [hAnf1]; exact hAnf2
-termination_by fuel _ _ body rem _ _ _ _ _ _ _ _ _ _ _ => (fuel, sizeOf body, rem + 2)
+termination_by fuel _ _ body _ rem _ _ _ _ _ _ _ _ _ _ _ => (fuel, sizeOf body, rem + 2)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 end
 
@@ -2679,7 +2687,7 @@ theorem evalMethodAST_lowerContract_toOption_isSome_eq
   let initAst : ASTState := { params := initialAnf.params, props := initialAnf.props, locals := [], txCtx := initialAnf.txCtx }
   have hRef : StateRefines (m.params.map (·.name)) [] initAst initialAnf :=
     ⟨rfl, rfl, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h), rfl, (fun _ h => by cases h)⟩
-  have hSim := evalStmts_lowerStmts_eq c hWF fuel initCtx (!m.isPublic) initAst initialAnf m.body
+  have hSim := evalStmts_lowerStmts_eq c hWF fuel initCtx (!m.isPublic) initAst initialAnf m.body []
     rfl hRef hBodyWF hPSafe' (fun _ h => by cases h)
   unfold evalMethodAST lowerMethod
   cases hAst : evalStmtsFuel c.methods fuel initAst m.body with

@@ -557,16 +557,19 @@ def sqrtStateful (n : Int) : EvalResult (Option Value) :=
   else
     .ok (some (.vBigint (sqrtNewtonLoop n 256 n)))
 
-/-- 256-step unrolled Euclidean loop for `gcd`, matching `lowerGcd` (N-029). -/
-def gcdEuclidLoop : Nat → Int → Int → Int
-  | 0, x, _ => x
+/-- 256-step unrolled Euclidean loop for `gcd`, returning final `(x, y)` (N-029 / F-0049). -/
+def gcdEuclidLoop : Nat → Int → Int → Int × Int
+  | 0, x, y => (x, y)
   | k + 1, x, y =>
       if y ≠ 0 then gcdEuclidLoop k y (x % y)
       else gcdEuclidLoop k x y
 
-/-- Bounded 256-step `gcd(|a|, |b|)` matching `lowerGcd` and `interpreter.ts` (N-029). -/
+/-- Bounded 256-step `gcd(|a|, |b|)` matching `lowerGcd` and `interpreter.ts` (N-029 / F-0049):
+aborts when the 256-step Euclidean loop does not converge (`y ≠ 0`). -/
 def gcdStateful (a b : Int) : EvalResult (Option Value) :=
-  .ok (some (.vBigint (gcdEuclidLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs))))
+  let (x, y) := gcdEuclidLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
+  if y = 0 then .ok (some (.vBigint x))
+  else .error .assertFailed
 
 /-- Exact `⌊log2(n)⌋` for `n > 0`; errors for `n ≤ 0` (N-103). -/
 def log2Stateful (n : Int) : EvalResult (Option Value) :=

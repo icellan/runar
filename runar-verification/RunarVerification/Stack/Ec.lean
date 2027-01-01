@@ -949,9 +949,20 @@ def emitEcModReduce : List StackOp :=
   , .swap
   , .opcode "OP_MOD" ]
 
-/-- `ecEncodeCompressed`: 64-byte point → 33-byte compressed pubkey (CL-BUG-095). -/
+/-- F-0044: gate the Point on TOS (aborting form): 64 bytes, `x < p` and `y < p`.
+Checks a copy so the point stays in place for the caller. Mirrors TS `emitPointCanonVerify`. -/
+def emitPointCanonVerify : List StackOp :=
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := t.copyToTop "_pt" "_pcv"
+  let t := decomposePoint t "_pcv" "_pcv_x" "_pcv_y"
+  let t := emitCoordCanonVerify t "_pcv_x" "_pcv_y"
+  let t := t.drop
+  let t := t.drop
+  t.ops.toList
+
+/-- `ecEncodeCompressed`: 64-byte point → 33-byte compressed pubkey (CL-BUG-095, F-0044). -/
 def emitEcEncodeCompressed : List StackOp :=
-  emitPointLenVerify 64 ++
+  emitPointCanonVerify ++
   [ .push (.bigint 32)
   , .opcode "OP_SPLIT"
   -- Stack: [x_bytes, y_bytes]
@@ -1001,28 +1012,22 @@ def emitEcMakePoint : List StackOp :=
   ++ [ .swap
      , .opcode "OP_CAT" ]
 
-/-- `ecPointX`: extract x-coordinate (Int) from Point (CL-BUG-095). -/
+/-- `ecPointX`: extract x-coordinate (Int) from Point (CL-BUG-095, F-0044). -/
 def emitEcPointX : List StackOp :=
-  emitPointLenVerify 64
-  ++ [ .push (.bigint 32)
-     , .opcode "OP_SPLIT"
-     , .drop ]
-  ++ emitReverse32Ops
-  ++ [ .push (.bytes (ByteArray.mk #[0x00]))
-     , .opcode "OP_CAT"
-     , .opcode "OP_BIN2NUM" ]
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := decomposePoint t "_pt" "_x" "_y"
+  let t := emitCoordCanonVerify t "_x" "_y"
+  let t := t.drop
+  t.ops.toList
 
-/-- `ecPointY`: extract y-coordinate (Int) from Point (CL-BUG-095). -/
+/-- `ecPointY`: extract y-coordinate (Int) from Point (CL-BUG-095, F-0044). -/
 def emitEcPointY : List StackOp :=
-  emitPointLenVerify 64
-  ++ [ .push (.bigint 32)
-     , .opcode "OP_SPLIT"
-     , .swap
-     , .drop ]
-  ++ emitReverse32Ops
-  ++ [ .push (.bytes (ByteArray.mk #[0x00]))
-     , .opcode "OP_CAT"
-     , .opcode "OP_BIN2NUM" ]
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := decomposePoint t "_pt" "_x" "_y"
+  let t := emitCoordCanonVerify t "_x" "_y"
+  let t := t.swap
+  let t := t.drop
+  t.ops.toList
 
 end Ec
 end RunarVerification.Stack

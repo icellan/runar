@@ -1169,12 +1169,35 @@ theorem noFlatIfTokens_shaEmitCompress : noFlatIfTokens shaEmitCompress = true :
 
 /-! ## Structured `shaEmitFinalize` (`shaEmitFinalizeStructured`) -/
 
+/-- F-0389 alignment guard in `shaEmitFinalize`: verifies
+`msgBitLen - 8 * len(remaining) >= 0` and `(msgBitLen - 8 * len(remaining)) % 512 == 0`. -/
+def shaFinAlignGuard : List StackOp :=
+  [ .dup
+  , .push (.bytes (ByteArray.mk #[0x00]))
+  , shaOpc "OP_CAT"
+  , shaOpc "OP_BIN2NUM"
+  , .pickStruct 2
+  , shaOpc "OP_SIZE"
+  , shaOpc "OP_NIP"
+  , shaPushI 8
+  , shaOpc "OP_MUL"
+  , shaOpc "OP_SUB"
+  , .dup
+  , shaPushI 0
+  , shaOpc "OP_GREATERTHANOREQUAL"
+  , shaOpc "OP_VERIFY"
+  , shaPushI 512
+  , shaOpc "OP_MOD"
+  , shaOpc "OP_NOT"
+  , shaOpc "OP_VERIFY" ]
+
 /-- Prefix of `shaEmitFinalize` before `OP_IF`. -/
 def shaFinPrefix : List StackOp :=
   [ shaPushI 9, shaOpc "OP_NUM2BIN"
   , shaPushI 8, shaOpc "OP_SPLIT"
-  , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY"
-  , shaPushI 4, shaOpc "OP_SPLIT" ]
+  , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY" ]
+  ++ shaFinAlignGuard
+  ++ [ shaPushI 4, shaOpc "OP_SPLIT" ]
   ++ shaReverseBytes4
   ++ [.swap]
   ++ shaReverseBytes4
@@ -1209,11 +1232,15 @@ def shaEmitFinalizeStructured : List StackOp :=
 
 theorem shaEmitFinalize_eq_structured :
     shaEmitFinalize = shaEmitFinalizeStructured := by
-  simp [shaEmitFinalize, shaEmitFinalizeStructured, shaFinPrefix, shaFinThen, shaFinElse,
-    shaOpc, List.append_assoc]
+  simp [shaEmitFinalize, shaEmitFinalizeStructured, shaFinPrefix, shaFinAlignGuard,
+    shaFinThen, shaFinElse, shaOpc, List.append_assoc]
+
+theorem noFlatIfTokens_shaFinAlignGuard : noFlatIfTokens shaFinAlignGuard = true := by
+  simp [shaFinAlignGuard, shaPushI, shaOpc, noFlatIfTokens]
 
 theorem noFlatIfTokens_shaFinPrefix : noFlatIfTokens shaFinPrefix = true := by
-  simp [shaFinPrefix, noFlatIfTokens_append, noFlatIfTokens_shaReverseBytes4, shaPushI, shaOpc, noFlatIfTokens]
+  simp [shaFinPrefix, noFlatIfTokens_append, noFlatIfTokens_shaFinAlignGuard,
+    noFlatIfTokens_shaReverseBytes4, shaPushI, shaOpc, noFlatIfTokens]
 
 theorem noFlatIfTokens_shaFinThen : noFlatIfTokens shaFinThen = true := by
   simp [shaFinThen, noFlatIfTokens_shaCompressOps, shaPushI, shaOpc, noFlatIfTokens]
@@ -1228,9 +1255,162 @@ theorem noFlatIfTokens_shaEmitFinalize : noFlatIfTokens shaEmitFinalize = true :
 
 /-! ## Operational simulation of `shaEmitFinalizeStructured` -/
 
+private theorem u32_byte_toNat_sha (w s : UInt32) (hs : s.toNat < 32) :
+    ((w >>> s) &&& 0xff).toUInt8.toNat = (w.toNat / 2 ^ s.toNat) % 256 := by
+  have h0 : ∀ x : UInt32, (x &&& 0xff).toUInt8.toNat = x.toNat % 256 := by
+    intro x
+    simp only [UInt32.toUInt8, UInt8.toNat, UInt32.toNat_and, UInt8.ofNat, BitVec.toNat_ofNat]
+    have hff : (0xff : UInt32).toNat = 2 ^ 8 - 1 := rfl
+    rw [hff, Nat.and_two_pow_sub_one_eq_mod, Nat.mod_mod]
+  rw [h0, UInt32.toNat_shiftRight, Nat.mod_eq_of_lt hs, Nat.shiftRight_eq_div_pow]
+
+private theorem decodeMinimalLE_u64LE_zero (n : Nat) (hn : n < 2 ^ 64) :
+    decodeMinimalLE
+      (u32ToLE (UInt32.ofNat n) ++ u32ToLE (UInt32.ofNat (n / 2 ^ 32)) ++ ByteArray.mk #[0x00]) =
+      Int.ofNat n := by
+  let w0 : UInt32 := UInt32.ofNat n
+  let w1 : UInt32 := UInt32.ofNat (n / 2 ^ 32)
+  change decodeMinimalLE (u32ToLE w0 ++ u32ToLE w1 ++ ByteArray.mk #[0x00]) = Int.ofNat n
+  unfold u32ToLE
+  rw [byteArray_cat_bytes, byteArray_cat_bytes]
+  simp only [decodeMinimalLE, ba_toList_mk, List.cons_append, List.nil_append,
+    List.reverse_cons, List.reverse_nil]
+  change Int.ofNat (decodeMagnitudeLE
+    [ (w0 &&& 0xff).toUInt8
+    , ((w0 >>> 8) &&& 0xff).toUInt8
+    , ((w0 >>> 16) &&& 0xff).toUInt8
+    , ((w0 >>> 24) &&& 0xff).toUInt8
+    , (w1 &&& 0xff).toUInt8
+    , ((w1 >>> 8) &&& 0xff).toUInt8
+    , ((w1 >>> 16) &&& 0xff).toUInt8
+    , ((w1 >>> 24) &&& 0xff).toUInt8
+    , 0 ]) = Int.ofNat n
+  congr 1
+  simp only [decodeMagnitudeLE]
+  have hw0 : w0.toNat = n % 2 ^ 32 := by
+    simp [w0]
+  have hw1 : w1.toNat = n / 2 ^ 32 := by
+    simp only [w1]
+    exact Nat.mod_eq_of_lt (by omega)
+  have h00 : (w0 &&& 0xff).toUInt8.toNat = w0.toNat % 256 := by
+    simpa using u32_byte_toNat_sha w0 0 (by decide)
+  have h01 : ((w0 >>> 8) &&& 0xff).toUInt8.toNat = (w0.toNat / 256) % 256 := by
+    simpa using u32_byte_toNat_sha w0 8 (by decide)
+  have h02 : ((w0 >>> 16) &&& 0xff).toUInt8.toNat = (w0.toNat / 65536) % 256 := by
+    simpa using u32_byte_toNat_sha w0 16 (by decide)
+  have h03 : ((w0 >>> 24) &&& 0xff).toUInt8.toNat = (w0.toNat / 16777216) % 256 := by
+    simpa using u32_byte_toNat_sha w0 24 (by decide)
+  have h10 : (w1 &&& 0xff).toUInt8.toNat = w1.toNat % 256 := by
+    simpa using u32_byte_toNat_sha w1 0 (by decide)
+  have h11 : ((w1 >>> 8) &&& 0xff).toUInt8.toNat = (w1.toNat / 256) % 256 := by
+    simpa using u32_byte_toNat_sha w1 8 (by decide)
+  have h12 : ((w1 >>> 16) &&& 0xff).toUInt8.toNat = (w1.toNat / 65536) % 256 := by
+    simpa using u32_byte_toNat_sha w1 16 (by decide)
+  have h13 : ((w1 >>> 24) &&& 0xff).toUInt8.toNat = (w1.toNat / 16777216) % 256 := by
+    simpa using u32_byte_toNat_sha w1 24 (by decide)
+  rw [h00, h01, h02, h03, h10, h11, h12, h13]
+  have h0z : (0 : UInt8).toNat = 0 := rfl
+  rw [h0z]
+  have hw0Lt : w0.toNat < 2 ^ 32 := w0.toBitVec.isLt
+  have hw1Lt : w1.toNat < 2 ^ 32 := w1.toBitVec.isLt
+  have hHi : w1.toNat % 256 + 256 * ((w1.toNat / 256) % 256 +
+      256 * ((w1.toNat / 65536) % 256 + 256 * ((w1.toNat / 16777216) % 256 + 256 * (0 + 256 * 0)))) =
+      w1.toNat := by omega
+  have hLo : w0.toNat % 256 + 256 * ((w0.toNat / 256) % 256 +
+      256 * ((w0.toNat / 65536) % 256 + 256 * ((w0.toNat / 16777216) % 256 + 256 * w1.toNat))) =
+      w0.toNat + 4294967296 * w1.toNat := by omega
+  rw [hHi, hLo, hw0, hw1]
+  omega
+
+private theorem runOps_shaFinAlignGuard_valid (s : StackState) (rem : ByteArray) (bits : Int)
+    (rest : List Value)
+    (hBitsLo : 0 ≤ bits) (hBitsHi : bits < 2 ^ 64)
+    (hAlign : Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0)
+    (hStk : s.stack =
+      .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+      .vBytes rem :: rest) :
+    runOps shaFinAlignGuard s = .ok s := by
+  cases s with | mk stk alt o p pre =>
+  simp only at hStk; subst hStk
+  have hBitsEq : Int.ofNat bits.toNat = bits := by rw [Int.ofNat_eq_natCast]; omega
+  have hDec : decodeMinimalLE
+      (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32)) ++
+        ByteArray.mk #[0x00]) = bits := by
+    rw [decodeMinimalLE_u64LE_zero bits.toNat (by omega), hBitsEq]
+  have hMulEq : (rem.size : Int) * 8 = Int.ofNat (8 * rem.size) := by
+    rw [Int.ofNat_eq_natCast, Int.natCast_mul]; omega
+  have hDiffNonNeg : 0 ≤ bits - Int.ofNat (8 * rem.size) := by omega
+  have hDiffGte : decide (bits - Int.ofNat (8 * rem.size) ≥ 0) = true := by
+    simp only [decide_eq_true_eq]; omega
+  have hTmod : Int.tmod (bits - Int.ofNat (8 * rem.size)) 512 = 0 := by
+    rw [Int.tmod_eq_emod_of_nonneg hDiffNonNeg]
+    exact hAlign.2
+  have hPick : applyPickStruct
+      { stack := .vBigint bits ::
+          .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+          .vBytes rem :: rest,
+        altstack := alt, outputs := o, props := p, preimage := pre } 2 =
+      .ok { stack := .vBytes rem :: .vBigint bits ::
+              .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+              .vBytes rem :: rest,
+            altstack := alt, outputs := o, props := p, preimage := pre } := by
+    unfold applyPickStruct; simp [StackState.push]
+  simp only [shaFinAlignGuard, shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applyDup, applyNip,
+    liftBytesBin, liftIntBinNum, popN, StackState.pop?, StackState.push,
+    asBytesNum?, asBytes?, asNum?, asInt?, asBool?, hDec, hPick, hMulEq, hDiffGte, hTmod]
+  rfl
+
+private theorem runOps_shaFinAlignGuard_abort (s : StackState) (rem : ByteArray) (bits : Int)
+    (rest : List Value)
+    (hBitsLo : 0 ≤ bits) (hBitsHi : bits < 2 ^ 64)
+    (hBadAlign : ¬ (Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0))
+    (hStk : s.stack =
+      .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+      .vBytes rem :: rest) :
+    runOps shaFinAlignGuard s = .error .assertFailed := by
+  cases s with | mk stk alt o p pre =>
+  simp only at hStk; subst hStk
+  have hBitsEq : Int.ofNat bits.toNat = bits := by rw [Int.ofNat_eq_natCast]; omega
+  have hDec : decodeMinimalLE
+      (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32)) ++
+        ByteArray.mk #[0x00]) = bits := by
+    rw [decodeMinimalLE_u64LE_zero bits.toNat (by omega), hBitsEq]
+  have hMulEq : (rem.size : Int) * 8 = Int.ofNat (8 * rem.size) := by
+    rw [Int.ofNat_eq_natCast, Int.natCast_mul]; omega
+  have hPick : applyPickStruct
+      { stack := .vBigint bits ::
+          .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+          .vBytes rem :: rest,
+        altstack := alt, outputs := o, props := p, preimage := pre } 2 =
+      .ok { stack := .vBytes rem :: .vBigint bits ::
+              .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++ u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+              .vBytes rem :: rest,
+            altstack := alt, outputs := o, props := p, preimage := pre } := by
+    unfold applyPickStruct; simp [StackState.push]
+  by_cases hGe : Int.ofNat (8 * rem.size) ≤ bits
+  · have hDiffNonNeg : 0 ≤ bits - Int.ofNat (8 * rem.size) := by omega
+    have hDiffGte : decide (bits - Int.ofNat (8 * rem.size) ≥ 0) = true := by
+      simp only [decide_eq_true_eq]; omega
+    have hModNe : (bits - Int.ofNat (8 * rem.size)) % 512 ≠ 0 := fun h => hBadAlign ⟨hGe, h⟩
+    have hTmodNe : Int.tmod (bits - Int.ofNat (8 * rem.size)) 512 ≠ 0 := by
+      rw [Int.tmod_eq_emod_of_nonneg hDiffNonNeg]; exact hModNe
+    have hDecT : decide (Int.tmod (bits - Int.ofNat (8 * rem.size)) 512 ≠ 0) = true :=
+      decide_eq_true hTmodNe
+    have h512 : ((512 : Int) == 0) = false := by decide
+    simp only [shaFinAlignGuard, shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applyDup, applyNip,
+      liftBytesBin, liftIntBinNum, popN, StackState.pop?, StackState.push,
+      asBytesNum?, asBytes?, asNum?, asInt?, asBool?, hDec, hPick, hMulEq, hDiffGte, h512,
+      Bool.false_eq_true, ↓reduceIte, hDecT, Bool.not_true]
+  · have hDiffGte : decide (bits - Int.ofNat (8 * rem.size) ≥ 0) = false := by
+      simp only [decide_eq_false_iff_not]; omega
+    simp only [shaFinAlignGuard, shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applyDup, applyNip,
+      liftBytesBin, liftIntBinNum, popN, StackState.pop?, StackState.push,
+      asBytesNum?, asBytes?, asNum?, asInt?, asBool?, hDec, hPick, hMulEq, hDiffGte]
+
 private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArray) (bits : Int)
     (rest : List Value)
     (hSt : state.size = 32) (hBitsLo : 0 ≤ bits) (hBitsHi : bits < 2 ^ 64)
+    (hAlign : Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0)
     (hStk : s.stack = .vBigint bits :: .vBytes rem :: .vBytes state :: rest) :
     let withMarker := rem ++ ByteArray.mk #[0x80]
     runOps shaFinPrefix s =
@@ -1245,16 +1425,15 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
   have hBitsNatLt : bits.toNat < 2 ^ 64 := by omega
   unfold shaFinPrefix
   repeat rw [runOps_append]
-  -- Step 1a: push 9, NUM2BIN, push 8, SPLIT, push #[0x00], EQUALVERIFY, push 4, SPLIT
+  -- Step 1a: push 9, NUM2BIN, push 8, SPLIT, push #[0x00], EQUALVERIFY
   have hS1a :
       runOps [ shaPushI 9, shaOpc "OP_NUM2BIN"
              , shaPushI 8, shaOpc "OP_SPLIT"
-             , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY"
-             , shaPushI 4, shaOpc "OP_SPLIT" ]
+             , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY" ]
         { stack := .vBigint bits :: .vBytes rem :: .vBytes state :: rest,
           altstack := alt, outputs := o, props := p, preimage := pre } =
-      .ok { stack := .vBytes (u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
-                     .vBytes (u32ToLE (UInt32.ofNat bits.toNat)) ::
+      .ok { stack := .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++
+                              u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
                      .vBytes rem :: .vBytes state :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     rw [hBitsEq]
@@ -1262,8 +1441,6 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
     have h9ToNat : (9 : Int).toNat = 9 := rfl
     have h8NotNeg : ¬ ((8 : Int) < 0) := by decide
     have h8ToNat : (8 : Int).toNat = 8 := rfl
-    have h4NotNeg : ¬ ((4 : Int) < 0) := by decide
-    have h4ToNat : (4 : Int).toNat = 4 := rfl
     have hEnc9 := num2binEncode?_9_u64 bits.toNat hBitsNatLt
     let lo := u32ToLE (UInt32.ofNat bits.toNat)
     let hi := u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))
@@ -1274,18 +1451,41 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
       simpa [hSz8] using byteArray_append_extract_left (lo ++ hi) (ByteArray.mk #[0x00])
     have hExt8R : (lo ++ hi ++ ByteArray.mk #[0x00]).extract 8 9 = ByteArray.mk #[0x00] := by
       simpa [hSz8, hSz9] using byteArray_append_extract_right (lo ++ hi) (ByteArray.mk #[0x00])
+    dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R
+    simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
+      asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
+      h9NotNeg, h8NotNeg, ↓reduceIte, h9ToNat, h8ToNat, hEnc9,
+      hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true]
+    rfl
+  rw [hS1a]; simp only []
+  -- Step 1b: F-0389 alignment guard
+  rw [runOps_shaFinAlignGuard_valid _ rem bits (.vBytes state :: rest) hBitsLo hBitsHi hAlign rfl]
+  simp only []
+  -- Step 1c: push 4, OP_SPLIT
+  have hS1c :
+      runOps [ shaPushI 4, shaOpc "OP_SPLIT" ]
+        { stack := .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++
+                            u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+                   .vBytes rem :: .vBytes state :: rest,
+          altstack := alt, outputs := o, props := p, preimage := pre } =
+      .ok { stack := .vBytes (u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+                     .vBytes (u32ToLE (UInt32.ofNat bits.toNat)) ::
+                     .vBytes rem :: .vBytes state :: rest,
+            altstack := alt, outputs := o, props := p, preimage := pre } := by
+    have h4NotNeg : ¬ ((4 : Int) < 0) := by decide
+    have h4ToNat : (4 : Int).toNat = 4 := rfl
+    let lo := u32ToLE (UInt32.ofNat bits.toNat)
+    let hi := u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))
+    have hSz8 : (lo ++ hi).size = 8 := by simp [ByteArray.size_append, lo, hi, u32ToLE_size]
     have hExt4L : (lo ++ hi).extract 0 4 = lo := by
       simpa [u32ToLE_size] using byteArray_append_extract_left lo hi
     have hExt4R : (lo ++ hi).extract 4 8 = hi := by
       simpa [u32ToLE_size, hSz8] using byteArray_append_extract_right lo hi
-    dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R hExt4L hExt4R
+    dsimp only [lo, hi] at hSz8 hExt4L hExt4R
     simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
       asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
-      h9NotNeg, h8NotNeg, h4NotNeg, ↓reduceIte, h9ToNat, h8ToNat, h4ToNat, hEnc9,
-      hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true, hSz8,
-      show ¬ (4 > 8) by omega, hExt4L, hExt4R]
-    rfl
-  rw [hS1a]; simp only []
+      h4NotNeg, ↓reduceIte, h4ToNat, hSz8, show ¬ (4 > 8) by omega, hExt4L, hExt4R]
+  rw [hS1c]; simp only []
   -- reverseBytes4, swap, reverseBytes4, CAT, TOALT
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ (UInt32.ofNat (bits.toNat / 2 ^ 32))
         (.vBytes (u32ToLE (UInt32.ofNat bits.toNat)) :: .vBytes rem :: .vBytes state :: rest) rfl]
@@ -1320,12 +1520,13 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
 theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
     (state rem : ByteArray) (bits : Int) (rest : List Value)
     (hSt : state.size = 32) (hRem : rem.size ≤ 119) (hBitsLo : 0 ≤ bits) (hBitsHi : bits < 2 ^ 64)
+    (hAlign : Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0)
     (hStk : s.stack = .vBigint bits :: .vBytes rem :: .vBytes state :: rest) :
     runOps shaEmitFinalizeStructured s =
       .ok { s with stack := .vBytes (ANF.Eval.Crypto.sha256Finalize state rem bits) :: rest } := by
   unfold shaEmitFinalizeStructured
   rw [runOps_append]
-  rw [runOps_shaFinPrefix_valid s state rem bits rest hSt hBitsLo hBitsHi hStk]
+  rw [runOps_shaFinPrefix_valid s state rem bits rest hSt hBitsLo hBitsHi hAlign hStk]
   simp only []
   let withMarker := rem ++ ByteArray.mk #[0x80]
   have hWmSize : withMarker.size = rem.size + 1 := by
@@ -1425,42 +1626,135 @@ theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
 
 theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
     (state rem : ByteArray) (bits : Int) (rest : List Value)
-    (hBad : ¬ (state.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64))
+    (hBad : ¬ (state.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64 ∧
+               Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0))
     (hStk : s.stack = .vBigint bits :: .vBytes rem :: .vBytes state :: rest) :
     ∃ e, runOps shaEmitFinalizeStructured s = .error e := by
   cases s with | mk stk alt o p pre =>
   simp only at hStk; subst hStk
   unfold shaEmitFinalizeStructured
   by_cases hBits : 0 ≤ bits ∧ bits < 2 ^ 64
-  · by_cases hSt : state.size = 32
-    · -- Must have rem.size > 119 → takes 2-block else branch → 120 - (rem.size + 1) < 0 → OP_NUM2BIN errors!
-      have hRemGt : rem.size > 119 := by omega
-      rw [runOps_append]
-      rw [runOps_shaFinPrefix_valid _ state rem bits rest hSt hBits.1 hBits.2 rfl]
-      simp only []
-      let withMarker := rem ++ ByteArray.mk #[0x80]
-      have hWmSize : withMarker.size = rem.size + 1 := by simp [withMarker, ByteArray.size_append, ba_size_mk]
-      have hCond : decide (Int.ofNat withMarker.size < 57) = false := by simp; omega
-      rw [hCond]
-      rw [runOps_ifOp_false shaFinThen shaFinElse _ _ rfl]
-      unfold shaFinElse
-      rw [runOps_append, runOps_append, runOps_append]
-      have hFail :
-          runOps [ shaPushI 120, .swap, shaOpc "OP_SUB"
-                 , shaPushI 0, .swap, shaOpc "OP_NUM2BIN"
-                 , shaOpc "OP_CAT"
-                 , shaOpc "OP_FROMALTSTACK", shaOpc "OP_CAT"
-                 , shaPushI 64, shaOpc "OP_SPLIT", shaOpc "OP_TOALTSTACK" ]
-            { stack := .vBigint (Int.ofNat withMarker.size) :: .vBytes withMarker :: .vBytes state :: rest,
-              altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } =
-          .error (.typeError "OP_NUM2BIN expects non-negative size") := by
-        simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applySwap, liftIntBinNum, popN,
-          StackState.pop?, StackState.push, asNum?, asInt?]
-        have hNeg : (120 : Int) - (withMarker.size : Int) < 0 := by omega
-        simp [hNeg]
-      rw [hFail]
-      exact ⟨_, rfl⟩
-    · -- state.size ≠ 32: fails OP_EQUALVERIFY in shaFinPrefix
+  · by_cases hAlign : Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0
+    · by_cases hSt : state.size = 32
+      · -- Must have rem.size > 119 → takes 2-block else branch → 120 - (rem.size + 1) < 0 → OP_NUM2BIN errors!
+        have hRemGt : rem.size > 119 := by omega
+        rw [runOps_append]
+        rw [runOps_shaFinPrefix_valid _ state rem bits rest hSt hBits.1 hBits.2 hAlign rfl]
+        simp only []
+        let withMarker := rem ++ ByteArray.mk #[0x80]
+        have hWmSize : withMarker.size = rem.size + 1 := by simp [withMarker, ByteArray.size_append, ba_size_mk]
+        have hCond : decide (Int.ofNat withMarker.size < 57) = false := by simp; omega
+        rw [hCond]
+        rw [runOps_ifOp_false shaFinThen shaFinElse _ _ rfl]
+        unfold shaFinElse
+        rw [runOps_append, runOps_append, runOps_append]
+        have hFail :
+            runOps [ shaPushI 120, .swap, shaOpc "OP_SUB"
+                   , shaPushI 0, .swap, shaOpc "OP_NUM2BIN"
+                   , shaOpc "OP_CAT"
+                   , shaOpc "OP_FROMALTSTACK", shaOpc "OP_CAT"
+                   , shaPushI 64, shaOpc "OP_SPLIT", shaOpc "OP_TOALTSTACK" ]
+              { stack := .vBigint (Int.ofNat withMarker.size) :: .vBytes withMarker :: .vBytes state :: rest,
+                altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } =
+            .error (.typeError "OP_NUM2BIN expects non-negative size") := by
+          simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applySwap, liftIntBinNum, popN,
+            StackState.pop?, StackState.push, asNum?, asInt?]
+          have hNeg : (120 : Int) - (withMarker.size : Int) < 0 := by omega
+          simp [hNeg]
+        rw [hFail]
+        exact ⟨_, rfl⟩
+      · -- state.size ≠ 32: fails OP_EQUALVERIFY in shaFinPrefix
+        rw [runOps_append]
+        have hBitsEq : bits = Int.ofNat bits.toNat := by rw [Int.ofNat_eq_natCast]; omega
+        have hBitsNatLt : bits.toNat < 2 ^ 64 := by omega
+        have hFail : runOps shaFinPrefix
+            { stack := .vBigint bits :: .vBytes rem :: .vBytes state :: rest,
+              altstack := alt, outputs := o, props := p, preimage := pre } = .error .assertFailed := by
+          unfold shaFinPrefix
+          repeat rw [runOps_append]
+          have hS1a :
+              runOps [ shaPushI 9, shaOpc "OP_NUM2BIN", shaPushI 8, shaOpc "OP_SPLIT"
+                     , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY" ]
+                { stack := .vBigint bits :: .vBytes rem :: .vBytes state :: rest,
+                  altstack := alt, outputs := o, props := p, preimage := pre } =
+              .ok { stack := .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++
+                                      u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+                             .vBytes rem :: .vBytes state :: rest,
+                    altstack := alt, outputs := o, props := p, preimage := pre } := by
+            rw [hBitsEq]
+            have h9NotNeg : ¬ ((9 : Int) < 0) := by decide
+            have h9ToNat : (9 : Int).toNat = 9 := rfl
+            have h8NotNeg : ¬ ((8 : Int) < 0) := by decide
+            have h8ToNat : (8 : Int).toNat = 8 := rfl
+            have hEnc9 := num2binEncode?_9_u64 bits.toNat hBitsNatLt
+            let lo := u32ToLE (UInt32.ofNat bits.toNat)
+            let hi := u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))
+            have hSz9 : (lo ++ hi ++ ByteArray.mk #[0x00]).size = 9 := by
+              simp [ByteArray.size_append, lo, hi, u32ToLE_size, ba_size_mk]
+            have hSz8 : (lo ++ hi).size = 8 := by simp [ByteArray.size_append, lo, hi, u32ToLE_size]
+            have hExt8L : (lo ++ hi ++ ByteArray.mk #[0x00]).extract 0 8 = lo ++ hi := by
+              simpa [hSz8] using byteArray_append_extract_left (lo ++ hi) (ByteArray.mk #[0x00])
+            have hExt8R : (lo ++ hi ++ ByteArray.mk #[0x00]).extract 8 9 = ByteArray.mk #[0x00] := by
+              simpa [hSz8, hSz9] using byteArray_append_extract_right (lo ++ hi) (ByteArray.mk #[0x00])
+            dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R
+            simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
+              asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
+              h9NotNeg, h8NotNeg, ↓reduceIte, h9ToNat, h8ToNat, hEnc9,
+              hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true]
+            rfl
+          rw [hS1a]; simp only []
+          rw [runOps_shaFinAlignGuard_valid _ rem bits (.vBytes state :: rest) hBits.1 hBits.2 hAlign rfl]
+          simp only []
+          have hS1c :
+              runOps [ shaPushI 4, shaOpc "OP_SPLIT" ]
+                { stack := .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++
+                                    u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+                           .vBytes rem :: .vBytes state :: rest,
+                  altstack := alt, outputs := o, props := p, preimage := pre } =
+              .ok { stack := .vBytes (u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
+                             .vBytes (u32ToLE (UInt32.ofNat bits.toNat)) ::
+                             .vBytes rem :: .vBytes state :: rest,
+                    altstack := alt, outputs := o, props := p, preimage := pre } := by
+            have h4NotNeg : ¬ ((4 : Int) < 0) := by decide
+            have h4ToNat : (4 : Int).toNat = 4 := rfl
+            let lo := u32ToLE (UInt32.ofNat bits.toNat)
+            let hi := u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))
+            have hSz8 : (lo ++ hi).size = 8 := by simp [ByteArray.size_append, lo, hi, u32ToLE_size]
+            have hExt4L : (lo ++ hi).extract 0 4 = lo := by
+              simpa [u32ToLE_size] using byteArray_append_extract_left lo hi
+            have hExt4R : (lo ++ hi).extract 4 8 = hi := by
+              simpa [u32ToLE_size, hSz8] using byteArray_append_extract_right lo hi
+            dsimp only [lo, hi] at hSz8 hExt4L hExt4R
+            simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
+              asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
+              h4NotNeg, ↓reduceIte, h4ToNat, hSz8, show ¬ (4 > 8) by omega, hExt4L, hExt4R]
+          rw [hS1c]; simp only []
+          rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ (UInt32.ofNat (bits.toNat / 2 ^ 32)) _ rfl]
+          simp only []
+          rw [runOps_swap_1 _ _ _ (.vBytes rem :: .vBytes state :: rest) rfl]; simp only []
+          rw [runOps_reverseBytes4_le2be _ (UInt32.ofNat bits.toNat) _ rfl]
+          simp only []
+          have hCatAlt : runOps [shaOpc "OP_CAT", shaOpc "OP_TOALTSTACK"]
+              { stack := .vBytes (u32ToBE (UInt32.ofNat bits.toNat)) ::
+                         .vBytes (u32ToBE (UInt32.ofNat (bits.toNat / 2 ^ 32))) :: .vBytes rem :: .vBytes state :: rest,
+                altstack := alt, outputs := o, props := p, preimage := pre } =
+              .ok { stack := .vBytes rem :: .vBytes state :: rest,
+                    altstack := .vBytes (u64ToBE bits.toNat) :: alt,
+                    outputs := o, props := p, preimage := pre } := by
+            simp [shaOpc, runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.pop?, StackState.push,
+              asBytesNum?, asBytes?, u64ToBE]
+          rw [hCatAlt]; simp only []
+          have hStFail : runOps [.swap, shaOpc "OP_SIZE", shaPushI 32, shaOpc "OP_EQUALVERIFY", .swap]
+              { stack := .vBytes rem :: .vBytes state :: rest,
+                altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } =
+              .error .assertFailed := by
+            simp only [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, applySwap, popN, StackState.pop?, StackState.push,
+              asBytesNum?, asBytes?, asInt?]
+            have hNe : ¬ ((state.size : Int) = 32) := by omega
+            simp [hNe]
+          rw [hStFail]
+        rw [hFail]; exact ⟨.assertFailed, rfl⟩
+    · -- F-0389: alignment fails inside shaFinAlignGuard
       rw [runOps_append]
       have hBitsEq : bits = Int.ofNat bits.toNat := by rw [Int.ofNat_eq_natCast]; omega
       have hBitsNatLt : bits.toNat < 2 ^ 64 := by omega
@@ -1471,12 +1765,11 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
         repeat rw [runOps_append]
         have hS1a :
             runOps [ shaPushI 9, shaOpc "OP_NUM2BIN", shaPushI 8, shaOpc "OP_SPLIT"
-                   , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY"
-                   , shaPushI 4, shaOpc "OP_SPLIT" ]
+                   , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY" ]
               { stack := .vBigint bits :: .vBytes rem :: .vBytes state :: rest,
                 altstack := alt, outputs := o, props := p, preimage := pre } =
-            .ok { stack := .vBytes (u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
-                           .vBytes (u32ToLE (UInt32.ofNat bits.toNat)) ::
+            .ok { stack := .vBytes (u32ToLE (UInt32.ofNat bits.toNat) ++
+                                    u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))) ::
                            .vBytes rem :: .vBytes state :: rest,
                   altstack := alt, outputs := o, props := p, preimage := pre } := by
           rw [hBitsEq]
@@ -1484,8 +1777,6 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
           have h9ToNat : (9 : Int).toNat = 9 := rfl
           have h8NotNeg : ¬ ((8 : Int) < 0) := by decide
           have h8ToNat : (8 : Int).toNat = 8 := rfl
-          have h4NotNeg : ¬ ((4 : Int) < 0) := by decide
-          have h4ToNat : (4 : Int).toNat = 4 := rfl
           have hEnc9 := num2binEncode?_9_u64 bits.toNat hBitsNatLt
           let lo := u32ToLE (UInt32.ofNat bits.toNat)
           let hi := u32ToLE (UInt32.ofNat (bits.toNat / 2 ^ 32))
@@ -1496,42 +1787,14 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
             simpa [hSz8] using byteArray_append_extract_left (lo ++ hi) (ByteArray.mk #[0x00])
           have hExt8R : (lo ++ hi ++ ByteArray.mk #[0x00]).extract 8 9 = ByteArray.mk #[0x00] := by
             simpa [hSz8, hSz9] using byteArray_append_extract_right (lo ++ hi) (ByteArray.mk #[0x00])
-          have hExt4L : (lo ++ hi).extract 0 4 = lo := by
-            simpa [u32ToLE_size] using byteArray_append_extract_left lo hi
-          have hExt4R : (lo ++ hi).extract 4 8 = hi := by
-            simpa [u32ToLE_size, hSz8] using byteArray_append_extract_right lo hi
-          dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R hExt4L hExt4R
+          dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R
           simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
             asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
-            h9NotNeg, h8NotNeg, h4NotNeg, ↓reduceIte, h9ToNat, h8ToNat, h4ToNat, hEnc9,
-            hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true, hSz8,
-            show ¬ (4 > 8) by omega, hExt4L, hExt4R]
+            h9NotNeg, h8NotNeg, ↓reduceIte, h9ToNat, h8ToNat, hEnc9,
+            hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true]
           rfl
         rw [hS1a]; simp only []
-        rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ (UInt32.ofNat (bits.toNat / 2 ^ 32)) _ rfl]
-        simp only []
-        rw [runOps_swap_1 _ _ _ (.vBytes rem :: .vBytes state :: rest) rfl]; simp only []
-        rw [runOps_reverseBytes4_le2be _ (UInt32.ofNat bits.toNat) _ rfl]
-        simp only []
-        have hCatAlt : runOps [shaOpc "OP_CAT", shaOpc "OP_TOALTSTACK"]
-            { stack := .vBytes (u32ToBE (UInt32.ofNat bits.toNat)) ::
-                       .vBytes (u32ToBE (UInt32.ofNat (bits.toNat / 2 ^ 32))) :: .vBytes rem :: .vBytes state :: rest,
-              altstack := alt, outputs := o, props := p, preimage := pre } =
-            .ok { stack := .vBytes rem :: .vBytes state :: rest,
-                  altstack := .vBytes (u64ToBE bits.toNat) :: alt,
-                  outputs := o, props := p, preimage := pre } := by
-          simp [shaOpc, runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.pop?, StackState.push,
-            asBytesNum?, asBytes?, u64ToBE]
-        rw [hCatAlt]; simp only []
-        have hStFail : runOps [.swap, shaOpc "OP_SIZE", shaPushI 32, shaOpc "OP_EQUALVERIFY", .swap]
-            { stack := .vBytes rem :: .vBytes state :: rest,
-              altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } =
-            .error .assertFailed := by
-          simp only [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, applySwap, popN, StackState.pop?, StackState.push,
-            asBytesNum?, asBytes?, asInt?]
-          have hNe : ¬ ((state.size : Int) = 32) := by omega
-          simp [hNe]
-        rw [hStFail]
+        rw [runOps_shaFinAlignGuard_abort _ rem bits (.vBytes state :: rest) hBits.1 hBits.2 hAlign rfl]
       rw [hFail]; exact ⟨.assertFailed, rfl⟩
   · -- ¬(0 ≤ bits ∧ bits < 2^64): fails in Step 1 of shaFinPrefix
     rw [runOps_append]
@@ -1542,8 +1805,7 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
       repeat rw [runOps_append]
       have hStep1Fail : ∃ e,
           runOps [ shaPushI 9, shaOpc "OP_NUM2BIN", shaPushI 8, shaOpc "OP_SPLIT"
-                 , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY"
-                 , shaPushI 4, shaOpc "OP_SPLIT" ]
+                 , .push (.bytes (ByteArray.mk #[0x00])), shaOpc "OP_EQUALVERIFY" ]
             { stack := .vBigint bits :: .vBytes rem :: .vBytes state :: rest,
               altstack := alt, outputs := o, props := p, preimage := pre } = .error e := by
         have h9NotNeg : ¬ ((9 : Int) < 0) := by decide
@@ -1577,23 +1839,39 @@ theorem runOps_shaEmitFinalizeStructured_sim (s : StackState)
       (match v with | .vBytes _ => True | _ => False)) ∨
     (∃ e1 e2, ANF.Eval.callBuiltin? "sha256Finalize" [.vBytes state, .vBytes rem, .vBigint bits] = .error e1 ∧
       runOps shaEmitFinalizeStructured s = .error e2) := by
-  by_cases hOk : state.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64
+  by_cases hOk : state.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64 ∧
+                 Int.ofNat (8 * rem.size) ≤ bits ∧ (bits - Int.ofNat (8 * rem.size)) % 512 = 0
   · left
     refine ⟨.vBytes (ANF.Eval.Crypto.sha256Finalize state rem bits), ?_,
-            runOps_shaEmitFinalizeStructured_valid s state rem bits rest hOk.1 hOk.2.1 hOk.2.2.1 hOk.2.2.2 hStk,
+            runOps_shaEmitFinalizeStructured_valid s state rem bits rest
+              hOk.1 hOk.2.1 hOk.2.2.1 hOk.2.2.2.1 ⟨hOk.2.2.2.2.1, hOk.2.2.2.2.2⟩ hStk,
             trivial⟩
-    have hLt18 : bits < 18446744073709551616 := hOk.2.2.2
-    simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hOk.1, hOk.2.1, hOk.2.2.1, hLt18]; rfl
+    have hLt18 : bits < 18446744073709551616 := hOk.2.2.2.1
+    have h8 : Int.ofNat (8 * rem.size) = 8 * (rem.size : Int) := by
+      rw [Int.ofNat_eq_natCast, Int.natCast_mul]; rfl
+    have hA1 : 8 * (rem.size : Int) ≤ bits := h8 ▸ hOk.2.2.2.2.1
+    have hA2 : (bits - 8 * (rem.size : Int)) % 512 = 0 := h8 ▸ hOk.2.2.2.2.2
+    simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hOk.1, hOk.2.1, hOk.2.2.1, hLt18, hA1, hA2]
+    rfl
   · right
     obtain ⟨e2, hErr⟩ := runOps_shaEmitFinalizeStructured_abort s state rem bits rest hOk hStk
     refine ⟨.assertFailed, e2, ?_, hErr⟩
-    have hBad' : ¬ (state.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 18446744073709551616) := hOk
+    have h8 : Int.ofNat (8 * rem.size) = 8 * (rem.size : Int) := by
+      rw [Int.ofNat_eq_natCast, Int.natCast_mul]; rfl
+    have hBad' : ¬ (state.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 18446744073709551616 ∧
+                    8 * (rem.size : Int) ≤ bits ∧ (bits - 8 * (rem.size : Int)) % 512 = 0) := by
+      rw [← h8]; exact hOk
     simp only [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?]
     by_cases h1 : state.size = 32
     · by_cases h2 : rem.size ≤ 119
       · by_cases h3 : 0 ≤ bits
-        · have h4 : ¬ (bits < 18446744073709551616) := fun h => hBad' ⟨h1, h2, h3, h⟩
-          simp [h1, h2, h3, h4]
+        · by_cases h4 : bits < 18446744073709551616
+          · by_cases h5 : 8 * (rem.size : Int) ≤ bits
+            · have h6 : ¬ ((bits - 8 * (rem.size : Int)) % 512 = 0) :=
+                fun h => hBad' ⟨h1, h2, h3, h4, h5, h⟩
+              simp [h1, h2, h3, h4, h5, h6]
+            · simp [h1, h2, h3, h4, h5]
+          · simp [h1, h2, h3, h4]
         · simp [h1, h2, h3]
       · simp [h1, h2]
     · simp [h1]

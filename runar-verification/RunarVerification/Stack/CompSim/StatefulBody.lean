@@ -168,8 +168,8 @@ private theorem runOps_removeConsumedAtDepths_go_s {cp : ByteArray} {anf : ANF.E
       have hStepRun :
           runOps (if d = 0 then [.drop]
                   else if d = 1 then [.nip]
-                  else if d = 2 then [.opcode "OP_ROT", .drop]
-                  else [.push (.bigint (Int.ofNat d)), .opcode "OP_ROLL", .drop]) stk =
+                  else if d = 2 then [.rot, .drop]
+                  else [.roll d, .drop]) stk =
           .ok { stk with stack := v0 :: rest1 } := by
         cases d with
         | zero => omega
@@ -190,16 +190,12 @@ private theorem runOps_removeConsumedAtDepths_go_s {cp : ByteArray} {anf : ANF.E
                     simp only [hStk, List.eraseIdx_cons_succ, List.eraseIdx_cons_zero] at hEr1
                     injection hEr1 with _ hR1; subst hR1
                     cases stk; simp only at hStk; subst hStk
-                    simp [runOps, stepNonIf, runOpcode, applyRot, applyDrop]
+                    simp [runOps, stepNonIf, applyRot, applyDrop]
                 | succ d3 =>
                     have hNotLe : ¬(rest.length ≤ d3 + 2) := by simp at hLenStk; omega
                     have hErEq : (v0 :: rest).eraseIdx (d3 + 3) = v0 :: rest1 := by rw [← hStk, hEr1]
-                    have hNN : ¬((↑d3 + 1 + 1 + 1 : Int) < 0) := by omega
-                    have hTN : ((↑d3 + 1 + 1 + 1 : Int)).toNat = d3 + 3 := by omega
                     cases stk; simp only at hStk; subst hStk
-                    simp [runOps, stepNonIf, runOpcode, applyRoll, applyDrop,
-                      StackState.push, StackState.pop?, asNonNegativeNat?,
-                      asInt?, hNN, hTN, hNotLe, hErEq]
+                    simp [runOps, stepNonIf, applyRoll, applyDrop, hNotLe, hErEq]
       have hLenSm' : (sm.removeAtDepth d).length = sm.length - 1 := by
         rw [removeAtDepth_eq_eraseIdx, List.length_eraseIdx_of_lt hLt]
       have hInv1 : StatefulInv cp (sm.removeAtDepth d) (tags.eraseIdx d) anf
@@ -2700,7 +2696,7 @@ def checkStatefulMethodCallOut (st : SCheckState) (bn : String) (m : ANFMethod)
         untouched := stCalleeOut.untouched
         γB := (bn, retTy) :: st.γB
         γProp := γPropOut
-        localBindings := m.body.map (·.name) }
+        localBindings := st.localBindings }
     else none
   else
     let baseTags := calleeTopToCallerTags tagsTop ++ tagsTail
@@ -2710,7 +2706,7 @@ def checkStatefulMethodCallOut (st : SCheckState) (bn : String) (m : ANFMethod)
       untouched := stCalleeOut.untouched
       γB := (bn, retTy) :: st.γB
       γProp := γPropOut
-      localBindings := m.body.map (·.name) }
+      localBindings := st.localBindings }
 
 /-- Post-body tail/property/preimage guard for stateful private `.methodCall`. -/
 def checkStatefulMethodCallGuard (progMethods : List ANFMethod) (budget' : Nat)
@@ -2779,7 +2775,7 @@ private theorem checkStatefulMethodCallOut_sm_lb {st st' : SCheckState} {bn : St
     let rTop : Bool := smResultOnTop stCalleeOut.sm lastName
     let smRes := Lower.renameHelperResidue m.name hiddenNames rTop stCalleeOut.sm
     let smBound : StackMap := if rTop then match smRes with | _ :: rest => some bn :: rest | [] => [] else smRes
-    Lower.unhideCallerSlots hideSuffix smBound = st'.sm ∧ m.body.map (·.name) = st'.localBindings := by
+    Lower.unhideCallerSlots hideSuffix smBound = st'.sm ∧ st.localBindings = st'.localBindings := by
   unfold checkStatefulMethodCallOut at h
   dsimp only at h ⊢
   cases hRT : smResultOnTop stCalleeOut.sm lastName with
@@ -3806,7 +3802,7 @@ private theorem lowerValueP_methodCall_some_stateful_eq (progMethods : List ANFM
           | _ :: rest => some bn :: rest
           | [] => []
         else Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody),
-     m.body.map (fun b => b.name)) := by
+     localBindings) := by
   rw [lowerValueP_methodCall_some_stateful progMethods props budget' idx lu outerProt localBindings
     constInts sm bn obj method args rawSlots insideBranch arrayElems m hFind hPriv hNoSurplus
     stateProt inInlinedHelper declaredArm]
@@ -3848,7 +3844,7 @@ private theorem lowerValueP_methodCall_some_stateful_eq (progMethods : List ANFM
            | [] => []
          else smRes
        let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix0 smBound
-       (a ++ argLoads ++ bodyOps0, smFinal, innerLocalBindings)) =
+       (a ++ argLoads ++ bodyOps0, smFinal, localBindings)) =
       (objDropOps ++
          (Lower.loadAndBindArgsLive idx lu outerProt args smPostObj args ((m.params.map (·.name)).map (· ++ "#@arg"))).1 ++
          bodyOps,
@@ -3858,7 +3854,7 @@ private theorem lowerValueP_methodCall_some_stateful_eq (progMethods : List ANFM
             | _ :: rest => some bn :: rest
             | [] => []
           else Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody),
-       m.body.map (fun b => b.name)) := by
+       localBindings) := by
     rintro ⟨a, b⟩ hP; simp only [Prod.mk.injEq] at hP; rcases hP with ⟨rfl, rfl⟩
     dsimp only
     rw [hSmArgs, hHide]; dsimp only
@@ -6253,7 +6249,7 @@ private theorem sim_statefulMethodCall_post
       (structureFlatIfs_append (structureFlatIfs_of_noFlatIfTokens hNoArgs) hStructB)
     rw [List.append_assoc, List.append_assoc]
     exact h1
-  have hSmFinalEq : smFinal = st'.sm ∧ m.body.map (·.name) = st'.localBindings :=
+  have hSmFinalEq : smFinal = st'.sm ∧ st.localBindings = st'.localBindings :=
     checkStatefulMethodCallOut_sm_lb hOutCase
   have hSmFinalLen : smFinal.length = stCalleeOut.sm.length := by
     rw [length_unhideCallerSlots_s]

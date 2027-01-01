@@ -1308,9 +1308,20 @@ def emitP256Negate : List StackOp :=
   let t := cComposePoint t "_nx" "_neg_y" "_result" p256Params
   t.ops.toList
 
-/-- P-256 compressed encoding: 64-byte point → 33-byte compressed pubkey. -/
+/-- F-0044: gate the point on TOS (aborting form): right width, `x < p` and `y < p`.
+Checks a copy so the point stays in place for the caller. Mirrors TS `cEmitPointCanonVerify`. -/
+def cEmitPointCanonVerify (c : CurveParams) : List StackOp :=
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := t.copyToTop "_pt" "_pcv"
+  let t := cDecomposePoint t "_pcv" "_pcv_x" "_pcv_y" c
+  let t := cEmitCoordCanonVerify t "_pcv_x" "_pcv_y" c
+  let t := t.drop
+  let t := t.drop
+  t.ops.toList
+
+/-- P-256 compressed encoding: 64-byte point → 33-byte compressed pubkey (F-0044). -/
 def emitP256EncodeCompressed : List StackOp :=
-  emitPointLenVerify 64 ++
+  cEmitPointCanonVerify p256Params ++
   [ .push (.bigint 32)
   , .opcode "OP_SPLIT"
   , .push (.bigint 31)
@@ -1389,9 +1400,9 @@ def emitP384Negate : List StackOp :=
   let t := cComposePoint t "_nx" "_neg_y" "_result" p384Params
   t.ops.toList
 
-/-- P-384 compressed encoding: 96-byte point → 49-byte compressed pubkey. -/
+/-- P-384 compressed encoding: 96-byte point → 49-byte compressed pubkey (F-0044). -/
 def emitP384EncodeCompressed : List StackOp :=
-  emitPointLenVerify 96 ++
+  cEmitPointCanonVerify p384Params ++
   [ .push (.bigint 48)
   , .opcode "OP_SPLIT"
   , .push (.bigint 47)

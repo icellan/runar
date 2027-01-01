@@ -2694,7 +2694,9 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size = 64 then
+              if p.size = 64 ∧
+                 RunarVerification.Crypto.Secp256k1.pointX p < RunarVerification.Crypto.Secp256k1.FIELD_P ∧
+                 RunarVerification.Crypto.Secp256k1.pointY p < RunarVerification.Crypto.Secp256k1.FIELD_P then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecEncodeCompressedRaw p))
               else .error .assertFailed
           | none => return none
@@ -2712,7 +2714,10 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size = 64 then return some (.vBigint (Crypto.ecPointX p))
+              if p.size = 64 ∧
+                 RunarVerification.Crypto.Secp256k1.pointX p < RunarVerification.Crypto.Secp256k1.FIELD_P ∧
+                 RunarVerification.Crypto.Secp256k1.pointY p < RunarVerification.Crypto.Secp256k1.FIELD_P then
+                return some (.vBigint (Crypto.ecPointX p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2721,7 +2726,10 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size = 64 then return some (.vBigint (Crypto.ecPointY p))
+              if p.size = 64 ∧
+                 RunarVerification.Crypto.Secp256k1.pointX p < RunarVerification.Crypto.Secp256k1.FIELD_P ∧
+                 RunarVerification.Crypto.Secp256k1.pointY p < RunarVerification.Crypto.Secp256k1.FIELD_P then
+                return some (.vBigint (Crypto.ecPointY p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2775,7 +2783,12 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
       | [pv] =>
           match pv.asBytes? with
           | some p =>
-              if p.size = 64 then return some (.vBytes (Crypto.p256EncodeCompressed p))
+              if p.size = 64 ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 0 32 <
+                   RunarVerification.Crypto.NistEC.p256Params.p ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 32 32 <
+                   RunarVerification.Crypto.NistEC.p256Params.p then
+                return some (.vBytes (Crypto.p256EncodeCompressed p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2839,7 +2852,12 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
       | [pv] =>
           match pv.asBytes? with
           | some p =>
-              if p.size = 96 then return some (.vBytes (Crypto.p384EncodeCompressed p))
+              if p.size = 96 ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 0 48 <
+                   RunarVerification.Crypto.NistEC.p384Params.p ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 48 48 <
+                   RunarVerification.Crypto.NistEC.p384Params.p then
+                return some (.vBytes (Crypto.p384EncodeCompressed p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2941,13 +2959,16 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
       | _ => return none
   | "sha256Finalize" =>
       -- FIPS 180-4 finalization with GK-BUG-013 (`0 ≤ msgBitLen < 2^64`),
+      -- F-0389 (`msgBitLen = 512*k + 8*len(remaining)`, `k ≥ 0`),
       -- F-114 (`state.size = 32`), and 2-block padding (`remaining.size ≤ 119`)
       -- guards matching `Stack.Lower.shaEmitFinalize`.
       match args with
       | [sv, rv, .vBigint bits] =>
           match sv.asBytes?, rv.asBytes? with
           | some st, some rem =>
-              if st.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64 then
+              if st.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64 ∧
+                 Int.ofNat (8 * rem.size) ≤ bits ∧
+                 (bits - Int.ofNat (8 * rem.size)) % 512 = 0 then
                 return some (.vBytes (Crypto.sha256Finalize st rem bits))
               else .error .assertFailed
           | _, _ => return none

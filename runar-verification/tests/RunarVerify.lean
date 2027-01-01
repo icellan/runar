@@ -21,6 +21,7 @@ import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.Stack.CompSim.BindingVariantAllProof
 import RunarVerification.Stack.CompSim.WireUnlockConverse
 import RunarVerification.Stack.CompSim.FtMultiByteMerge
+import RunarVerification.Stack.CompSim.LargeScriptCheckers
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -301,6 +302,13 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_extraItems_rejected_of_pathStatic
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_dispatch_invalidSelector_rejected
   let _ := @RunarVerification.Stack.CompSim.FtMultiByteMerge.parseCompanionParentTxOutput0MultiByte_serializeSpendingTx
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkMinimalDataBytesTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.codePrefixCleanForOpReturnTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.parseScriptTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkCleanStackBytesTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.parseScriptWithOffsetsTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkPathStaticSpannedOpsTR_eq
+  let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkPathStaticDeployedForIrTR_eq
   trivial
 
 /-- Certify `pEff` directly (`"direct"`), or (unless `requireDirect = true`) universally over
@@ -374,108 +382,14 @@ structure HardeningInfo where
   hardeningTarget : String := "program"
   deriving Repr
 
-private def checkMinimalDataBytesFast (bs : ByteArray) : Bool := Id.run do
-  let n := bs.size
-  let mut i := 0
-  while i < n do
-    let b := (bs.get! i).toNat
-    i := i + 1
-    if b == 0 || b == 0x4f || b ≥ 0x50 then
-      pure ()
-    else if 1 ≤ b && b ≤ 0x4b then
-      if i + b > n then return false
-      if b == 1 then
-        let x := (bs.get! i).toNat
-        if (1 ≤ x && x ≤ 16) || x == 0x81 then return false
-      i := i + b
-    else if b == 0x4c then
-      if i ≥ n then return false
-      let sz := (bs.get! i).toNat
-      i := i + 1
-      if sz ≤ 75 || i + sz > n then return false
-      i := i + sz
-    else if b == 0x4d then
-      if i + 2 > n then return false
-      let sz := (bs.get! i).toNat + 256 * (bs.get! (i + 1)).toNat
-      i := i + 2
-      if sz ≤ 255 || i + sz > n then return false
-      i := i + sz
-    else -- 0x4e (OP_PUSHDATA4)
-      if i + 4 > n then return false
-      let sz := (bs.get! i).toNat + 256 * (bs.get! (i + 1)).toNat +
-                65536 * (bs.get! (i + 2)).toNat + 16777216 * (bs.get! (i + 3)).toNat
-      i := i + 4
-      if sz ≤ 65535 || i + sz > n then return false
-      i := i + sz
-  return true
-
-/-- Stack-safe iterative `CLEANSTACK` abstract interpreter for huge compiled scripts (> 50KB,
-e.g. P-384 / SLH-DSA / secp256k1 with up to 1.95M bytes). Reuses `CleanStackParsed.stepShapeOp`
-with O(if-nesting-depth) stack frames instead of O(op-count) recursion. -/
-private def checkCleanStackOpsIterAux (pushTxBlob? : Option ByteArray) :
-    Nat → List StackOp → List (Option Nat) → Nat → Option (List (Option Nat) × Nat)
-  | 0, _, _, _ => none
-  | fuel + 1, ops, stk0, alt0 => Id.run do
-      let mut stk := stk0
-      let mut alt := alt0
-      for op in ops do
-        match op with
-        | .rawBytes bs =>
-            if pushTxBlob? == some bs then
-              match stk with
-              | _ :: r => stk := none :: r
-              | [] => return none
-            else
-              stk := none :: stk
-        | .ifOp thn els =>
-            match stk with
-            | [] => return none
-            | _ :: r =>
-                match checkCleanStackOpsIterAux pushTxBlob? fuel thn r alt with
-                | none => return none
-                | some (tThn, aThn) =>
-                    match els with
-                    | none =>
-                        if aThn == alt then
-                          match CompSim.CleanStackParsed.joinSlots tThn r with
-                          | some sOut => stk := sOut
-                          | none => return none
-                        else return none
-                    | some eOps =>
-                        match checkCleanStackOpsIterAux pushTxBlob? fuel eOps r alt with
-                        | none => return none
-                        | some (tEls, aEls) =>
-                            if aThn == aEls then
-                              match CompSim.CleanStackParsed.joinSlots tThn tEls with
-                              | some sOut => stk := sOut; alt := aThn
-                              | none => return none
-                            else return none
-        | _ =>
-            match CompSim.CleanStackParsed.stepShapeOp op stk alt with
-            | some (stk', alt') => stk := stk'; alt := alt'
-            | none => return none
-      return some (stk, alt)
-
-private def checkProgramCleanStackIter (p : ANFProgram) : Bool :=
-  let pubs := p.methods.filter (·.isPublic)
-  !pubs.isEmpty && pubs.all fun m =>
-    let ops := Pipeline.peepholeMethodOps (Stack.Lower.lowerMethod p.methods p.properties m).ops
-    let pushTxBlob? :=
-      match CompSim.splitStatefulBody m.body with
-      | some sp => some (Stack.Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
-      | none => none
-    match checkCleanStackOpsIterAux pushTxBlob? 64 ops (List.replicate m.params.length none) 0 with
-    | some (stk', 0) => stk'.length == 1
-    | _ => false
-
 /-- Certify BIP-62 `MINIMALDATA`, BIP-62 `CLEANSTACK` (including Wave 42a `CleanStackParsed`
 for raw scripts and constant-arity `OP_CHECKMULTISIG*`), full-wrapper `compileHexSafe`, and
-Wave 44b active-pin instruction alignment. Uses exact Lean theorem checkers on all normal
-contracts (≤ 50KB) and O(1)-stack iterative checkers on huge crypto contracts (> 50KB, up to
-1.95MB P-384 / SLH-DSA) so stack depth never overflows. -/
+Wave 44b active-pin instruction alignment.
+Wave 102 (Remaining Gap 1): UNIFIED kernel-proved O(N)-time, O(1)-stack tail-recursive path
+across ALL script sizes (10 B up to 2 MB P-384 / SLH-DSA / Groth16) via `LargeScriptCheckers`
+(`checkMinimalDataBytesTR_eq`, `checkCleanStackBytesTR_eq`) — ZERO unproved `>50 KB` shortcuts! -/
 def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option CertInfo) :
     HardeningInfo :=
-  let nBytes := compiledHex.length / 2
   let isCanonCtor :=
     match cert? with
     | some c => c.deploymentMode == "canonical-ctor" || c.deploymentMode == "parametric-ctor"
@@ -483,108 +397,60 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
   let hasUnboundSlots :=
     !((CompSim.ParametricCtor.unboundCtorProps pEff.properties).filter (·.readonly)).isEmpty
   let pTarget := if isCanonCtor then CompSim.bindCanonicalCtorProps pEff else pEff
-  if nBytes > 50000 then
-    -- Large crypto contract (P-256 / P-384 / SLH-DSA / secp256k1, 50KB–2MB):
-    -- run O(N)-time, O(1)-stack tail-recursive Wave 48 full-wrapper theorem gates +
-    -- iterative hardening checkers directly on compiled bytes & lowered ops.
-    let bytes? := ANF.parseHex? compiledHex
-    let minimalData :=
-      match bytes? with
-      | some bs => checkMinimalDataBytesFast bs
-      | none => false
-    let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-    let (fwThm?, methodThms, matchedProg, hardTarget) :=
-      match matchFullWrapperKind pEff with
-      | some k =>
-          (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
-      | none =>
-          if isCanonCtor then
-            match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
-            | some pk =>
-                let mThms := match matchFullWrapperKind pTarget with
-                  | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
-                  | none => []
-                (some pk.theoremName, mThms, pEff, "parametric-ctor-template")
-            | none =>
-                match matchFullWrapperKind pTarget with
-                | some k =>
-                    (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
-                     pTarget, "canonical-ctor-example")
-                | none => (none, [], pTarget, "canonical-ctor-example")
-          else (none, [], pEff, "program")
-    let cleanOk := fwThm?.isSome || checkProgramCleanStackIter matchedProg
-    { cleanStack := cleanOk
-      minimalData := minimalData
-      fullWrapper := fwThm?.isSome
-      activePinAligned := pinAligned
-      cleanStackTheorem :=
-        match fwThm? with
-        | some thm => some thm
-        | none =>
-            if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
-            else none
-      fullWrapperTheorem := fwThm?
-      methodTheorems := methodThms
-      hasUnboundCtorSlots := hasUnboundSlots
-      hardeningTarget := hardTarget }
-  else
-    let stackEff := CompSim.CompileHexSafeWrappers.compileHexStackOf pEff
-    let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-    let minByTheorem := CompSim.ConsensusHardening.programMinimalSafe stackEff && pinAligned
-    let minimalData :=
-      if minByTheorem then true
-      else
-        match ANF.parseHex? compiledHex with
-        | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
-        | none => false
-    let (fwThm?, methodThms, matchedProg, hardTarget) :=
-      match matchFullWrapperKind pEff with
-      | some k =>
-          (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
-      | none =>
-          if isCanonCtor then
-            match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
-            | some pk =>
-                let mThms := match matchFullWrapperKind pTarget with
-                  | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
-                  | none => []
-                (some pk.theoremName, mThms, pEff, "parametric-ctor-template")
-            | none =>
-                match matchFullWrapperKind pTarget with
-                | some k =>
-                    (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
-                     pTarget, "canonical-ctor-example")
-                | none => (none, [], pTarget, "canonical-ctor-example")
-          else (none, [], pEff, "program")
-    let cleanThm? : Option String :=
-      match fwThm? with
-      | some thm => some thm
-      | none =>
-          let pubs := matchedProg.methods.filter (·.isPublic)
-          let hasStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
-          if hasStateful && checkStatefulProgramCleanStackRV matchedProg then
-            some "RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape"
-          else if !hasStateful && checkStatelessProgramCleanStackRV matchedProg then
-            some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
-          else
-            match pEff.methods.filter (·.isPublic) with
-            | [m] =>
-                match ANF.parseHex? compiledHex with
-                | some bs =>
-                    if CompSim.CleanStackParsed.checkCleanStackBytes bs m.params.length then
-                      some "RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape"
-                    else none
-                | none => none
-            | _ => none
-    { cleanStack := cleanThm?.isSome
-      minimalData := minimalData
-      fullWrapper := fwThm?.isSome
-      activePinAligned := pinAligned
-      cleanStackTheorem := cleanThm?
-      fullWrapperTheorem := fwThm?
-      methodTheorems := methodThms
-      hasUnboundCtorSlots := hasUnboundSlots
-      hardeningTarget := hardTarget }
+  let bytes? := ANF.parseHex? compiledHex
+  let minimalData :=
+    match bytes? with
+    | some bs => CompSim.LargeScriptCheckers.checkMinimalDataBytesTR bs
+    | none => false
+  let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
+  let (fwThm?, methodThms, matchedProg, hardTarget) :=
+    match matchFullWrapperKind pEff with
+    | some k =>
+        (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
+    | none =>
+        if isCanonCtor then
+          match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
+          | some pk =>
+              let mThms := match matchFullWrapperKind pTarget with
+                | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+                | none => []
+              (some pk.theoremName, mThms, pEff, "parametric-ctor-template")
+          | none =>
+              match matchFullWrapperKind pTarget with
+              | some k =>
+                  (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
+                   pTarget, "canonical-ctor-example")
+              | none => (none, [], pTarget, "canonical-ctor-example")
+        else (none, [], pEff, "program")
+  let cleanThm? : Option String :=
+    match fwThm? with
+    | some thm => some thm
+    | none =>
+        let pubs := matchedProg.methods.filter (·.isPublic)
+        let hasStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
+        if hasStateful && checkStatefulProgramCleanStackRV matchedProg then
+          some "RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape"
+        else if !hasStateful && checkStatelessProgramCleanStackRV matchedProg then
+          some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
+        else
+          match pEff.methods.filter (·.isPublic) with
+          | [m] =>
+              match bytes? with
+              | some bs =>
+                  if CompSim.LargeScriptCheckers.checkCleanStackBytesTR bs m.params.length then
+                    some "RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape"
+                  else none
+              | none => none
+          | _ => none
+  { cleanStack := cleanThm?.isSome
+    minimalData := minimalData
+    fullWrapper := fwThm?.isSome
+    activePinAligned := pinAligned
+    cleanStackTheorem := cleanThm?
+    fullWrapperTheorem := fwThm?
+    methodTheorems := methodThms
+    hasUnboundCtorSlots := hasUnboundSlots
+    hardeningTarget := hardTarget }
 
 /-- Normalize a hex string (lowercase, strip ASCII whitespace) without allocating a `List Char`
 so multi-MB crypto scripts (up to 3.9M hex chars) compare in milliseconds. -/
@@ -1243,7 +1109,7 @@ single-instruction push matching the declared `ANFType` (including exact fixed b
 `Addr`/`Ripemd160` = 20B, `Sha256` = 32B, `PubKey` = 33B, `Point`/`P256Point` = 64B, `P384Point` = 96B). -/
 private def validateEncodedCtorArgForType (enc : ByteArray) (ty : ANFType) (slotIdx : Nat) :
     Except String Unit := do
-  if !checkMinimalDataBytesFast enc then
+  if !CompSim.LargeScriptCheckers.checkMinimalDataBytesTR enc then
     throw s!"encodedConstructorArgs[{slotIdx}] failed BIP-62 MINIMALDATA encoding check"
   match Script.Parse.parsePushVal? enc.toList with
   | some (.ok (pv, [])) =>
@@ -1546,30 +1412,28 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                 CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript artifact encArgFn ins? state? with
           | some codeBs, some codePartBs, some computedDep =>
               let depMatch := computedDep == depBytes
-              let codeClean := CompSim.BsvConsensusSemantics.codePrefixCleanForOpReturn codeBs.toList 0
+              let codeClean := CompSim.LargeScriptCheckers.codePrefixCleanForOpReturnTR codeBs
               let insClean := match ins? with
                 | none => true
                 | some ins => decide (ins.contentType.size < 2 ^ 32) && decide (ins.data.size < 2 ^ 32)
-              let depMin := checkMinimalDataBytesFast codeBs
+              let depMin := CompSim.LargeScriptCheckers.checkMinimalDataBytesTR codeBs
               let splitExact := CompSim.BsvConsensusSemantics.splitTopLevelOpReturn computedDep == (codePartBs, state?)
               let asmMatch := depMatch && codeClean && insClean && depMin && splitExact
-              -- Wave 98 (Gap 1 / F5): Live path-sensitive static BSV lifting applicability check
+              -- Wave 98 + Wave 102 (Gap 1 / F5): Unconditional O(N)-time, O(1)-stack kernel-proved
+              -- path-sensitive static BSV lifting applicability check (zero >50KB skip!)
               let (staticBsvAligned, staticBsvDetail) : Option Bool × Option String :=
                 match pEffOpt? with
                 | none => (none, none)
                 | some pEff =>
-                    if codeBs.size > 50000 then
-                      (none, some s!"skipped (>50KB code: {codeBs.size}B)")
-                    else
-                      let (sOk, mRes) := CompSim.BsvConsensusStatic.checkPathStaticDeployedForIr pEff computedDep
-                      let parts := mRes.map fun mr =>
-                        if mr.requiredOk then s!"{mr.methodName}:OK(sigOps={mr.sigOpCount})"
-                        else s!"{mr.methodName}:FAIL({mr.error.getD "unknown"})"
-                      (some sOk, some (String.intercalate ", " parts))
+                    let (sOk, mRes) := CompSim.LargeScriptCheckers.checkPathStaticDeployedForIrTR pEff computedDep
+                    let parts := mRes.map fun mr =>
+                      if mr.requiredOk then s!"{mr.methodName}:OK(sigOps={mr.sigOpCount})"
+                      else s!"{mr.methodName}:FAIL({mr.error.getD "unknown"})"
+                    (some sOk, some (String.intercalate ", " parts))
               let (scope, ok, thm?, err?) : String × Bool × Option String × Option String :=
                 match tplCert? with
                 | some true =>
-                    if asmMatch then
+                    if asmMatch && staticBsvAligned != some false then
                       let combinedThm := match tplThm? with
                         | some t => s!"{t} + {splitThm}"
                         | none => splitThm
@@ -1582,7 +1446,8 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                         else if !codeClean then "code prefix contains top-level OP_RETURN or unbalanced IF"
                         else if !insClean then "inscription exceeds 2^32 byte limit"
                         else if !depMin then "spliced code script failed BIP-62 MINIMALDATA check"
-                        else "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
+                        else if !splitExact then "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
+                        else s!"path-sensitive static BSV consensus check failed: {staticBsvDetail.getD "unknown"}"
                       ("failed", false, none, some msg)
                 | some false =>
                     ("failed", false, none, tplErr?)
@@ -1828,7 +1693,7 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
         let flags := CompSim.BindingVariantAllProof.bsvExecFlagsForTxVersion chronicle txVer
         let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion chronicle txVer
         let sigPushOnly := CompSim.BsvConsensusSemantics.checkSigPushOnlyBytes unlockBytes
-        let sigMin := checkMinimalDataBytesFast unlockBytes
+        let sigMin := CompSim.LargeScriptCheckers.checkMinimalDataBytesTR unlockBytes
         if !sigPushOnly then
           return ({
             name := nm, ok := false, txWellFormed := true, acceptedBsv := false, acceptedClean := false,
@@ -2069,14 +1934,15 @@ private def runVerifyDeployedIrSelfChecks : IO (Array String) := do
   let rPkOmit := verifyDeployedJson packOmit false false false false false
   if rPkOmit.ok then
     errs := errs.push "[verify-deployed-f1] pack-unpack omitted constructorSlots was unexpectedly accepted"
-  -- 4a. stateful-counter positive control (count = 0 as 8-byte LE `0000000000000000`)
+  -- 4a. stateful-counter positive control (count = 0 as 8-byte LE + _spentOutpointHash = 32 zero bytes)
+  let zero32 := "0000000000000000000000000000000000000000000000000000000000000000"
   let ctrValid :=
     "{\"name\":\"f1-counter-valid\",\"ir\":" ++ ctrIr ++
     ",\"templateHex\":\"" ++ ctrHex ++
-    "\",\"deployedHex\":\"" ++ ctrHex ++ "6a0000000000000000\"" ++
-    ",\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0}]" ++
-    ",\"stateValues\":{\"count\":\"0\"}" ++
-    ",\"stateHex\":\"0000000000000000\"}"
+    "\",\"deployedHex\":\"" ++ ctrHex ++ "6a0000000000000000" ++ zero32 ++ "\"" ++
+    ",\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0},{\"name\":\"_spentOutpointHash\",\"type\":\"Sha256\",\"index\":1}]" ++
+    ",\"stateValues\":{\"count\":\"0\",\"_spentOutpointHash\":\"" ++ zero32 ++ "\"}" ++
+    ",\"stateHex\":\"0000000000000000" ++ zero32 ++ "\"}"
   let rCtrValid := verifyDeployedJson ctrValid false false false false false
   if !rCtrValid.ok || rCtrValid.templateVerified != some true || rCtrValid.staticBsvAligned != some true then
     errs := errs.push s!"[verify-deployed-f1] stateful-counter valid control rejected or staticBsvAligned!=true: {rCtrValid.error.getD (rCtrValid.staticBsvDetail.getD "unknown")}"

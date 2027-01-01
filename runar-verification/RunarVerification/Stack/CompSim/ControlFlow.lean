@@ -1936,12 +1936,12 @@ def checkValueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                       if h' ≥ 1 && stCallee.tags[0]? == some .ref && !(bn.endsWith hideSuffix) then
                                         some ⟨smFinal,
                                               .ref :: List.replicate (h' - 1) .dead ++ maskRef smOuter tagsOuter bn,
-                                              ΓOut, ΓP, innerLocalBindings⟩
+                                              ΓOut, ΓP, localBindings⟩
                                       else none
                                     else
                                       some ⟨smFinal,
                                             List.replicate h' .dead ++ maskRef smOuter tagsOuter bn,
-                                            ΓOut, ΓP, innerLocalBindings⟩
+                                            ΓOut, ΓP, localBindings⟩
                                   else none
                                 else none
                             | none => none
@@ -2977,7 +2977,7 @@ private theorem lowerValueP_methodCall_some (progMethods : List ANFMethod) (prop
          | [] => []
        else smRes
      let smFinal : StackMap := Lower.unhideCallerSlots hideSuffix smBound
-     (objDropOps ++ argLoads ++ bodyOps, smFinal, innerLocalBindings)) := by
+     (objDropOps ++ argLoads ++ bodyOps, smFinal, localBindings)) := by
   unfold Lower.lowerValueP
   have hNotGt : ¬(args.length > m.params.length) := of_decide_eq_false hNoSurplus
   simp only [hLk, hPriv, hNotGt, hNoGss, Bool.false_eq_true, ↓reduceIte]
@@ -3032,7 +3032,7 @@ private theorem lowerValueP_methodCall_some_eq (progMethods : List ANFMethod) (p
           | _ :: rest => some bn :: rest
           | [] => []
         else Lower.renameHelperResidue m.name hiddenNames rTop smAfterBody),
-     m.body.map (fun b => b.name)) := by
+     localBindings) := by
   rw [lowerValueP_methodCall_some progMethods props budget' idx lastUses outerProtected localBindings
     constInts sm bn obj method args rawSlots insideBranch arrayElems inInlinedHelper declaredArm m hLk hPriv hNoSurplus hNoGss]
   rw [hObj]; dsimp only

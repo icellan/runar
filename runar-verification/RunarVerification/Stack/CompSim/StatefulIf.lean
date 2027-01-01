@@ -873,20 +873,15 @@ theorem runOps_dropSlotAtDepthS {cp : ByteArray} {sm : StackMap} {tags : List ST
                       cases r1 with
                       | nil => simp at hdS
                       | cons v2 r2 =>
-                          simp [runOps, stepNonIf, runOpcode, Stack.Eval.applyRot, Stack.Eval.applyDrop]
+                          simp [runOps, stepNonIf, Stack.Eval.applyRot, Stack.Eval.applyDrop]
           | succ d3 =>
               have hNe0 : d3 + 3 ≠ 0 := by omega
               have hNe1 : d3 + 3 ≠ 1 := by omega
               have hNe2 : d3 + 3 ≠ 2 := by omega
-              have hNotNeg : ¬(Int.ofNat (d3 + 1 + 1 + 1) < 0) := Int.not_lt.mpr (Int.natCast_nonneg _)
-              have hToNat : (Int.ofNat (d3 + 1 + 1 + 1)).toNat = d3 + 1 + 1 + 1 := rfl
               have hNotGe : ¬(d3 + 1 + 1 + 1 ≥ st.length) := by omega
               simp only [hNe0, hNe1, hNe2, ↓reduceIte]
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, StackState.push]
-              rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-              simp only [stepNonIf, runOpcode, StackState.pop?, asNonNegativeNat?, asInt?,
-                hNotNeg, ↓reduceIte, hToNat, Stack.Eval.applyRoll, hNotGe]
+              simp only [stepNonIf, Stack.Eval.applyRoll, hNotGe, ↓reduceIte]
               rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
               simp [stepNonIf, Stack.Eval.applyDrop, Stack.Eval.runOps_nil]
 

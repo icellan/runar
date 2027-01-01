@@ -3807,7 +3807,7 @@ private theorem checkPathStaticNonIf_sound
       rw [if_neg (by simp [hCS])] at hChk
       exact hRunFallback code hAuth hChk
 
-private def stackOpDiagName : StackOp → String
+def stackOpDiagName : StackOp → String
   | .opcode c => c
   | .push _ => "PUSH"
   | .dup => "OP_DUP"
@@ -3825,7 +3825,7 @@ private def stackOpDiagName : StackOp → String
   | .pushCodesepIndex => "PUSH_CODESEP_INDEX"
   | .rawBytes bs => s!"RAW_BYTES({bs.size}B)"
 
-private def stackOpIsOpReturn : StackOp → Bool
+def stackOpIsOpReturn : StackOp → Bool
   | .opcode "OP_RETURN" => true
   | _ => false
 
@@ -3839,7 +3839,7 @@ structure PathStaticResult where
   sigOps : List (String × Nat)
   deriving Repr
 
-private def stepCodeSepOff (op : StackOp) (endOff : Nat) (curOff : Option Nat) : Option Nat :=
+def stepCodeSepOff (op : StackOp) (endOff : Nat) (curOff : Option Nat) : Option Nat :=
   match op with
   | .opcode "OP_CODESEPARATOR" => some endOff
   | _ => curOff

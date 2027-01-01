@@ -31,6 +31,10 @@ import {
   expandFixedArrays,
   compile,
 } from '../../packages/runar-compiler/src/index.js';
+import {
+  injectContinuationBinding,
+  TWIN_BINDING_FIELD,
+} from '../../packages/runar-compiler/src/passes/continuation-binding.js';
 import type {
   ContractNode,
   Expression,
@@ -194,6 +198,7 @@ function serializeStmt(s: Statement, stateful: boolean): Record<string, unknown>
 
 function serializeContractAST(c: ContractNode): { stateful: boolean; json: Record<string, unknown> } {
   const stateful = c.parentClass === 'StatefulSmartContract';
+  const bindsOutpoint = stateful && c.properties.some((p) => p.name === TWIN_BINDING_FIELD);
   const serializeProp = (p: PropertyNode) => {
     const out: Record<string, unknown> = {
       name: p.name,
@@ -214,6 +219,7 @@ function serializeContractAST(c: ContractNode): { stateful: boolean; json: Recor
     };
     if (stateful && m.visibility === 'public') {
       out.continuation = m.sighashType === 0x43 ? 'autoSingleForkId' : 'autoWithChange';
+      if (bindsOutpoint) out.hasReplayGuard = true;
     }
     return out;
   };
@@ -517,7 +523,7 @@ function main() {
       }
       const vRes = validate(pRes.contract);
       const tRes = typecheck(pRes.contract);
-      const eRes = expandFixedArrays(pRes.contract);
+      const eRes = expandFixedArrays(injectContinuationBinding(pRes.contract));
       if (
         vRes.errors.some((e) => e.severity === 'error') ||
         tRes.errors.some((e) => e.severity === 'error') ||
