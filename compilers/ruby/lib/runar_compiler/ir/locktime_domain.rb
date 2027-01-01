@@ -62,6 +62,7 @@ module RunarCompiler
 
         privates = {}
         methods.each { |m| privates[m.name] = m if !m.is_public && m.name != "constructor" }
+        byte_ops = methods.any? { |m| byte_op?(m.body) }
         methods.each do |m|
           next if !m.is_public || m.name == "constructor"
 
@@ -70,7 +71,7 @@ module RunarCompiler
           ex = nil
           loop do
             before = tied_props.length
-            ex = Helpers.new(privates, tied_props).exits(m, [])
+            ex = Helpers.new(privates, tied_props, byte_ops).exits(m, [])
             break if tied_props.length == before
           end
           return LD.locktime_domain_message(m.name) if LD.unpinned?(ex)
@@ -80,11 +81,27 @@ module RunarCompiler
 
       # What a Gates asks about the private helpers its method calls (by name and
       # argument levels). Mirrors IrHelpers in locktime-domain.ts.
-      class Helpers
-        attr_reader :privates, :tied_props
+      def self.byte_op?(bs)
+        (bs || []).any? do |b|
+          v = b.value
+          next false if v.nil?
 
-        def initialize(privates, tied_props)
+          case v.kind
+          when "bin_op", "unary_op" then LD.byte_op?(v.op)
+          when "if" then byte_op?(v.then) || byte_op?(v.else_)
+          when "loop" then byte_op?(v.body)
+          end
+        end
+      end
+
+      class Helpers
+        # byte_ops (F-0459): does the program use a byte operator (see
+        # LD.op_may_fail?)?
+        attr_reader :privates, :tied_props, :byte_ops
+
+        def initialize(privates, tied_props, byte_ops)
           @privates = privates
+          @byte_ops = byte_ops
           @tied_props = tied_props
           @exits_of = {}
           @gates_of = {}
@@ -462,9 +479,9 @@ module RunarCompiler
             arm.active = arm.effect = true if (@defs[b.name] || []).length != 1 || @param_names.include?(b.name)
             case v.kind
             when "load_param", "load_prop", "load_const", "array_literal" then next
-            when "unary_op" then arm.active = true if LD.op_may_fail?(v.op, nil)
-            when "bin_op" then arm.active = true if LD.op_may_fail?(v.op, direct_lit(v.right))
-            when "call" then arm.active = true unless LD.never_fails?(v.func)
+            when "unary_op" then arm.active = true if LD.op_may_fail?(v.op, nil, @helpers.byte_ops)
+            when "bin_op" then arm.active = true if LD.op_may_fail?(v.op, direct_lit(v.right), @helpers.byte_ops)
+            when "call" then arm.active = true if @helpers.byte_ops || !LD.never_fails?(v.func)
             when "if" then work.concat(v.then || []).concat(v.else_ || [])
             when "assert", "check_preimage", "get_state_script", "deserialize_state" then arm.active = true
             else arm.active = arm.effect = true

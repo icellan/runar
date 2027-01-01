@@ -1004,7 +1004,11 @@ compiler cannot follow further: a locktime stored in a property or committed by
 `addOutput`, `addRawOutput` or `addDataOutput`. An equality ties the other side
 to the locktime: after `assert(extractLocktime(p) === w)` a lower bound on `w`
 is a gate too, anywhere in the method. When the compiler cannot tell whether a
-test relies on a large locktime, it asks for the pin. Only `extractLocktime` is
+test relies on a large locktime, it asks for the pin. One case is easy to hit: in
+a contract that uses `&`, `|`, `^`, `~`, `<<` or `>>` anywhere, every operator and
+builtin in an arm that depends on the locktime (`x === 1n` in
+`const ok = lt < H && x === 1n`) counts as able to abort, because those operators
+can leave a number that is not minimally encoded. Only `extractLocktime` is
 recognised as a locktime: a contract that slices the field out of the raw
 preimage itself gets no error and must pin it by hand. Every compiler refuses an
 unpinned path (on the `--ir` path too), with the same message for all of these

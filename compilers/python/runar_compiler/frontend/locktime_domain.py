@@ -399,15 +399,35 @@ def call_consumes(name: str, args: list[int]) -> bool:
 _BYTE_OPS = frozenset({"&", "|", "^", "<<", ">>", "~"})
 
 
+# Operators that take booleans and answer with their truth value.
+_LOGIC_OPS = frozenset({"===", "!==", "&&", "||", "!"})
+
+
+def is_byte_op(op: str) -> bool:
+    return op in _BYTE_OPS
+
+
 def op_fails(op: str, l: int, r: int) -> bool:
-    """Does this operator fail for a small locktime (zero divisor, or a _BYTE_OPS operand)?"""
+    """Does this operator fail for a small locktime (zero divisor, or a
+    _BYTE_OPS operand)? One that computes with a boolean hazard (only --ir can:
+    ``b & 0``, ``1 / !b``) is read as one that does."""
+    if op not in _LOGIC_OPS and any(lv > 0 and lv & (BT | BF) for lv in (l, r)):
+        return True
     if op in ("/", "%"):
         return r & OPQ != 0
     return op in _BYTE_OPS and (carries(l) or (is_derived(r) if op in ("<<", ">>") else carries(r)))
 
 
-def op_may_fail(op: str, rl) -> bool:
-    """May this operator fail at all, given its right operand's literal?"""
+def op_may_fail(op: str, rl, byte_ops: bool) -> bool:
+    """May this operator fail at all, given its right operand's literal?
+
+    A byte operator anywhere in the contract can leave a number that is not
+    minimally encoded, in a local, a property, a helper's parameter or return
+    value, and the next numeric opcode aborts on it. Where it flows is not
+    followed: in such a contract every operator and builtin counts as able to fail.
+    """
+    if byte_ops:
+        return True
     if op in ("/", "%"):
         n = _big(rl)
         return n is None or n <= 0
@@ -865,9 +885,25 @@ def _local_bindings(body) -> list:
     return binds
 
 
+def _has_byte_op(root) -> bool:
+    """Is there a _BYTE_OPS operator anywhere in this source AST?"""
+    work: list = [root]
+    while work:
+        x = work.pop()
+        if isinstance(x, (list, tuple)):
+            work.extend(x)
+        elif hasattr(x, "__dict__") and not isinstance(x, type):
+            if isinstance(x, (BinaryExpr, UnaryExpr)) and is_byte_op(x.op):
+                return True
+            work.extend(vars(x).values())
+    return False
+
+
 class _SourceGates:
     def __init__(self, contract) -> None:
         self.privates = {m.name: m for m in contract.methods if m.visibility == "private"}
+        # F-0459: does the contract use a byte operator (see op_may_fail)?
+        self.byte_ops = _has_byte_op([m.body for m in contract.methods])
         # F-0178 round 2: the contract's property names (see _scoped_body).
         self.props = frozenset(p.name for p in (contract.properties or []))
         # Helper exits, by helper name and the taint level of each parameter.
@@ -1174,12 +1210,14 @@ class _SourceGates:
             if isinstance(x, CallExpr):
                 if _helper_call_name(x) in self.privates:
                     active = effect = True
-                elif not isinstance(x.callee, Identifier) or not never_fails(x.callee.name):
+                elif not isinstance(x.callee, Identifier) or self.byte_ops or not never_fails(x.callee.name):
                     active = True
             elif isinstance(x, BinaryExpr):
-                active = active or op_may_fail(x.op, _source_lit(x.right))
+                active = active or op_may_fail(
+                    x.op, _source_lit(x.right), self.byte_ops and x.op not in ("&&", "||")
+                )
             elif isinstance(x, UnaryExpr):
-                active = active or op_may_fail(x.op, None)
+                active = active or op_may_fail(x.op, None, self.byte_ops)
             elif isinstance(x, IndexAccessExpr):
                 active = active or not isinstance(x.index, BigIntLiteral)
             elif isinstance(x, (IncrementExpr, DecrementExpr)):

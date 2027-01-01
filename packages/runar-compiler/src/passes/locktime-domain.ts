@@ -334,12 +334,27 @@ function callConsumes(name: string, args: number[]): boolean {
  * which aborts the next numeric opcode where minimal encoding is enforced.
  */
 const BYTE_OPS = new Set(['&', '|', '^', '<<', '>>', '~']);
-/** Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS operand)? */
+/** Operators that take booleans and answer with their truth value. */
+const LOGIC_OPS = new Set(['===', '!==', '&&', '||', '!']);
+/** A boolean with an outcome that relies on a large locktime. */
+const hazard = (lv: number): boolean => lv > 0 && (lv & (BT | BF)) !== 0;
+/**
+ * Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS
+ * operand)? One that computes with a boolean hazard (only --ir can: `b & 0`,
+ * `1 / !b`) is read as one that does.
+ */
 const opFails = (op: string, l: number, r: number): boolean =>
-  op === '/' || op === '%' ? (r & OPQ) !== 0 : BYTE_OPS.has(op) && (carries(l) || (op === '<<' || op === '>>' ? derived(r) : carries(r)));
-/** May this operator fail at all, given its right operand's literal? */
-const opMayFail = (op: string, rl: Lit): boolean =>
-  op === '/' || op === '%' ? typeof rl !== 'bigint' || rl <= 0n : BYTE_OPS.has(op);
+  (!LOGIC_OPS.has(op) && (hazard(l) || hazard(r))) ||
+  (op === '/' || op === '%' ? (r & OPQ) !== 0 : BYTE_OPS.has(op) && (carries(l) || (op === '<<' || op === '>>' ? derived(r) : carries(r))));
+/**
+ * May this operator fail at all, given its right operand's literal?
+ * A byte operator anywhere in the contract can leave a number that is not
+ * minimally encoded, in a local, a property, a helper's parameter or return
+ * value, and the next numeric opcode aborts on it. Where it flows is not
+ * followed: in such a contract every operator and builtin counts as able to fail.
+ */
+const opMayFail = (op: string, rl: Lit, byteOps: boolean): boolean =>
+  byteOps || (op === '/' || op === '%' ? typeof rl !== 'bigint' || rl <= 0n : BYTE_OPS.has(op));
 /** Output intrinsics: what they are given leaves the analysis. */
 const OUTPUTS = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
 
@@ -509,6 +524,19 @@ interface SourceAnalysis {
   tied: Set<number>;
 }
 
+/** Is there a BYTE_OPS operator anywhere in this source AST? */
+function hasByteOp(root: unknown): boolean {
+  const work: unknown[] = [root];
+  while (work.length > 0) {
+    const x = work.pop();
+    if (typeof x !== 'object' || x === null) continue;
+    const e = x as Expression;
+    if ((e.kind === 'binary_expr' || e.kind === 'unary_expr') && BYTE_OPS.has(e.op)) return true;
+    work.push(...Object.values(x));
+  }
+  return false;
+}
+
 class SourceGates {
   private readonly privates = new Map<string, MethodNode>();
   /** Helper exits, by helper name and the taint level of each argument. */
@@ -520,8 +548,12 @@ class SourceGates {
   /** F-0178 round 2: the contract's property names (see `scopedBody`). */
   private readonly props: ReadonlySet<string>;
 
+  /** F-0459: does the contract use a byte operator (see `opMayFail`)? */
+  private readonly byteOps: boolean;
+
   constructor(contract: ContractNode) {
     for (const m of contract.methods) if (m.visibility === 'private') this.privates.set(m.name, m);
+    this.byteOps = contract.methods.some((m) => hasByteOp(m.body));
     this.props = new Set(contract.properties.map((p) => p.name));
   }
 
@@ -848,11 +880,11 @@ class SourceGates {
       const x = v as Expression;
       if (x.kind === 'call_expr') {
         if (this.privates.has(helperCallName(x) ?? '')) arm.active = arm.effect = true;
-        else if (x.callee.kind !== 'identifier' || !neverFails(x.callee.name)) arm.active = true;
+        else if (x.callee.kind !== 'identifier' || this.byteOps || !neverFails(x.callee.name)) arm.active = true;
       } else if (x.kind === 'binary_expr') {
-        if (opMayFail(x.op, sourceLiteral(x.right))) arm.active = true;
+        if (opMayFail(x.op, sourceLiteral(x.right), this.byteOps && x.op !== '&&' && x.op !== '||')) arm.active = true;
       } else if (x.kind === 'unary_expr') {
-        if (opMayFail(x.op, null)) arm.active = true;
+        if (opMayFail(x.op, null, this.byteOps)) arm.active = true;
       } else if (x.kind === 'index_access') {
         if (x.index.kind !== 'bigint_literal') arm.active = true;
       } else if (x.kind === 'increment_expr' || x.kind === 'decrement_expr') arm.active = arm.effect = true;
@@ -1213,7 +1245,14 @@ export function assertIrLocktimeDomain(program: ANFProgram): void {
     }
     return { key, g: gatesOf.get(key) };
   };
+  const byteOp = (bs: ANFBinding[]): boolean =>
+    bs.some(({ value: v }) => {
+      if (v.kind === 'bin_op' || v.kind === 'unary_op') return BYTE_OPS.has(v.op);
+      if (v.kind === 'if') return byteOp(v.then) || byteOp(v.else);
+      return v.kind === 'loop' && byteOp(v.body);
+    });
   const helpers: IrHelpers = {
+    byteOps: program.methods.some((m) => byteOp(m.body)),
     exits: (name, levels) => {
       const t = privates.get(name);
       return t ? exits(t, levels) : undefined;
@@ -1276,6 +1315,8 @@ export function assertIrLocktimeDomain(program: ANFProgram): void {
 
 /** What an IrGates asks about the private helpers its method calls (by name and argument levels). */
 interface IrHelpers {
+  /** F-0459: does the program use a byte operator (see `opMayFail`)? */
+  byteOps: boolean;
   exits(name: string, levels: number[]): Set<number> | undefined;
   returns(name: string, levels: number[]): number | undefined;
   /** F-0459: as SourceAnalysis.tied. */
@@ -1570,13 +1611,13 @@ class IrGates {
         case 'array_literal':
           break;
         case 'unary_op':
-          if (opMayFail(v.op, null)) arm.active = true;
+          if (opMayFail(v.op, null, this.helpers.byteOps)) arm.active = true;
           break;
         case 'bin_op':
-          if (opMayFail(v.op, this.directLit(v.right))) arm.active = true;
+          if (opMayFail(v.op, this.directLit(v.right), this.helpers.byteOps)) arm.active = true;
           break;
         case 'call':
-          if (!neverFails(v.func)) arm.active = true;
+          if (this.helpers.byteOps || !neverFails(v.func)) arm.active = true;
           break;
         case 'if':
           work.push(...v.then, ...v.else);

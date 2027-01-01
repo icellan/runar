@@ -471,15 +471,35 @@ public final class LocktimeDomain {
      */
     private static final Set<String> BYTE_OPS = Set.of("&", "|", "^", "<<", ">>", "~");
 
-    /** Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS operand)? */
+    /** Operators that take booleans and answer with their truth value. */
+    private static final Set<String> LOGIC_OPS = Set.of("===", "!==", "&&", "||", "!");
+
+    /** A boolean with an outcome that relies on a large locktime. */
+    private static boolean hazard(int lv) {
+        return lv > 0 && on(lv, BT | BF);
+    }
+
+    /**
+     * Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS
+     * operand)? One that computes with a boolean hazard (only --ir can:
+     * {@code b & 0}, {@code 1 / !b}) is read as one that does.
+     */
     private static boolean opFails(String op, int l, int r) {
+        if (!LOGIC_OPS.contains(op) && (hazard(l) || hazard(r))) return true;
         if (op.equals("/") || op.equals("%")) return on(r, OPQ);
         return BYTE_OPS.contains(op)
             && (carries(l) || (op.equals("<<") || op.equals(">>") ? isDerived(r) : carries(r)));
     }
 
-    /** May this operator fail at all, given its right operand's literal? */
-    private static boolean opMayFail(String op, Object rl) {
+    /**
+     * May this operator fail at all, given its right operand's literal?
+     * A byte operator anywhere in the contract can leave a number that is not
+     * minimally encoded, in a local, a property, a helper's parameter or return
+     * value, and the next numeric opcode aborts on it. Where it flows is not
+     * followed: in such a contract every operator and builtin counts as able to fail.
+     */
+    private static boolean opMayFail(String op, Object rl, boolean byteOps) {
+        if (byteOps) return true;
         if (op.equals("/") || op.equals("%")) return !positive(rl);
         return BYTE_OPS.contains(op);
     }
@@ -1018,7 +1038,21 @@ public final class LocktimeDomain {
         }
     }
 
+    private static boolean irHasByteOp(List<AnfBinding> bs) {
+        if (bs == null) return false;
+        for (AnfBinding b : bs) {
+            AnfValue v = b.value();
+            if (v instanceof BinOp op && BYTE_OPS.contains(op.op())) return true;
+            if (v instanceof UnaryOp u && BYTE_OPS.contains(u.op())) return true;
+            if (v instanceof If iff && (irHasByteOp(iff.thenBranch()) || irHasByteOp(iff.elseBranch()))) return true;
+            if (v instanceof Loop lp && irHasByteOp(lp.body())) return true;
+        }
+        return false;
+    }
+
     private static final class SourceGates implements SourceEnv {
+        /** F-0459: does the contract use a byte operator (see {@code opMayFail})? */
+        private boolean byteOps;
         private record Flow(long live, long returned) {}
 
         private final Map<String, MethodNode> privates = new HashMap<>();
@@ -1234,6 +1268,9 @@ public final class LocktimeDomain {
         SourceGates(ContractNode contract) {
             for (MethodNode m : contract.methods()) {
                 if (m.visibility() == Visibility.PRIVATE) privates.put(m.name(), m);
+                byteOps |= containsExpr(new ArrayList<>(m.body()), e ->
+                    (e instanceof BinaryExpr b && BYTE_OPS.contains(b.op().canonical()))
+                        || (e instanceof UnaryExpr u && BYTE_OPS.contains(u.op().canonical())));
             }
             for (var p : contract.properties()) props.add(p.name());
         }
@@ -1413,12 +1450,13 @@ public final class LocktimeDomain {
             containsExpr(roots, x -> {
                 if (x instanceof CallExpr c) {
                     boolean helper = privates.containsKey(helperCallName(c));
-                    out[0] |= helper || !(c.callee() instanceof Identifier id) || !neverFails(id.name());
+                    out[0] |= helper || !(c.callee() instanceof Identifier id) || byteOps || !neverFails(id.name());
                     out[1] |= helper;
                 } else if (x instanceof BinaryExpr b) {
-                    out[0] |= opMayFail(b.op().canonical(), sourceLit(b.right()));
+                    out[0] |= opMayFail(b.op().canonical(), sourceLit(b.right()),
+                        byteOps && b.op() != Expression.BinaryOp.AND && b.op() != Expression.BinaryOp.OR);
                 } else if (x instanceof UnaryExpr u) {
-                    out[0] |= opMayFail(u.op().canonical(), null);
+                    out[0] |= opMayFail(u.op().canonical(), null, byteOps);
                 } else if (x instanceof IndexAccessExpr ia) {
                     out[0] |= !(ia.index() instanceof BigIntLiteral);
                 } else if (x instanceof IncrementExpr || x instanceof DecrementExpr) {
@@ -1530,6 +1568,8 @@ public final class LocktimeDomain {
      * and argument levels). Mirrors IrHelpers in locktime-domain.ts.
      */
     private static final class IrProgram {
+        /** F-0459: does the program use a byte operator (see {@code opMayFail})? */
+        private boolean byteOps;
         private final Map<String, AnfMethod> privates = new HashMap<>();
         private final Map<String, Long> exitsOf = new HashMap<>();
         private final Set<String> inProgress = new HashSet<>();
@@ -1542,6 +1582,7 @@ public final class LocktimeDomain {
             this.tiedProps = tiedProps;
             for (AnfMethod m : methods) {
                 if (!m.isPublic() && !"constructor".equals(m.name())) privates.put(m.name(), m);
+                byteOps |= irHasByteOp(m.body());
             }
         }
 
@@ -1856,11 +1897,11 @@ public final class LocktimeDomain {
                         continue;
                     }
                     if (v instanceof UnaryOp u) {
-                        active |= opMayFail(u.op(), null);
+                        active |= opMayFail(u.op(), null, prog.byteOps);
                     } else if (v instanceof BinOp op) {
-                        active |= opMayFail(op.op(), directLit(op.right()));
+                        active |= opMayFail(op.op(), directLit(op.right()), prog.byteOps);
                     } else if (v instanceof Call c) {
-                        active |= !neverFails(c.func());
+                        active |= prog.byteOps || !neverFails(c.func());
                     } else if (v instanceof If iff) {
                         if (iff.thenBranch() != null) work.add(iff.thenBranch());
                         if (iff.elseBranch() != null) work.add(iff.elseBranch());

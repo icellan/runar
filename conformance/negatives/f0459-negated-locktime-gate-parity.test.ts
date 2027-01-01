@@ -301,6 +301,23 @@ class Len extends SmartContract {
         { name: 'hy', value: { kind: 'assert', value: 'hx' } },
       ],
     ],
+    [
+      'a boolean operand of `&`',
+      'lt < 800000n',
+      '',
+      [{ name: 'hz', value: { kind: 'load_const', value: 0 } }, { name: 'hx', value: { kind: 'bin_op', op: '&', left: 'q', right: 'hz' } }],
+    ],
+    ['a boolean operand of `~`', 'lt < 800000n', '', [{ name: 'hx', value: { kind: 'unary_op', op: '~', operand: 'q' } }]],
+    [
+      'a boolean divisor',
+      'lt < 800000n',
+      '',
+      [
+        { name: 'hn', value: { kind: 'unary_op', op: '!', operand: 'q' } },
+        { name: 'ho', value: { kind: 'load_const', value: 1 } },
+        { name: 'hx', value: { kind: 'bin_op', op: '/', left: 'ho', right: 'hn' } },
+      ],
+    ],
   ];
   const IR_TIERS = buildIrTiers();
   it('has all seven --ir tiers', () => {

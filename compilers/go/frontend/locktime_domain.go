@@ -473,7 +473,17 @@ func ltCallConsumes(name string, args []int) bool {
 // OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on a negative
 // count, but all of them can leave a number that is not minimally encoded, which
 // aborts the next numeric opcode where minimal encoding is enforced.
+//
+// One that computes with a boolean hazard (only --ir can: `b & 0`, `1 / !b`) is
+// read as one that does.
 func ltOpFails(op string, l, r int) bool {
+	switch op {
+	case "===", "!==", "&&", "||", "!":
+		return false
+	}
+	if (l > 0 && l&(ltBT|ltBF) != 0) || (r > 0 && r&(ltBT|ltBF) != 0) {
+		return true
+	}
 	switch op {
 	case "/", "%":
 		return r&ltOpq != 0
@@ -485,15 +495,29 @@ func ltOpFails(op string, l, r int) bool {
 	return false
 }
 
-// ltOpMayFail: may this operator fail at all, given its right operand's literal?
-func ltOpMayFail(op string, rl ltLit) bool {
+// ltIsByteOp: an operator on the bytes of a value (see ltOpFails).
+func ltIsByteOp(op string) bool {
 	switch op {
-	case "/", "%":
-		return !rl.positive()
 	case "&", "|", "^", "~", "<<", ">>":
 		return true
 	}
 	return false
+}
+
+// ltOpMayFail: may this operator fail at all, given its right operand's literal?
+// A byte operator anywhere in the contract can leave a number that is not
+// minimally encoded, in a local, a property, a helper's parameter or return
+// value, and the next numeric opcode aborts on it. Where it flows is not
+// followed: in such a contract every operator and builtin counts as able to fail.
+func ltOpMayFail(op string, rl ltLit, byteOps bool) bool {
+	if byteOps {
+		return true
+	}
+	switch op {
+	case "/", "%":
+		return !rl.positive()
+	}
+	return ltIsByteOp(op)
 }
 
 // ltOutputs: output intrinsics: what they are given leaves the analysis.
@@ -790,6 +814,8 @@ type sourceGates struct {
 	returnsReached map[string]bool
 	// F-0178 round 2: the contract's property names (see ltScopedBody).
 	props map[string]bool
+	// F-0459: does the contract use a byte operator (see ltOpMayFail)?
+	byteOps bool
 }
 
 func newSourceGates(contract *ContractNode) *sourceGates {
@@ -803,6 +829,14 @@ func newSourceGates(contract *ContractNode) *sourceGates {
 		if m.Visibility == "private" {
 			sg.privates[m.Name] = m
 		}
+		walkExpressionsInBody(m.Body, func(e Expression) {
+			switch x := e.(type) {
+			case BinaryExpr:
+				sg.byteOps = sg.byteOps || ltIsByteOp(x.Op)
+			case UnaryExpr:
+				sg.byteOps = sg.byteOps || ltIsByteOp(x.Op)
+			}
+		})
 	}
 	sg.props = map[string]bool{}
 	for _, p := range contract.Properties {
@@ -1256,13 +1290,13 @@ func (sg *sourceGates) arm(e Expression) ltArm {
 		case CallExpr:
 			if _, ok := sg.privates[ltHelperCallName(x)]; ok {
 				arm.active, arm.effect = true, true
-			} else if id, ok := x.Callee.(Identifier); !ok || !ltNeverFails(id.Name) {
+			} else if id, ok := x.Callee.(Identifier); !ok || sg.byteOps || !ltNeverFails(id.Name) {
 				arm.active = true
 			}
 		case BinaryExpr:
-			arm.active = arm.active || ltOpMayFail(x.Op, ltSourceLit(x.Right))
+			arm.active = arm.active || ltOpMayFail(x.Op, ltSourceLit(x.Right), sg.byteOps && x.Op != "&&" && x.Op != "||")
 		case UnaryExpr:
-			arm.active = arm.active || ltOpMayFail(x.Op, ltLit{})
+			arm.active = arm.active || ltOpMayFail(x.Op, ltLit{}, sg.byteOps)
 		case IndexAccessExpr:
 			arm.active = arm.active || ltSourceLit(x.Index).big == nil
 		case IncrementExpr, DecrementExpr:
@@ -1717,6 +1751,9 @@ func AssertIRLocktimeDomain(program *ir.ANFProgram) error {
 	// F-0459: as sourceGates.tiedProps, for the --ir path.
 	h := &irHelpers{privates: privates}
 	for i := range program.Methods {
+		h.byteOps = h.byteOps || ltIrHasByteOp(program.Methods[i].Body)
+	}
+	for i := range program.Methods {
 		m := &program.Methods[i]
 		if !m.IsPublic || m.Name == "constructor" {
 			continue
@@ -1752,6 +1789,29 @@ type irHelpers struct {
 	returnsReached map[string]bool
 	numbers        map[string]bool
 	inProgress     map[string]bool
+	// F-0459: does the program use a byte operator (see ltOpMayFail)?
+	byteOps bool
+}
+
+func ltIrHasByteOp(bs []ir.ANFBinding) bool {
+	for i := range bs {
+		v := &bs[i].Value
+		switch v.Kind {
+		case "bin_op", "unary_op":
+			if ltIsByteOp(v.Op) {
+				return true
+			}
+		case "if":
+			if ltIrHasByteOp(v.Then) || ltIrHasByteOp(v.Else) {
+				return true
+			}
+		case "loop":
+			if ltIrHasByteOp(v.Body) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gates: the analysis of m for these argument levels; nil inside a call cycle.
@@ -2184,11 +2244,11 @@ func (g *irGates) arm(bs []ir.ANFBinding, lit ltLit) ltArm {
 			switch v.Kind {
 			case "load_param", "load_prop", "load_const", "array_literal":
 			case "unary_op":
-				arm.active = arm.active || ltOpMayFail(v.Op, ltLit{})
+				arm.active = arm.active || ltOpMayFail(v.Op, ltLit{}, g.helpers.byteOps)
 			case "bin_op":
-				arm.active = arm.active || ltOpMayFail(v.Op, g.directLit(v.Right))
+				arm.active = arm.active || ltOpMayFail(v.Op, g.directLit(v.Right), g.helpers.byteOps)
 			case "call":
-				arm.active = arm.active || !ltNeverFails(v.Func)
+				arm.active = arm.active || g.helpers.byteOps || !ltNeverFails(v.Func)
 			case "if":
 				walk(v.Then)
 				walk(v.Else)

@@ -351,7 +351,13 @@ module RunarCompiler
       # magnitude. OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on
       # a negative count, but all of them can leave a number that is not minimally
       # encoded, which aborts the next numeric opcode where that is enforced.
+      #
+      # One that computes with a boolean hazard (only --ir can: b & 0, 1 / !b) is
+      # read as one that does.
       def self.op_fails?(op, l, r)
+        return false if ["===", "!==", "&&", "||", "!"].include?(op)
+        return true if [l, r].any? { |lv| lv.positive? && on?(lv, BT | BF) }
+
         case op
         when "/", "%" then on?(r, OPQ)
         when "&", "|", "^", "~" then carries?(l) || carries?(r)
@@ -361,13 +367,39 @@ module RunarCompiler
       end
 
       # May this operator fail at all, given its right operand's literal?
-      def self.op_may_fail?(op, rl)
+      #
+      # A byte operator anywhere in the contract can leave a number that is not
+      # minimally encoded, in a local, a property, a helper's parameter or return
+      # value, and the next numeric opcode aborts on it. Where it flows is not
+      # followed: in such a contract every operator and builtin counts as able to fail.
+      def self.op_may_fail?(op, rl, byte_ops)
+        return true if byte_ops
+
         n = rl.is_a?(Integer) ? rl : nil
         case op
         when "/", "%" then n.nil? || n <= 0
-        when "&", "|", "^", "~", "<<", ">>" then true
-        else false
+        else byte_op?(op)
         end
+      end
+
+      # An operator on the bytes of a value (see op_fails?).
+      def self.byte_op?(op)
+        ["&", "|", "^", "~", "<<", ">>"].include?(op)
+      end
+
+      # Is there a byte operator anywhere in this source AST?
+      def self.source_byte_op?(root)
+        work = [root]
+        until work.empty?
+          x = work.pop
+          if x.is_a?(Array) then work.concat(x)
+          elsif x.is_a?(Struct)
+            return true if (x.is_a?(BinaryExpr) || x.is_a?(UnaryExpr)) && byte_op?(x.op)
+
+            work.concat(x.to_a)
+          end
+        end
+        false
       end
 
       # Output intrinsics: what they are given leaves the analysis.
@@ -797,6 +829,8 @@ module RunarCompiler
         def initialize(contract)
           @privates = {}
           (contract.methods || []).each { |m| @privates[m.name] = m if m.visibility == "private" }
+          # F-0459: does the contract use a byte operator (see op_may_fail?)?
+          @byte_ops = LocktimeDomain.source_byte_op?((contract.methods || []).map(&:body))
           # F-0178 round 2: the contract's property names (see scoped_body).
           @props = Set.new((contract.properties || []).map(&:name))
           # Helper exits, by helper name and the taint level of each parameter.
@@ -1119,11 +1153,12 @@ module RunarCompiler
             case x
             when CallExpr
               if @privates.key?(LocktimeDomain.helper_call_name(x)) then arm.active = arm.effect = true
-              elsif !x.callee.is_a?(Identifier) || !LocktimeDomain.never_fails?(x.callee.name) then arm.active = true
+              elsif !x.callee.is_a?(Identifier) || @byte_ops || !LocktimeDomain.never_fails?(x.callee.name) then arm.active = true
               end
             when BinaryExpr
-              arm.active = true if LocktimeDomain.op_may_fail?(x.op, LocktimeDomain.source_lit(x.right))
-            when UnaryExpr then arm.active = true if LocktimeDomain.op_may_fail?(x.op, nil)
+              byte_ops = @byte_ops && x.op != "&&" && x.op != "||"
+              arm.active = true if LocktimeDomain.op_may_fail?(x.op, LocktimeDomain.source_lit(x.right), byte_ops)
+            when UnaryExpr then arm.active = true if LocktimeDomain.op_may_fail?(x.op, nil, @byte_ops)
             when IndexAccessExpr then arm.active = true unless x.index.is_a?(BigIntLiteral)
             when IncrementExpr, DecrementExpr then arm.active = arm.effect = true
             end

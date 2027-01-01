@@ -40,6 +40,7 @@ from runar_compiler.frontend.locktime_domain import (
     locktime_domain_message,
     never_fails,
     op_fails,
+    is_byte_op,
     op_may_fail,
     returns_boolean,
     or_all,
@@ -97,6 +98,7 @@ def locktime_domain_error(program: ANFProgram) -> str | None:
     privates = {
         m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
     }
+    byte_ops = any(_has_byte_op(m.body) for m in program.methods)
     for m in program.methods:
         if not m.is_public or m.name == "constructor":
             continue
@@ -104,7 +106,7 @@ def locktime_domain_error(program: ANFProgram) -> str | None:
         tied_props: set[str] = set()
         while True:
             before = len(tied_props)
-            ex = _Helpers(privates, tied_props).exits(m, [])
+            ex = _Helpers(privates, tied_props, byte_ops).exits(m, [])
             if len(tied_props) == before:
                 break
         if unpinned(ex):
@@ -112,12 +114,26 @@ def locktime_domain_error(program: ANFProgram) -> str | None:
     return None
 
 
+def _has_byte_op(bs) -> bool:
+    for b in bs or []:
+        v = b.value
+        if v.kind in ("bin_op", "unary_op") and is_byte_op(v.op):
+            return True
+        if v.kind == "if" and (_has_byte_op(v.then) or _has_byte_op(v.else_)):
+            return True
+        if v.kind == "loop" and _has_byte_op(v.body):
+            return True
+    return False
+
+
 class _Helpers:
     """What an _IrGates asks about the private helpers its method calls (by
     name and argument levels). Mirrors IrHelpers in locktime-domain.ts."""
 
-    def __init__(self, privates: dict[str, ANFMethod], tied_props: set[str]) -> None:
+    def __init__(self, privates: dict[str, ANFMethod], tied_props: set[str], byte_ops: bool) -> None:
         self.privates = privates
+        # F-0459: does the program use a byte operator (see op_may_fail)?
+        self.byte_ops = byte_ops
         self.tied_props = tied_props
         self.exits_of: dict[tuple, frozenset[int]] = {}
         self.gates_of: dict[tuple, _IrGates | None] = {}
@@ -431,11 +447,11 @@ class _IrGates:
             if v.kind in ("load_param", "load_prop", "load_const", "array_literal"):
                 continue
             if v.kind == "unary_op":
-                active = active or op_may_fail(v.op, None)
+                active = active or op_may_fail(v.op, None, self.helpers.byte_ops)
             elif v.kind == "bin_op":
-                active = active or op_may_fail(v.op, self._direct_lit(v.right))
+                active = active or op_may_fail(v.op, self._direct_lit(v.right), self.helpers.byte_ops)
             elif v.kind == "call":
-                active = active or not never_fails(v.func)
+                active = active or self.helpers.byte_ops or not never_fails(v.func)
             elif v.kind == "if":
                 work += [*(v.then or []), *(v.else_ or [])]
             elif v.kind in ("assert", "check_preimage", "get_state_script", "deserialize_state"):

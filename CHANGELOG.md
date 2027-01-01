@@ -52,7 +52,9 @@ keeps the script it was created with. This list is not complete.
   `assert(lt === w)` in a method that also gives `w` a lower bound, encodes it or stores it; an equality with an
   encoding of a number computed from the locktime; a locktime, or a number computed from it, as an operand of `&`, `|`,
   `^`, `~` or on the left of `<<`, `>>` (the script aborts when `&`, `|`, `^` get numbers of unequal byte length); and a
-  boolean local such as `const ok = lt < deadline && checkSig(...)`, whose right side can abort. A locktime read by
+  boolean local such as `const ok = lt < deadline && checkSig(...)`, whose right side can abort. In a contract that uses
+  `&`, `|`, `^`, `~`, `<<` or `>>` anywhere, every operator and builtin in such a right side, or in a ternary or `if` arm,
+  counts as able to abort: these operators can leave a number that is not minimally encoded. A locktime read by
   slicing the raw preimage instead of `extractLocktime` is still not recognised. Contracts that still compile keep their
   bytes.
 - **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never

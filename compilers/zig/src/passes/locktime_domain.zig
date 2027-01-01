@@ -418,12 +418,19 @@ pub fn callConsumes(name: []const u8, args: []const Level) bool {
 /// Does this operator fail for a small locktime? A zero divisor; or an operator
 /// on the BYTES of a value: OP_AND / OP_OR / OP_XOR abort when their operands
 /// differ in length, and the length of a number is its magnitude. OP_LSHIFT /
-/// OP_RSHIFT (and OP_INVERT, which the callers charge the same way) abort by
+/// OP_RSHIFT (and OP_INVERT, see `unaryFails`) abort by
 /// themselves only on a negative count, but all of them can leave a number that
 /// is not minimally encoded, which aborts the next numeric opcode where minimal
 /// encoding is enforced.
+///
+/// One that computes with a boolean hazard (only --ir can: `b & 0`, `1 / !b`) is
+/// read as one that does.
 pub fn opFails(op_: ?types.BinOperator, l: Level, r: Level) bool {
     const op = op_ orelse return false;
+    switch (op) {
+        .eq, .neq, .and_op, .or_op => return false,
+        else => if (hazard(l) or hazard(r)) return true,
+    }
     return switch (op) {
         .div, .mod => on(r, OPQ),
         .bitand, .bitor, .bitxor => carries(l) or carries(r),
@@ -432,13 +439,41 @@ pub fn opFails(op_: ?types.BinOperator, l: Level, r: Level) bool {
     };
 }
 
+/// `opFails` for a unary operator.
+pub fn unaryFails(op_: ?types.UnaryOperator, lv: Level) bool {
+    const op = op_ orelse return false;
+    return switch (op) {
+        .not => false,
+        .negate => hazard(lv),
+        .bitnot => escapes(lv),
+    };
+}
+
+/// A boolean with an outcome that relies on a large locktime.
+fn hazard(lv: Level) bool {
+    return lv > 0 and on(lv, BT | BF);
+}
+
+/// An operator on the bytes of a value (see `opFails`); `~` is the unary one.
+pub fn isByteOp(op_: ?types.BinOperator) bool {
+    const op = op_ orelse return false;
+    return switch (op) {
+        .bitand, .bitor, .bitxor, .lshift, .rshift => true,
+        else => false,
+    };
+}
+
 /// May this operator fail at all, given its right operand's literal?
-pub fn opMayFail(op_: ?types.BinOperator, rl: Lit) bool {
+/// A byte operator anywhere in the contract can leave a number that is not
+/// minimally encoded, in a local, a property, a helper's parameter or return
+/// value, and the next numeric opcode aborts on it. Where it flows is not
+/// followed: in such a contract every operator and builtin counts as able to fail.
+pub fn opMayFail(op_: ?types.BinOperator, rl: Lit, byte_ops: bool) bool {
+    if (byte_ops) return true;
     const op = op_ orelse return false;
     return switch (op) {
         .div, .mod => !positive(rl),
-        .bitand, .bitor, .bitxor, .lshift, .rshift => true,
-        else => false,
+        else => isByteOp(op),
     };
 }
 
@@ -918,9 +953,25 @@ fn stmtExprs(a: Allocator, list: []const Statement, out: *Exprs, stores: *std.Ar
 
 const Flow = struct { live: PathSet, returned: PathSet };
 
+fn sourceHasByteOp(a: Allocator, contract: ContractNode) Allocator.Error!bool {
+    for (contract.methods) |m| {
+        var roots: Exprs = .empty;
+        var stores: std.ArrayListUnmanaged(types.Assign) = .empty;
+        try stmtExprs(a, m.body, &roots, &stores);
+        for (try allExprs(a, roots.items)) |x| switch (x) {
+            .binary_op => |b| if (isByteOp(b.op)) return true,
+            .unary_op => |u| if (u.op == .bitnot) return true,
+            else => {},
+        };
+    }
+    return false;
+}
+
 const SourceGates = struct {
     a: Allocator,
     contract: ContractNode,
+    /// F-0459: does the contract use a byte operator (see `opMayFail`)?
+    byte_ops: bool,
     /// Helper exits, by helper name and the taint level of each argument.
     helper_exits: std.StringHashMapUnmanaged(PathSet) = .empty,
     in_progress: std.StringHashMapUnmanaged(void) = .empty,
@@ -1233,7 +1284,7 @@ const SourceGates = struct {
             },
             .unary_op => |u| {
                 const s = try g.expr(u.operand, states, false);
-                return orAll(s, pathBits(u.op == .bitnot and carries(g.level(u.operand)), G2));
+                return orAll(s, pathBits(unaryFails(u.op, g.level(u.operand)), G2));
             },
             .ternary => |t| {
                 const then = try g.armOf(t.then_expr);
@@ -1271,17 +1322,17 @@ const SourceGates = struct {
             .call => |c| if (g.barePrivate(c) != null) {
                 arm.active = true;
                 arm.effect = true;
-            } else if (!neverFails(c.callee)) {
+            } else if (g.byte_ops or !neverFails(c.callee)) {
                 arm.active = true;
             },
             .method_call => |mc| {
                 arm.active = true;
                 if (g.lookupPrivate(mc.method) != null) arm.effect = true;
             },
-            .binary_op => |b| if (opMayFail(b.op, sourceLit(b.right))) {
+            .binary_op => |b| if (opMayFail(b.op, sourceLit(b.right), g.byte_ops and b.op != .and_op and b.op != .or_op)) {
                 arm.active = true;
             },
-            .unary_op => |u| if (u.op == .bitnot) {
+            .unary_op => |u| if (g.byte_ops or u.op == .bitnot) {
                 arm.active = true;
             },
             .index_access => |ia| if (literalOf(ia.index) == null) {
@@ -1643,6 +1694,10 @@ fn localBindings(a: Allocator, body: []const Statement) Allocator.Error!Bindings
 pub fn hasUnpinnedLocktimeGate(contract: ContractNode, method: MethodNode) bool {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    var g: SourceGates = .{ .a = arena.allocator(), .contract = contract };
+    var g: SourceGates = .{
+        .a = arena.allocator(),
+        .contract = contract,
+        .byte_ops = sourceHasByteOp(arena.allocator(), contract) catch @panic("out of memory"),
+    };
     return g.unpinnedGate(method) catch @panic("out of memory");
 }

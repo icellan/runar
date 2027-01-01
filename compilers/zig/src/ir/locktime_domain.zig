@@ -136,9 +136,22 @@ const IrLevelCtx = struct {
     }
 };
 
+fn hasByteOp(bs: []const types.ANFBinding) bool {
+    for (bs) |b| switch (b.value) {
+        .bin_op => |op| if (ld.isByteOp(types.BinOperator.fromTsString(op.op))) return true,
+        .unary_op => |u| if (eql(u.op, "~")) return true,
+        .@"if" => |iff| if (hasByteOp(iff.then) or hasByteOp(iff.@"else")) return true,
+        .loop => |lp| if (hasByteOp(lp.body)) return true,
+        else => {},
+    };
+    return false;
+}
+
 const Program = struct {
     a: Allocator,
     methods: []const types.ANFMethod,
+    /// F-0459: does the program use a byte operator (see `ld.opMayFail`)?
+    byte_ops: bool,
     exits_of: std.StringHashMapUnmanaged(ld.PathSet) = .empty,
     in_progress: std.StringHashMapUnmanaged(void) = .empty,
     gates_of: std.StringHashMapUnmanaged(?*Gates) = .empty,
@@ -435,9 +448,9 @@ const Gates = struct {
             var effect = rebound;
             switch (b.value) {
                 .load_param, .load_prop, .load_const, .array_literal => {},
-                .unary_op => |u| active = active or eql(u.op, "~"),
-                .bin_op => |op| active = active or ld.opMayFail(types.BinOperator.fromTsString(op.op), g.directLit(op.right)),
-                .call => |c| active = active or !ld.neverFails(c.func),
+                .unary_op => |u| active = active or g.prog.byte_ops or eql(u.op, "~"),
+                .bin_op => |op| active = active or ld.opMayFail(types.BinOperator.fromTsString(op.op), g.directLit(op.right), g.prog.byte_ops),
+                .call => |c| active = active or g.prog.byte_ops or !ld.neverFails(c.func),
                 .@"if" => |iff| for ([2][]const types.ANFBinding{ iff.then, iff.@"else" }) |inner| {
                     const x = g.armOf(inner, null);
                     active = active or x.active;
@@ -580,7 +593,7 @@ const Gates = struct {
                     if (g.compare(b.value) == .gate) s = ld.orAll(s, ld.G);
                     if (ld.opFails(types.BinOperator.fromTsString(op.op), g.level(op.left), g.level(op.right))) s = ld.orAll(s, ld.G2);
                 },
-                .unary_op => |u| if (eql(u.op, "~") and ld.carries(g.level(u.operand))) {
+                .unary_op => |u| if (ld.unaryFails(types.UnaryOperator.fromTsString(u.op), g.level(u.operand))) {
                     s = ld.orAll(s, ld.G2);
                 },
                 .call => |c| {
@@ -646,13 +659,16 @@ pub fn check(allocator: Allocator, methods: []const types.ANFMethod) Error!void 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const byte_ops = for (methods) |m| {
+        if (hasByteOp(m.body)) break true;
+    } else false;
     for (methods) |m| {
         if (!m.is_public or eql(m.name, "constructor")) continue;
         // F-0459: as SourceGates.tied_props: the walk repeats until it stops growing.
         var tied_props: std.StringHashMapUnmanaged(void) = .empty;
         const ex = while (true) {
             const before = tied_props.count();
-            var prog: Program = .{ .a = a, .methods = methods, .tied_props = tied_props };
+            var prog: Program = .{ .a = a, .methods = methods, .byte_ops = byte_ops, .tied_props = tied_props };
             const ex = try prog.exits(m, &.{});
             tied_props = prog.tied_props;
             if (tied_props.count() == before) break ex;

@@ -495,7 +495,16 @@ fn call_consumes(name: &str, args: &[Level]) -> bool {
 /// OP_RSHIFT / OP_INVERT abort by themselves only on a negative count, but all
 /// of them can leave a number that is not minimally encoded, which aborts the
 /// next numeric opcode where minimal encoding is enforced.
+///
+/// One that computes with a boolean hazard (only --ir can: `b & 0`, `1 / !b`) is
+/// read as one that does.
 fn op_fails(op: &str, l: Level, r: Level) -> bool {
+    if matches!(op, "===" | "!==" | "&&" | "||" | "!") {
+        return false;
+    }
+    if [l, r].iter().any(|lv| *lv > 0 && lv & (BT | BF) != 0) {
+        return true;
+    }
     match op {
         "/" | "%" => r & OPQ != 0,
         "&" | "|" | "^" | "~" => carries(l) || carries(r),
@@ -505,12 +514,45 @@ fn op_fails(op: &str, l: Level, r: Level) -> bool {
 }
 
 /// May this operator fail at all, given its right operand's literal?
-fn op_may_fail(op: &str, rl: &Lit) -> bool {
+///
+/// A byte operator anywhere in the contract can leave a number that is not
+/// minimally encoded, in a local, a property, a helper's parameter or return
+/// value, and the next numeric opcode aborts on it. Where it flows is not
+/// followed: in such a contract every operator and builtin counts as able to fail.
+fn op_may_fail(op: &str, rl: &Lit, byte_ops: bool) -> bool {
+    if byte_ops {
+        return true;
+    }
     match op {
         "/" | "%" => !rl.positive(),
-        "&" | "|" | "^" | "~" | "<<" | ">>" => true,
-        _ => false,
+        _ => is_byte_op(op),
     }
+}
+
+/// An operator on the bytes of a value (see `op_fails`).
+fn is_byte_op(op: &str) -> bool {
+    matches!(op, "&" | "|" | "^" | "~" | "<<" | ">>")
+}
+
+fn source_has_byte_op(contract: &ContractNode) -> bool {
+    contract.methods.iter().any(|m| {
+        let (mut ss, mut es) = (Vec::new(), Vec::new());
+        flatten(&m.body, &mut ss, &mut es);
+        es.iter().any(|e| match e {
+            Expression::BinaryExpr { op, .. } => is_byte_op(op.as_str()),
+            Expression::UnaryExpr { op, .. } => is_byte_op(op.as_str()),
+            _ => false,
+        })
+    })
+}
+
+fn ir_has_byte_op(bs: &[ANFBinding]) -> bool {
+    bs.iter().any(|b| match &b.value {
+        ANFValue::BinOp { op, .. } | ANFValue::UnaryOp { op, .. } => is_byte_op(op),
+        ANFValue::If { then, else_branch, .. } => ir_has_byte_op(then) || ir_has_byte_op(else_branch),
+        ANFValue::Loop { body, .. } => ir_has_byte_op(body),
+        _ => false,
+    })
 }
 
 /// Output intrinsics: what they are given leaves the analysis.
@@ -804,6 +846,8 @@ struct SourceGates<'a> {
     privates: HashMap<&'a str, &'a MethodNode>,
     /// F-0178 round 2: the contract's property names (see `scoped_body`).
     props: HashSet<&'a str>,
+    /// F-0459: does the contract use a byte operator (see `op_may_fail`)?
+    byte_ops: bool,
     /// Analyses, by helper key (name + argument levels); None while in progress.
     analyses: RefCell<HashMap<String, Option<Rc<SourceAnalysis>>>>,
     /// F-0459: properties an equality ties to a locktime-derived value, in the
@@ -896,6 +940,7 @@ impl<'a> SourceGates<'a> {
                 .map(|m| (m.name.as_str(), m))
                 .collect(),
             props: contract.properties.iter().map(|p| p.name.as_str()).collect(),
+            byte_ops: source_has_byte_op(contract),
             analyses: RefCell::default(),
             tied_props: RefCell::default(),
             returns_reached: RefCell::default(),
@@ -1267,10 +1312,14 @@ impl<'a> SourceGates<'a> {
                 Expression::CallExpr { callee, args, .. } => {
                     let helper = self.private_callee(callee, args).is_some();
                     let safe = matches!(callee.as_ref(), Expression::Identifier { name, .. } if never_fails(name));
+                    let safe = safe && !self.byte_ops;
                     (helper || !safe, helper)
                 }
-                Expression::BinaryExpr { op, right, .. } => (op_may_fail(op.as_str(), &source_lit(right)), false),
-                Expression::UnaryExpr { op, .. } => (op_may_fail(op.as_str(), &Lit::None), false),
+                Expression::BinaryExpr { op, right, .. } => {
+                    let byte_ops = self.byte_ops && !matches!(op.as_str(), "&&" | "||");
+                    (op_may_fail(op.as_str(), &source_lit(right), byte_ops), false)
+                },
+                Expression::UnaryExpr { op, .. } => (op_may_fail(op.as_str(), &Lit::None, self.byte_ops), false),
                 Expression::IndexAccess { index, .. } => {
                     (!matches!(index.as_ref(), Expression::BigIntLiteral { .. }), false)
                 }
@@ -1706,6 +1755,7 @@ pub fn assert_ir_locktime_domain(program: &ANFProgram) -> Result<(), String> {
         .filter(|m| !m.is_public && m.name != "constructor")
         .map(|m| (m.name.as_str(), m))
         .collect();
+    let byte_ops = program.methods.iter().any(|m| ir_has_byte_op(&m.body));
     for m in &program.methods {
         if !m.is_public || m.name == "constructor" {
             continue;
@@ -1716,6 +1766,7 @@ pub fn assert_ir_locktime_domain(program: &ANFProgram) -> Result<(), String> {
             let before = tied_props.len();
             let helpers = IrHelpers {
                 privates: privates.clone(),
+                byte_ops,
                 tied_props: RefCell::new(tied_props),
                 exits_of: RefCell::default(),
                 gates_of: RefCell::default(),
@@ -1741,6 +1792,8 @@ pub fn assert_ir_locktime_domain(program: &ANFProgram) -> Result<(), String> {
 /// and argument levels). Mirrors `IrHelpers` in locktime-domain.ts.
 struct IrHelpers<'a> {
     privates: HashMap<&'a str, &'a ANFMethod>,
+    /// F-0459: does the program use a byte operator (see `op_may_fail`)?
+    byte_ops: bool,
     tied_props: RefCell<HashSet<String>>,
     exits_of: RefCell<HashMap<String, PathSet>>,
     gates_of: RefCell<HashMap<String, Option<Rc<IrGates<'a>>>>>,
@@ -2093,7 +2146,7 @@ impl<'a> IrGates<'a> {
     }
 
     /// F-0459: as `SourceGates::arm`.
-    fn arm(&self, bs: &[ANFBinding], lit: Option<bool>) -> Arm {
+    fn arm(&self, bs: &[ANFBinding], lit: Option<bool>, byte_ops: bool) -> Arm {
         let mut arm = Arm { lit, active: false, effect: false };
         for b in bs {
             let name = b.name.as_str();
@@ -2103,11 +2156,11 @@ impl<'a> IrGates<'a> {
                 | ANFValue::LoadProp { .. }
                 | ANFValue::LoadConst { .. }
                 | ANFValue::ArrayLiteral { .. } => (false, false),
-                ANFValue::UnaryOp { op, .. } => (op_may_fail(op, &Lit::None), false),
-                ANFValue::BinOp { op, right, .. } => (op_may_fail(op, &self.direct_lit(right)), false),
-                ANFValue::Call { func, .. } => (!never_fails(func), false),
+                ANFValue::UnaryOp { op, .. } => (op_may_fail(op, &Lit::None, byte_ops), false),
+                ANFValue::BinOp { op, right, .. } => (op_may_fail(op, &self.direct_lit(right), byte_ops), false),
+                ANFValue::Call { func, .. } => (byte_ops || !never_fails(func), false),
                 ANFValue::If { then, else_branch, .. } => {
-                    let (t, e) = (self.arm(then, None), self.arm(else_branch, None));
+                    let (t, e) = (self.arm(then, None, byte_ops), self.arm(else_branch, None, byte_ops));
                     (t.active || e.active, t.effect || e.effect)
                 }
                 ANFValue::Assert { .. }
@@ -2280,7 +2333,7 @@ impl<'a> IrGates<'a> {
                         s,
                         self.level(cond),
                         must,
-                        [self.arm(then, tl), self.arm(else_branch, el)],
+                        [self.arm(then, tl, helpers.byte_ops), self.arm(else_branch, el, helpers.byte_ops)],
                         |x| self.run(then, x, helpers),
                         |x| self.run(else_branch, x, helpers),
                     );
