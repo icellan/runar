@@ -17,7 +17,7 @@ test "compile-check IntentCurrentBlockHeight.runar.zig" {
 }
 
 // Proves: spend() reads the height the native mock reports (runar.setMockBlockHeight, the native counterpart of extractLocktime(txPreimage)): at or above the deadline it passes and bumps count; one below the deadline it aborts with the Runar assertion. Also pins that currentBlockHeight is reachable as runar.currentBlockHeight (N-375: it was defined in builtins.zig but never re-exported, so this file could not build natively).
-// Does not prove: that the compiled script reads the preimage locktime (conformance / on-chain property), nor that a real transaction's nLockTime is what the mock reports, nor the nSequence check (the native extractSequence is a constant). tests/f0258-block-height-gate.test.ts runs those on the script engine.
+// Does not prove: that the compiled script reads the preimage locktime (conformance / on-chain property), nor that a real transaction's nLockTime and nSequence are what the mocks report. tests/f0258-block-height-gate.test.ts runs those on the script engine.
 
 test "IntentCurrentBlockHeight spend passes at and above the deadline" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
@@ -41,4 +41,8 @@ test "IntentCurrentBlockHeight spend aborts before the deadline" {
 // with the Runar assertion, as the compiled script's currentBlockHeight pin does.
 test "IntentCurrentBlockHeight spend aborts on a timestamp-domain locktime" {
     try root.expectAssertFailure("intent-current-block-height-timestamp-locktime");
+}
+
+test "IntentCurrentBlockHeight spend aborts on a final input" {
+    try root.expectAssertFailure("intent-current-block-height-final-sequence");
 }

@@ -296,6 +296,17 @@ module Runar
     end
     # rubocop:enable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
 
+    # Whether +finalize_call+ takes the hex string +sig_hex+: an empty signature
+    # (what OP_CHECKSIG needs to push false under NULLFAIL), or strict DER
+    # followed by exactly one sighash-type byte. The type itself and a high S are
+    # not judged.
+    def checksig_format_or_empty?(sig_hex)
+      return false unless sig_hex.is_a?(String) && sig_hex.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+      return true if sig_hex.empty?
+
+      !parse_der_signature_bytes([sig_hex[0...-2]].pack('H*'), sighash_byte: false).nil?
+    end
+
     # A DER INTEGER body is canonical for an unsigned value when it is not
     # negative (top bit clear) and carries no superfluous leading 0x00.
     def canonical_der_integer?(component)

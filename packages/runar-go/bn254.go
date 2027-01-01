@@ -8,8 +8,30 @@ import (
 // BN254 field prime: p = 21888242871839275222246405745257275088696311157297823662689037894645226208583
 var bn254P, _ = new(big.Int).SetString("21888242871839275222246405745257275088696311157297823662689037894645226208583", 10)
 
+// bn254RequireField panics unless every operand is a field element, 0 <= x < p.
+// The compiled bn254Field* builtins abort on any other operand (F-196, F-0395).
+func bn254RequireField(name string, operands ...*big.Int) {
+	for _, x := range operands {
+		if x.Sign() < 0 || x.Cmp(bn254P) >= 0 {
+			panic(fmt.Sprintf("runar: %s: operand %s is not a field element (0 <= x < p); the compiled script aborts on this input", name, x))
+		}
+	}
+}
+
+// bn254RequirePoint decodes p, and panics unless it is 64 bytes with both
+// coordinates below p. The compiled bn254G1Add and bn254G1Negate scripts abort on
+// any other blob (R-141, F-0395).
+func bn254RequirePoint(name string, p []byte) (*big.Int, *big.Int) {
+	x, y := bn254DecodePoint(p)
+	if len(p) != 64 || x.Cmp(bn254P) >= 0 || y.Cmp(bn254P) >= 0 {
+		panic(fmt.Sprintf("runar: %s: point is not 64 bytes with both coordinates below p (got %d bytes); the compiled script aborts on this input", name, len(p)))
+	}
+	return x, y
+}
+
 // Bn254FieldAdd returns (a + b) mod p.
 func Bn254FieldAdd(a, b *big.Int) *big.Int {
+	bn254RequireField("Bn254FieldAdd", a, b)
 	r := new(big.Int).Add(a, b)
 	r.Mod(r, bn254P)
 	return r
@@ -18,6 +40,7 @@ func Bn254FieldAdd(a, b *big.Int) *big.Int {
 // Bn254FieldSub returns (a - b) mod p (non-negative).
 // Go's big.Int.Mod always returns a non-negative result (Euclidean modulus).
 func Bn254FieldSub(a, b *big.Int) *big.Int {
+	bn254RequireField("Bn254FieldSub", a, b)
 	r := new(big.Int).Sub(a, b)
 	r.Mod(r, bn254P)
 	return r
@@ -25,6 +48,7 @@ func Bn254FieldSub(a, b *big.Int) *big.Int {
 
 // Bn254FieldMul returns (a * b) mod p.
 func Bn254FieldMul(a, b *big.Int) *big.Int {
+	bn254RequireField("Bn254FieldMul", a, b)
 	r := new(big.Int).Mul(a, b)
 	r.Mod(r, bn254P)
 	return r
@@ -33,6 +57,7 @@ func Bn254FieldMul(a, b *big.Int) *big.Int {
 // Bn254FieldInv returns the multiplicative inverse of a mod p via Fermat's little theorem.
 // Returns 0 for a == 0 (mathematically undefined; 0^(p-2) mod p == 0).
 func Bn254FieldInv(a *big.Int) *big.Int {
+	bn254RequireField("Bn254FieldInv", a)
 	exp := new(big.Int).Sub(bn254P, big.NewInt(2))
 	return new(big.Int).Exp(a, exp, bn254P)
 }
@@ -40,6 +65,7 @@ func Bn254FieldInv(a *big.Int) *big.Int {
 // Bn254FieldNeg returns (p - a) mod p.
 // Go's big.Int.Mod always returns a non-negative result (Euclidean modulus).
 func Bn254FieldNeg(a *big.Int) *big.Int {
+	bn254RequireField("Bn254FieldNeg", a)
 	r := new(big.Int).Sub(bn254P, a)
 	r.Mod(r, bn254P)
 	return r
@@ -54,15 +80,16 @@ var bn254B = big.NewInt(3)
 // Returns the sum P + Q. Handles identity (zero-point) and doubling cases.
 // The returned slice is always freshly allocated — never aliases p1 or p2.
 //
-// Panics (fails closed) exactly where the compiled bn254G1Add script aborts
-// (F-091): px != qx while py + qy == 0 mod p, the omega-partner pairs
+// Panics (fails closed) exactly where the compiled bn254G1Add script aborts: an
+// operand that is not 64 bytes with both coordinates below p (R-141), and
+// (F-091) px != qx while py + qy == 0 mod p, the omega-partner pairs
 // Q = (w*px, -py), w a primitive cube root of unity, where the script's
 // unified slope is 0/0. The check precedes the identity handling, as in the
 // script. Bn254G1ScalarMul uses bn254G1AddUnchecked: its script is a different
 // primitive with its own check, on the base point.
 func Bn254G1Add(p1, p2 []byte) []byte {
-	x1, y1 := bn254DecodePoint(p1)
-	x2, y2 := bn254DecodePoint(p2)
+	x1, y1 := bn254RequirePoint("Bn254G1Add", p1)
+	x2, y2 := bn254RequirePoint("Bn254G1Add", p2)
 	if x1.Cmp(x2) != 0 && new(big.Int).Mod(new(big.Int).Add(y1, y2), bn254P).Sign() == 0 {
 		panic("runar: Bn254G1Add: omega-partner collision (px != qx, py + qy == 0 mod p); the compiled bn254G1Add script aborts on this input")
 	}
@@ -155,10 +182,7 @@ func bn254G1Double(x, y *big.Int) []byte {
 // >= p, or a point that is neither on the curve nor the all-zero O. The scalar
 // does not matter. O times any scalar is O.
 func Bn254G1ScalarMul(p []byte, s *big.Int) []byte {
-	x, y := bn254DecodePoint(p)
-	if len(p) != 64 || x.Cmp(bn254P) >= 0 || y.Cmp(bn254P) >= 0 {
-		panic("runar: Bn254G1ScalarMul: point is not 64 bytes with both coordinates below p; the compiled bn254G1ScalarMul script aborts on this input")
-	}
+	x, y := bn254RequirePoint("Bn254G1ScalarMul", p)
 	if !(x.Sign() == 0 && y.Sign() == 0) && !Bn254G1OnCurve(p) {
 		panic("runar: Bn254G1ScalarMul: point is neither on BN254 G1 nor the point at infinity; the compiled bn254G1ScalarMul script aborts on this input")
 	}
@@ -190,9 +214,10 @@ func Bn254G1ScalarMul(p []byte, s *big.Int) []byte {
 }
 
 // Bn254G1Negate returns the negation of a BN254 G1 point: (x, p - y).
+// It panics where the compiled script aborts: see bn254RequirePoint.
 // The returned slice is always freshly allocated — never aliases p.
 func Bn254G1Negate(p []byte) []byte {
-	x, y := bn254DecodePoint(p)
+	x, y := bn254RequirePoint("Bn254G1Negate", p)
 	if y.Sign() == 0 {
 		out := make([]byte, 64)
 		copy(out, p)
@@ -206,9 +231,13 @@ func Bn254G1Negate(p []byte) []byte {
 // Bn254G1OnCurve checks if a point is on the BN254 G1 curve: y^2 == x^3 + 3 mod p.
 // The identity point (0, 0) is REJECTED here to match the compiled Script
 // codegen in compilers/go/codegen/bn254.go (EmitBN254G1OnCurve), which evaluates
-// y² == x³ + 3 directly and fails for (0, 0) since 0 ≠ 3.
+// y² == x³ + 3 directly and fails for (0, 0) since 0 ≠ 3. Like that script it is
+// false, not a panic, for a length other than 64 bytes and for a coordinate >= p.
 func Bn254G1OnCurve(p []byte) bool {
 	x, y := bn254DecodePoint(p)
+	if len(p) != 64 || x.Cmp(bn254P) >= 0 || y.Cmp(bn254P) >= 0 {
+		return false
+	}
 	// y^2 mod p
 	lhs := new(big.Int).Mul(y, y)
 	lhs.Mod(lhs, bn254P)

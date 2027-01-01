@@ -25,6 +25,12 @@ def assert_(condition: bool) -> None:
         raise AssertionError("runar: assertion failed")
 
 
+def exit(condition: bool) -> None:
+    """The ``exit`` builtin, another spelling of :func:`assert_`. It shadows
+    Python's own ``exit`` in a contract that imports it."""
+    assert_(condition)
+
+
 # -- Real ECDSA Verification ------------------------------------------------
 
 def check_sig(sig, pk) -> bool:
@@ -149,6 +155,8 @@ def verify_ecdsa_p256(msg: bytes, sig: bytes, pubkey: bytes) -> bool:
     if prefix not in (0x02, 0x03) or len(pubkey) != 33:
         return False
     pkx = int.from_bytes(pubkey[1:], 'big')
+    if pkx >= _P256_P:  # F-0395: the script requires x < p
+        return False
     # Recover y from x: y^2 = x^3 + ax + b (mod p)
     y2 = (pow(pkx, 3, _P256_P) + _P256_A * pkx + _P256_B) % _P256_P
     y = pow(y2, (_P256_P + 1) // 4, _P256_P)
@@ -246,6 +254,8 @@ def verify_ecdsa_p384(msg: bytes, sig: bytes, pubkey: bytes) -> bool:
     if prefix not in (0x02, 0x03) or len(pubkey) != 49:
         return False
     pkx = int.from_bytes(pubkey[1:], 'big')
+    if pkx >= _P384_P:  # F-0395: the script requires x < p
+        return False
     # Recover y from x: y^2 = x^3 + ax + b (mod p)
     y2 = (pow(pkx, 3, _P384_P) + _P384_A * pkx + _P384_B) % _P384_P
     y = pow(y2, (_P384_P + 1) // 4, _P384_P)
@@ -527,10 +537,15 @@ def sha256_finalize(state: bytes, remaining: bytes, msg_bit_len: int) -> bytes:
         Final 32-byte SHA-256 digest.
 
     Raises:
-        ValueError: if msg_bit_len is outside [0, 2^64) (GK-BUG-013) or is not
+        ValueError: if remaining is longer than 119 bytes (F-142), or if
+            msg_bit_len is outside [0, 2^64) (GK-BUG-013) or is not
             8 * len(remaining) plus a multiple of 512 (F-0389). The compiled
             script refuses both.
     """
+    # The compiled script's two-block path pads to 120 bytes and aborts on a
+    # longer tail (F-142).
+    if len(remaining) > 119:
+        raise ValueError(f"sha256Finalize: remaining must be 0-119 bytes, got {len(remaining)}")
     # GK-BUG-013: the compiled script requires the 9th byte of msgBitLen's
     # 9-byte OP_NUM2BIN form to be 0x00, i.e. 0 <= msg_bit_len < 2^64.
     if not 0 <= msg_bit_len < 1 << 64:
@@ -589,8 +604,35 @@ def ripemd160(data) -> bytes:
 
 # -- Mock Preimage Extraction ------------------------------------------------
 
+_mock_locktime = 0
+_mock_sequence = 0xfffffffe
+
+
 def extract_locktime(preimage: bytes) -> int:
-    return 0
+    """Returns 0 in test mode, unless a test has set another value with
+    ``set_mock_locktime``.
+
+    A placeholder: no preimage is read, so a passing native test says nothing about
+    the real transaction's value (docs/testing-guide.md)."""
+    return _mock_locktime
+
+
+def set_mock_locktime(locktime: int) -> int:
+    """Set what ``extract_locktime`` and ``current_block_height`` return in test
+    mode, and return the previous value."""
+    global _mock_locktime
+    prev, _mock_locktime = _mock_locktime, locktime
+    return prev
+
+
+def set_mock_sequence(sequence: int) -> int:
+    """Set what ``extract_sequence`` returns in test mode, and return the
+    previous value. 0xffffffff is a final input, for which nLockTime is not
+    enforced."""
+    global _mock_sequence
+    prev, _mock_sequence = _mock_sequence, sequence
+    return prev
+
 
 def extract_output_hash(preimage) -> bytes:
     """Returns the preimage's hashOutputs field in test mode: the 32 bytes
@@ -605,20 +647,28 @@ def extract_output_hash(preimage) -> bytes:
     return b'\x00' * 32
 
 def extract_amount(preimage: bytes) -> int:
+    """Returns 10000 in test mode.
+
+    A placeholder: no preimage is read, so a passing native test says nothing about
+    the real transaction's value (docs/testing-guide.md)."""
     return 10000
 
 def extract_version(preimage: bytes) -> int:
     return 1
 
 def extract_sequence(preimage: bytes) -> int:
-    """Returns 0xfffffffe in test mode. That is
+    """Returns 0xfffffffe in test mode, unless a test has set another value
+    with ``set_mock_sequence``. That is
     the SDK's own non-final default (``resolveInputSequence``), the value the
     TypeScript TestContract interpreter returns, and the value all the SDK ANF
     interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
     one value that makes a #131 finality guard fail off-chain and makes
     nLockTime a consensus no-op on-chain (W7).
+
+    A placeholder: no preimage is read, so a passing native test says nothing about
+    the real transaction's value (docs/testing-guide.md).
     """
-    return 0xFFFFFFFE
+    return _mock_sequence
 
 def extract_hash_prevouts(preimage: bytes) -> bytes:
     """Returns hash256(72 zero bytes) in test mode.
@@ -641,33 +691,87 @@ def extract_script_code(preimage: bytes) -> bytes:
         return preimage[104:-52]
     return b''
 
+def extract_hash_sequence(preimage: bytes) -> bytes:
+    """hashSequence, or hash256 of one 0xfffffffe nSequence (the value
+    :func:`extract_sequence` returns) for a short preimage."""
+    if len(preimage) >= 68:
+        return preimage[36:68]
+    return hash256(b'\xfe\xff\xff\xff')
+
+def extract_input_index(preimage: bytes) -> int:
+    """The prevout output index: the last 4 bytes of :func:`extract_outpoint`."""
+    return int.from_bytes(extract_outpoint(preimage)[32:], 'little')
+
+def extract_outputs(preimage) -> bytes:
+    """Alias for :func:`extract_output_hash`."""
+    return extract_output_hash(preimage)
+
+def extract_sig_hash_type(preimage: bytes) -> int:
+    """Returns 0x41 (ALL|FORKID) in test mode."""
+    return 0x41
+
 
 # -- Intent sub-covenant intrinsics (BSVM Phase 13) --------------------------
-# Test-mode stubs for the cross-covenant witness-bridge intrinsics. The
-# compiler emits hash256(witness) == expectedScriptHash on-chain; off-chain
-# Python tests have no other inputs / no real outputs to inspect, so these
-# are essentially no-ops. See docs/cross-covenant-pattern.md.
+# On-chain the spender supplies the witnesses in the unlocking script. Natively
+# a test sets them, and the same assertions run (F-0977: these used to return an
+# empty value or do nothing). See docs/cross-covenant-pattern.md.
+
+_mock_prev_output_scripts: dict[int, bytes] = {}
+_mock_serialised_outputs = b''
+
+
+def set_mock_prev_output_script(input_index: int, script: bytes) -> bytes:
+    """Set the script that ``extract_prev_output_script(input_index, ...)`` checks
+    and returns, and return the previous one. Without it the script is empty."""
+    prev = _mock_prev_output_scripts.get(input_index, b'')
+    _mock_prev_output_scripts[input_index] = _as_bytes(script)
+    return prev
+
+
+def set_mock_serialised_outputs(outputs: bytes) -> bytes:
+    """Set the serialised transaction outputs that ``require_output_p2pkh``
+    checks, and return the previous value. Without it there are none."""
+    global _mock_serialised_outputs
+    prev, _mock_serialised_outputs = _mock_serialised_outputs, _as_bytes(outputs)
+    return prev
+
+
+def reset_mocks() -> None:
+    """Undo every ``set_mock_*`` call. The mock values are module globals, so call
+    this between tests (an autouse pytest fixture does); otherwise a value that one
+    test sets reaches later tests."""
+    set_mock_locktime(0)
+    set_mock_sequence(0xfffffffe)
+    _mock_prev_output_scripts.clear()
+    set_mock_serialised_outputs(b'')
+    set_mock_continuation_amount(10000)
+
 
 def extract_prev_output_script(input_index: int, expected_script_hash, prefix_len: int | None = None) -> bytes:
-    """Test-mode stub for the cross-input previous-output script
-    witness-bridge intrinsic. Returns an empty ByteString.
-
-    The optional 3rd arg `prefix_len` (when supplied, must be a positive
-    integer at compile-time) selects the prefix-hash form on-chain:
-    hash256(substr(witness, 0, prefix_len)) === expected_script_hash. The
-    off-chain stub treats it as a no-op since there is no real witness."""
-    return b""
+    """The script set with ``set_mock_prev_output_script``, asserted to hash
+    (hash256) to ``expected_script_hash`` as the compiled script does. With
+    ``prefix_len`` only the first ``prefix_len`` bytes are hashed. The script is
+    not checked to be that of any real input; neither does the compiled script."""
+    witness = _mock_prev_output_scripts.get(input_index, b'')
+    hashed = witness if prefix_len is None else left(witness, prefix_len)
+    assert_(hash256(hashed) == _as_bytes(expected_script_hash))
+    return witness
 
 
 def require_output_p2pkh(output_index: int, pubkey_hash, amount: int) -> None:
-    """Test-mode stub for the P2PKH-output-binding intrinsic. No-op."""
-    return None
+    """Assert that the outputs set with ``set_mock_serialised_outputs`` start with
+    a P2PKH output that pays ``amount`` to ``pubkey_hash``. The compiler accepts
+    output index 0 only. The compiled script also binds the outputs to the
+    preimage's hashOutputs, which needs a preimage and is not modelled here."""
+    assert_(output_index == 0 and len(_as_bytes(pubkey_hash)) == 20)
+    assert_(_mock_serialised_outputs.startswith(build_change_output(pubkey_hash, amount)))
 
 
 def current_block_height() -> int:
-    """Test-mode stub for the locktime-as-height shorthand. On-chain the
-    compiler desugars to extract_locktime(tx_preimage)."""
-    return 0
+    """``extract_locktime(tx_preimage)``, asserted to be below 500000000 (a block
+    height, not a timestamp)."""
+    assert_(_mock_locktime < 500000000)
+    return _mock_locktime
 
 
 def continuation_amount() -> int:
@@ -893,6 +997,38 @@ def substr(data, start: int, length: int) -> bytes:
             f'substr: start {start}, length {length} is outside a {len(b)}-byte value'
         )
     return b[start:start + length]
+
+def _split_position(data, position: int, name: str) -> tuple[bytes, int]:
+    """The operands of OP_SPLIT, which aborts on a position outside the value.
+    A Python slice clamps instead."""
+    b = _as_bytes(data)
+    if not 0 <= position <= len(b):
+        raise ValueError(f'{name}: position {position} is outside a {len(b)}-byte value')
+    return b, position
+
+def split(data, index: int) -> bytes:
+    """The bytes of ``data`` from ``index`` on. The language has no tuples, so
+    ``split`` returns the right half only (OP_SPLIT OP_NIP)."""
+    b, n = _split_position(data, index, 'split')
+    return b[n:]
+
+def left(data, length: int) -> bytes:
+    """The first ``length`` bytes of ``data``."""
+    b, n = _split_position(data, length, 'left')
+    return b[:n]
+
+def right(data, length: int) -> bytes:
+    """The last ``length`` bytes of ``data``."""
+    b, n = _split_position(data, length, 'right')
+    return b[len(b) - n:]
+
+def to_byte_string(data) -> bytes:
+    """Identity: a ByteString is ``bytes`` in Python."""
+    return _as_bytes(data)
+
+def build_change_output(pubkey_hash, amount: int) -> bytes:
+    """A serialized P2PKH output: amount (8 bytes), script length, script."""
+    return num2bin(amount, 8) + b'\x19\x76\xa9\x14' + _as_bytes(pubkey_hash) + b'\x88\xac'
 
 def reverse_bytes(data) -> bytes:
     b = _as_bytes(data)
@@ -1164,16 +1300,30 @@ def bn254_field_neg(a: int) -> int:
 # -- Merkle proof verification -----------------------------------------------
 
 def merkle_root_sha256(leaf: bytes, proof: bytes, index: int, depth: int) -> bytes:
-    """Compute a Merkle root using SHA-256 as the hash function."""
-    return _merkle_root_impl(leaf, proof, index, depth, sha256)
+    """Compute a Merkle root using SHA-256 as the hash function.
+
+    Raises ``ValueError`` where the compiler or the compiled script refuses: a
+    depth outside 1..64, an index outside ``[0, 2**depth)``, or a proof that is
+    not ``32 * depth`` bytes (F-0896). The script does not check the leaf length,
+    so neither does this.
+    """
+    return _merkle_root_impl("merkleRootSha256", leaf, proof, index, depth, sha256)
 
 def merkle_root_hash256(leaf: bytes, proof: bytes, index: int, depth: int) -> bytes:
     """Compute a Merkle root using Hash256 (double SHA-256)."""
-    return _merkle_root_impl(leaf, proof, index, depth, hash256)
+    return _merkle_root_impl("merkleRootHash256", leaf, proof, index, depth, hash256)
 
-def _merkle_root_impl(leaf: bytes, proof: bytes, index: int, depth: int, hash_fn) -> bytes:
+def _merkle_root_impl(name: str, leaf: bytes, proof: bytes, index: int, depth: int, hash_fn) -> bytes:
     current = _as_bytes(leaf)
     proof_bytes = _as_bytes(proof)
+    if not 1 <= depth <= 64:
+        raise ValueError(f"{name}: depth must be between 1 and 64, got {depth}")
+    if index >> depth != 0:
+        raise ValueError(f"{name}: index {index} is outside [0, 2^{depth})")
+    if len(proof_bytes) != 32 * depth:
+        raise ValueError(
+            f"{name}: proof is {len(proof_bytes)} bytes, expected exactly {32 * depth} (32 * depth)"
+        )
     for i in range(depth):
         sibling = proof_bytes[i * 32:(i + 1) * 32]
         bit = (index >> i) & 1

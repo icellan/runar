@@ -61,6 +61,6 @@ class F0218TsLineBreakProductionsTest {
         String body = "    this.last = this.f(a)" + TAIL;
         hex(body, String.format(helper, " "));
         Exception e = assertThrows(Exception.class, () -> hex(body, String.format(helper, "\n    ")));
-        assertTrue(e.getMessage().contains("return"), e.getMessage());
+        assertTrue(e.getMessage().contains("expression value has no effect"), e.getMessage());
     }
 }

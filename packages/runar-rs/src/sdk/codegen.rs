@@ -1095,6 +1095,7 @@ mod tests {
             is_terminal: term,
             uses_code_part: None,
             sig_hash_type: sig,
+            binding_variant: None,
         };
         let pre = || vec![AbiParam { name: "txPreimage".to_string(), param_type: "SigHashPreimage".to_string(), fixed_array: None }];
         assert!(!is_terminal_method(&m(Some(0x43), None, pre()), true));
@@ -1228,6 +1229,7 @@ mod tests {
                 is_public: true,
                 is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
             None,
         );
@@ -1261,6 +1263,7 @@ mod tests {
                 is_public: true,
                 is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
             None,
         );
@@ -1305,6 +1308,7 @@ mod tests {
                 is_public: true,
                 is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
             Some(vec![StateField {
                 name: "count".to_string(),
@@ -1357,6 +1361,7 @@ mod tests {
                 is_public: true,
                 is_terminal: Some(false), uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
             Some(vec![StateField {
                 name: "count".to_string(),
@@ -1393,6 +1398,7 @@ mod tests {
                     is_public: true,
                     is_terminal: None, uses_code_part: None,
                     sig_hash_type: None,
+                    binding_variant: None,
                 }],
                 None,
             );
@@ -1433,6 +1439,7 @@ mod tests {
                 is_public: true,
                 is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
             None,
         );
@@ -1460,6 +1467,7 @@ mod tests {
                 is_public: true,
                 is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
             None,
         );

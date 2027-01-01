@@ -54,8 +54,12 @@ module Runar
     # covenant is built under, from a @sighash directive (e.g. 0x43 for
     # SINGLE|FORKID). nil = default ALL|FORKID (0x41); the SDK falls back to
     # 0x41 so older artifacts keep working.
-    ABIMethod = Struct.new(:name, :params, :is_public, :is_terminal, :uses_code_part, :sig_hash_type, keyword_init: true) do
-      def initialize(name:, params: [], is_public: true, is_terminal: nil, uses_code_part: nil, sig_hash_type: nil)
+    # +binding_variant+ (F-0901): 'all' when the method verifies its preimage with
+    # the @bindingVariant all construction, whose spends need nVersion 2.
+    ABIMethod = Struct.new(:name, :params, :is_public, :is_terminal, :uses_code_part, :sig_hash_type, :binding_variant,
+                           keyword_init: true) do
+      def initialize(name:, params: [], is_public: true, is_terminal: nil, uses_code_part: nil, sig_hash_type: nil,
+                     binding_variant: nil)
         super
       end
     end
@@ -238,7 +242,8 @@ module Runar
             is_public: m.fetch('isPublic', true),
             is_terminal: m['isTerminal'],
             uses_code_part: m['usesCodePart'],
-            sig_hash_type: m['sigHashType']
+            sig_hash_type: m['sigHashType'],
+            binding_variant: m['bindingVariant']
           )
         end
 

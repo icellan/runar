@@ -886,8 +886,7 @@ public final class PyParser {
         Token expect(TokKind kind) {
             Token t = advance();
             if (t.kind != kind) {
-                addError("line " + t.line + ": expected token kind " + kind
-                    + ", got " + t.kind + " (" + repr(t.value) + ")");
+                errors.add(LexDiag.expected(fileName, t.line, t.col, kind.name(), t.value));
             }
             return t;
         }
@@ -981,9 +980,9 @@ public final class PyParser {
                 return new CustomType(name);
             }
 
-            // Other generics: skip the bracketed parameter list, return the
-            // base type.
+            // F-0723: no other type takes arguments. Skip them after the error.
             if (check(TokKind.LBRACKET)) {
+                addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.PY_NO_TYPE_ARGS));
                 advance();
                 int depth = 1;
                 while (depth > 0 && !check(TokKind.EOF)) {
@@ -2047,6 +2046,9 @@ public final class PyParser {
             if (tok.kind == TokKind.IDENT) {
                 advance();
                 String name = tok.value;
+                if (name.equals("true") || name.equals("false")) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.PY_LOWERCASE_BOOL));
+                }
                 if (name.equals("True") || name.equals("true")) return new BoolLiteral(true);
                 if (name.equals("False") || name.equals("false")) return new BoolLiteral(false);
                 if (name.equals("None")) {

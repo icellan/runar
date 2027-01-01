@@ -777,10 +777,25 @@ func (p *rbParser) advance() rbToken {
 	return tok
 }
 
+// rbTokText is how a kind passed to expect is written in source (F-0944).
+var rbTokText = map[rbTokenKind]string{
+	rbTokColon:    ":",
+	rbTokComma:    ",",
+	rbTokDef:      "def",
+	rbTokEnd:      "end",
+	rbTokIdent:    "identifier",
+	rbTokIn:       "in",
+	rbTokLParen:   "(",
+	rbTokLt:       "<",
+	rbTokNumber:   "number",
+	rbTokRBracket: "]",
+	rbTokRParen:   ")",
+}
+
 func (p *rbParser) expect(kind rbTokenKind) rbToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(rbTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }

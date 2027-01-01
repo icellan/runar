@@ -92,7 +92,7 @@ pub fn parseZig(allocator: Allocator, source: []const u8, file_name: []const u8)
     while (guard <= source.len) : (guard += 1) {
         if (t.next().kind == .eof) break;
     }
-    const lex_errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.ZIG_BLOCK_COMMENT, t.block_comment), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     // N-344: a `const` local cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
     return .{ .contract = r.contract, .errors = errs };
@@ -138,6 +138,8 @@ const Tokenizer = struct {
     unterminated: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// F-0717: the first `/*`. Zig has no block comments.
+    block_comment: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -173,6 +175,7 @@ const Tokenizer = struct {
             } else if (c == '/' and self.peekAt(1) == '/') {
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
+                if (self.block_comment == null) self.block_comment = .{ .line = self.line, .col = self.col };
                 _ = self.advance(); _ = self.advance();
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') { _ = self.advance(); _ = self.advance(); break; }
@@ -297,6 +300,9 @@ const Parser = struct {
     /// parse_ts.zig does (N-463). Both are only ever handed a list
     /// `parseArgList` just returned.
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+    /// which must hold neither.
+    call_count: usize = 0,
     /// F-0254: the method being parsed spells its receiver `this`.
     this_is_receiver: bool = false,
     file_name: []const u8,
@@ -518,6 +524,7 @@ const Parser = struct {
     }
 
     fn makeCall(self: *Parser, callee: []const u8, args: []Expression) ?Expression {
+        self.call_count += 1;
         const c = self.allocator.create(CallExpr) catch return null;
         const arg_locs: []const ?types.SourceLocation = if (self.last_arg_locs.len == args.len) self.last_arg_locs else &.{};
         c.* = .{ .callee = callee, .args = args, .arg_locs = arg_locs };
@@ -525,6 +532,7 @@ const Parser = struct {
     }
 
     fn makeMethodCall(self: *Parser, object: []const u8, method: []const u8, args: []Expression) ?Expression {
+        self.call_count += 1;
         const mc = self.allocator.create(MethodCall) catch return null;
         const arg_locs: []const ?types.SourceLocation = if (self.last_arg_locs.len == args.len) self.last_arg_locs else &.{};
         mc.* = .{ .object = object, .method = method, .args = args, .arg_locs = arg_locs };
@@ -877,7 +885,14 @@ const Parser = struct {
             return .{ .fixed_array_type = .{ .element = inner_ptr, .length = size } };
         }
         if (self.current.kind == .ident) {
-            if (std.mem.eql(u8, self.current.text, "i64")) { _ = self.bump(); return .{ .primitive_type = .bigint }; }
+            if (lex_diag.isUnsignedType(self.current.text)) {
+                self.addErrorFmt(lex_diag.UNSIGNED_TYPE_FMT, .{self.current.text});
+                _ = self.bump();
+                return .{ .primitive_type = .bigint };
+            }
+            for ([_][]const u8{ "i8", "i16", "i32", "i64", "i128", "isize", "comptime_int", "Bigint", "BigintBig" }) |t| {
+                if (std.mem.eql(u8, self.current.text, t)) { _ = self.bump(); return .{ .primitive_type = .bigint }; }
+            }
             if (std.mem.eql(u8, self.current.text, "bool")) { _ = self.bump(); return .{ .primitive_type = .boolean }; }
             if (std.mem.eql(u8, self.current.text, "runar")) {
                 _ = self.bump();
@@ -1179,6 +1194,8 @@ const Parser = struct {
                         // test it.
                         if (!std.mem.eql(u8, merged.var_name, ld.name)) merged.cond_tests_iter = false;
                         merged.var_name = ld.name;
+                        merged.var_type = ld.type_info;
+                        merged.var_type_name = ld.type_name;
                         stmts.append(self.allocator, .{ .for_stmt = merged }) catch {};
                         continue;
                     }
@@ -1909,25 +1926,46 @@ const Parser = struct {
                 break :blk .{ .array_literal = elems };
             },
             .at_sign => blk: {
-                // Zig builtins: @divTrunc(a,b) → a/b, @rem(a,b) → a%b, @mod(a,b) → a%b,
-                // @intCast(expr) → expr, @as(T, expr) → expr
+                // Zig builtins: @divTrunc(a,b) → a/b, @mod(a,b) → ((a%b)+b)%b,
+                // @intCast(expr) → expr, @as(T, expr) → expr. F-0548: every other
+                // one is refused, also @divFloor (OP_DIV truncates) and @rem.
                 _ = self.bump();
                 if (self.current.kind != .ident) { self.addError("expected builtin name after '@'"); break :blk null; }
                 const builtin_name = self.bump().text;
                 _ = self.expect(.lparen) orelse break :blk null;
+                if (std.mem.eql(u8, builtin_name, "mod")) {
+                    const left = self.parseExpression() orelse break :blk null;
+                    _ = self.expect(.comma) orelse break :blk null;
+                    const calls_before = self.call_count;
+                    const right = self.parseExpression() orelse break :blk null;
+                    _ = self.expect(.rparen) orelse break :blk null;
+                    // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD
+                    // that of the dividend. ((a % b) + b) % b is @mod(a, b)
+                    // for either sign of b.
+                    if (self.call_count != calls_before) {
+                        self.addError("the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                        // The divisor is not repeated: refused @mods nested in
+                        // it would grow the tree exponentially.
+                        break :blk self.makeBinOp(.mod, left, right);
+                    }
+                    self.call_count += 1;
+                    const inner = self.makeBinOp(.mod, left, right) orelse break :blk null;
+                    const sum = self.makeBinOp(.add, inner, right) orelse break :blk null;
+                    break :blk self.makeBinOp(.mod, sum, right);
+                }
                 const args = self.parseArgList();
-                if (std.mem.eql(u8, builtin_name, "divTrunc") or std.mem.eql(u8, builtin_name, "divFloor")) {
-                    if (args.len != 2) { self.addError("@divTrunc/@divFloor expects 2 arguments"); break :blk null; }
+                if (std.mem.eql(u8, builtin_name, "divTrunc")) {
+                    if (args.len != 2) { self.addError("@divTrunc expects 2 arguments"); break :blk null; }
                     break :blk self.makeBinOp(.div, args[0], args[1]);
-                } else if (std.mem.eql(u8, builtin_name, "rem") or std.mem.eql(u8, builtin_name, "mod")) {
-                    if (args.len != 2) { self.addError("@rem/@mod expects 2 arguments"); break :blk null; }
-                    break :blk self.makeBinOp(.mod, args[0], args[1]);
                 } else if (std.mem.eql(u8, builtin_name, "intCast")) {
                     if (args.len != 1) { self.addError("@intCast expects 1 argument"); break :blk null; }
                     break :blk args[0];
                 } else if (std.mem.eql(u8, builtin_name, "as")) {
                     // @as(T, expr) — type coercion, return the expression
                     if (args.len != 2) { self.addError("@as expects 2 arguments"); break :blk null; }
+                    if (args[0] == .identifier and lex_diag.isUnsignedType(args[0].identifier)) {
+                        self.addErrorFmt(lex_diag.UNSIGNED_TYPE_FMT, .{args[0].identifier});
+                    }
                     break :blk args[1];
                 } else {
                     self.addErrorFmt("unsupported Zig builtin: @{s}", .{builtin_name});

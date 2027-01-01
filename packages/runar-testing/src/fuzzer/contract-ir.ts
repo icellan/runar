@@ -3,7 +3,7 @@
  *
  * The fuzzer generates contracts at this level, then renderers convert them
  * to source code in each target language (TypeScript, Go, Rust, Python,
- * Zig, Ruby, Solidity, Move).
+ * Zig, Ruby, Java, Solidity, Move).
  */
 
 // ---------------------------------------------------------------------------
@@ -139,8 +139,9 @@ export interface IfStmt {
 
 /**
  * Bounded `for` loop with a compile-time-constant iteration count. Models the
- * shapes the Rúnar compiler unrolls (issue #121): a NON-ZERO start counting up
- * (`step: 1`, `op: '<' | '<='`) or a countdown (`step: -1`, `op: '>' | '>='`).
+ * shapes the Rúnar compiler unrolls (issue #121): counting up from a start that
+ * may be zero (`step: 1`, `op: '<' | '<='`) or a countdown (`step: -1`,
+ * `op: '>' | '>='`).
  * `start` and `bound` are integer literals; the loop variable (`iterVar`,
  * `bigint`) is available inside `body` and goes out of scope after it.
  */
@@ -174,7 +175,8 @@ export interface AddOutputStmt {
 
 /**
  * `this.addRawOutput(satoshis, script)` — an output with caller-chosen script
- * bytes (NOT committed to by the continuation hash). `script` is a `var_ref`
+ * bytes. The continuation hash commits to it as a state output, in source order
+ * with the `addOutput` calls (spec/grammar.md). `script` is a `var_ref`
  * to a `ByteString` parameter of the enclosing method (N-400). StatefulSmartContract only.
  */
 export interface AddRawOutputStmt {
@@ -184,8 +186,8 @@ export interface AddRawOutputStmt {
 }
 
 /**
- * `this.addDataOutput(satoshis, script)` — like `addRawOutput`, but the bytes
- * ARE committed to by the continuation hash. `script` is a `var_ref` to a
+ * `this.addDataOutput(satoshis, script)` — a data output, not a state
+ * continuation. The continuation hash commits to it after the state outputs. `script` is a `var_ref` to a
  * `ByteString` parameter of the enclosing method (N-400). StatefulSmartContract only.
  */
 export interface AddDataOutputStmt {

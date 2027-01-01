@@ -168,8 +168,8 @@ module Runar
     # Use the SHA-256 IV as state for the first block:
     #   6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19
     def sha256_compress(state, block)
-      state_bytes = [state].pack('H*')
-      block_bytes = [block].pack('H*')
+      state_bytes = Builtins._decode_hex('sha256_compress: state', state)
+      block_bytes = Builtins._decode_hex('sha256_compress: block', block)
 
       raise ArgumentError, "state must be 32 bytes, got #{state_bytes.bytesize}" unless state_bytes.bytesize == 32
       raise ArgumentError, "block must be 64 bytes, got #{block_bytes.bytesize}" unless block_bytes.bytesize == 64
@@ -236,7 +236,7 @@ module Runar
     # unprocessed trailing message bytes (0-119 bytes). msg_bit_len is the
     # total message length in bits across all blocks. Returns a 32-byte hex string.
     def sha256_finalize(state, remaining, msg_bit_len)
-      remaining_bytes = [remaining].pack('H*')
+      remaining_bytes = Builtins._decode_hex('sha256_finalize: remaining', remaining)
       # The compiled script's two-block path pads to 120 bytes and aborts on a
       # longer tail; a truncated digest here would never match it (F-142).
       if remaining_bytes.bytesize > 119
@@ -370,9 +370,19 @@ module Runar
       out.pack('V8')
     end
 
+    # Decode a hex String. pack('H*') alone accepts an odd digit or any other
+    # character and returns bytes for it (F-0519), so the hex is checked first.
+    def self._decode_hex(name, hex)
+      unless hex.is_a?(String) && hex.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+        raise ArgumentError, "#{name}: expected an even number of hex digits, got #{hex.inspect[0, 80]}"
+      end
+
+      [hex].pack('H*')
+    end
+
     def self._hex_to_bytes(h)
       return h if h.is_a?(String) && h.encoding == Encoding::ASCII_8BIT
-      return [h].pack('H*') if h.is_a?(String)
+      return _decode_hex('blake3', h) if h.is_a?(String)
       h.to_s
     end
 
@@ -400,7 +410,7 @@ module Runar
 
     # SHA-256 hash. Input and output are hex-encoded strings.
     def sha256(data)
-      raw = [data].pack('H*')
+      raw = Builtins._decode_hex('sha256', data)
       Digest::SHA256.hexdigest(raw)
     end
 
@@ -413,7 +423,7 @@ module Runar
 
     # RIPEMD-160 hash. Input and output are hex-encoded strings.
     def ripemd160(data)
-      raw = [data].pack('H*')
+      raw = Builtins._decode_hex('ripemd160', data)
       Digest::RMD160.hexdigest(raw)
     end
 
@@ -434,16 +444,27 @@ module Runar
     # Compute Merkle root using SHA-256. All values are hex-encoded strings.
     # proof is concatenated 32-byte siblings (depth * 64 hex chars).
     # index determines left/right at each level (bit i = direction at level i).
+    # Raises where the compiler or the compiled script refuses: a depth outside
+    # 1..64, an index outside [0, 2^depth), or a proof that is not 32 * depth
+    # bytes (F-0896). The script does not check the leaf length, so neither does this.
     def merkle_root_sha256(leaf, proof, index, depth)
-      merkle_root_impl(leaf, proof, index, depth, method(:sha256))
+      merkle_root_impl('merkleRootSha256', leaf, proof, index, depth, method(:sha256))
     end
 
     # Compute Merkle root using Hash256 (double SHA-256).
     def merkle_root_hash256(leaf, proof, index, depth)
-      merkle_root_impl(leaf, proof, index, depth, method(:hash256))
+      merkle_root_impl('merkleRootHash256', leaf, proof, index, depth, method(:hash256))
     end
 
-    def merkle_root_impl(leaf, proof, index, depth, hash_fn)
+    def merkle_root_impl(name, leaf, proof, index, depth, hash_fn)
+      raise ArgumentError, "#{name}: depth must be between 1 and 64, got #{depth}" unless depth.between?(1, 64)
+      raise ArgumentError, "#{name}: index #{index} is outside [0, 2^#{depth})" unless (index >> depth).zero?
+
+      if proof.length != 64 * depth
+        raise ArgumentError,
+              "#{name}: proof is #{proof.length / 2} bytes, expected exactly #{32 * depth} (32 * depth)"
+      end
+
       current = leaf
       depth.times do |i|
         sibling = proof[i * 64, 64]
@@ -456,8 +477,13 @@ module Runar
 
     # -- Mock Preimage Extraction ----------------------------------------------
 
+    # Returns 0 in test mode, unless a test has set
+    # Runar::Builtins.mock_locktime.
+    #
+    # A placeholder: no preimage is read, so a passing native test says nothing about
+    # the real transaction's value (docs/testing-guide.md).
     def extract_locktime(_preimage)
-      0
+      Builtins.mock_locktime
     end
 
     # Returns the preimage's hashOutputs field as a hex string in test
@@ -477,6 +503,10 @@ module Runar
       end
     end
 
+    # Returns 10000 in test mode.
+    #
+    # A placeholder: no preimage is read, so a passing native test says nothing about
+    # the real transaction's value (docs/testing-guide.md).
     def extract_amount(_preimage)
       10_000
     end
@@ -485,14 +515,19 @@ module Runar
       1
     end
 
-    # Returns 0xfffffffe in test mode. That is
+    # Returns 0xfffffffe in test mode, unless a test has set
+    # Runar::Builtins.mock_sequence (0xffffffff is a final input, for which
+    # nLockTime is not enforced). That is
     # the SDK's own non-final default (`resolveInputSequence`), the value the
     # TypeScript TestContract interpreter returns, and the value all the SDK ANF
     # interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
     # one value that makes a #131 finality guard fail off-chain and makes
     # nLockTime a consensus no-op on-chain (W7).
+    #
+    # A placeholder: no preimage is read, so a passing native test says nothing about
+    # the real transaction's value (docs/testing-guide.md).
     def extract_sequence(_preimage)
-      0xFFFFFFFE
+      Builtins.mock_sequence
     end
 
     # Returns hash256(72 zero bytes) in test mode.
@@ -513,29 +548,43 @@ module Runar
     end
 
     # -- Intent sub-covenant intrinsics (BSVM Phase 13) ------------------------
-    # Test-mode stubs. On-chain the Ruby compiler desugars these into standard
-    # primitives + auto-injected witness params; the Ruby runtime mock can't
-    # see other inputs/outputs so the returns are no-ops/zeros. See
-    # docs/cross-covenant-pattern.md.
+    # On-chain the spender supplies the witnesses in the unlocking script.
+    # Natively a test sets them, and the same assertions run (F-0977: these used
+    # to return an empty value or do nothing). See docs/cross-covenant-pattern.md.
 
-    # extract_prev_output_script: compiler emits hash256(witness) ==
-    # expectedScriptHash on-chain (2-arg form), or
-    # hash256(substr(witness, 0, prefix_len)) == expectedScriptPrefixHash
-    # (3-arg form, BSVM Crit-2). Mock returns an empty ByteString.
-    def extract_prev_output_script(_input_index, _expected_script_hash, _prefix_len = nil)
-      ''
+    # The script a test put in Runar::Builtins.mock_prev_output_scripts for
+    # `input_index` (empty without one), asserted to hash (hash256) to
+    # `expected_script_hash`. With `prefix_len` only the first `prefix_len` bytes
+    # are hashed. It is not checked to be the script of any real input; neither
+    # does the compiled script.
+    def extract_prev_output_script(input_index, expected_script_hash, prefix_len = nil)
+      witness = Builtins.mock_prev_output_scripts.fetch(input_index, '')
+      hashed = prefix_len.nil? ? witness : left(witness, prefix_len)
+      assert hash256(hashed) == expected_script_hash
+      witness
     end
 
-    # require_output_p2pkh: compiler emits a hashOutputs reconstruction +
-    # substring assertion on-chain. Mock is a no-op.
-    def require_output_p2pkh(_output_index, _pubkey_hash, _amount)
-      nil
+    # Asserts that Runar::Builtins.mock_serialised_outputs (hex, empty unless a
+    # test sets it) starts with a P2PKH output that pays `amount` to
+    # `pubkey_hash`. The compiler accepts output index 0 only. The compiled script
+    # also binds the outputs to the preimage's hashOutputs, which needs a preimage
+    # and is not modelled here.
+    def require_output_p2pkh(output_index, pubkey_hash, amount)
+      assert output_index.zero? && pubkey_hash.length == 40
+      assert Builtins.mock_serialised_outputs.start_with?("#{num2bin(amount, 8)}1976a914#{pubkey_hash}88ac")
     end
 
-    # current_block_height: on-chain the compiler desugars to
-    # extract_locktime(tx_preimage). Mock returns 0.
+    # The builtin's canonical spelling, which a contract may use: the PKH token
+    # does not survive the snake_case transform.
+    def requireOutputP2PKH(output_index, pubkey_hash, amount) # rubocop:disable Naming/MethodName
+      require_output_p2pkh(output_index, pubkey_hash, amount)
+    end
+
+    # extract_locktime(tx_preimage), asserted to be below 500000000 (a block
+    # height, not a timestamp).
     def current_block_height
-      0
+      assert Builtins.mock_locktime < 500_000_000
+      Builtins.mock_locktime
     end
 
     # continuation_amount: read-only view of the satoshis the call puts in the
@@ -553,8 +602,16 @@ module Runar
     # continuation_amount() == extract_amount(@tx_preimage) + bet sets
     # 10_000 + bet for the paying call and anything else for a non-paying one.
     @mock_continuation_amount = 10_000
+
+    # What extract_locktime / current_block_height and extract_sequence return,
+    # and the witnesses of the intent intrinsics, in test mode.
+    @mock_locktime = 0
+    @mock_sequence = 0xFFFFFFFE
+    @mock_prev_output_scripts = {}
+    @mock_serialised_outputs = ''
     class << self
-      attr_accessor :mock_continuation_amount
+      attr_accessor :mock_continuation_amount, :mock_locktime, :mock_sequence,
+                    :mock_prev_output_scripts, :mock_serialised_outputs
     end
 
     # -- Math Utilities --------------------------------------------------------
@@ -716,6 +773,17 @@ module Runar
       data[start * 2, length * 2]
     end
 
+    # The bytes of a hex string from `index` on. The language has no tuples, so
+    # `split` returns the right half only (OP_SPLIT OP_NIP). OP_SPLIT aborts when
+    # `index` is negative or past the end of `data`.
+    def split(data, index)
+      if index.negative? || index * 2 > data.length
+        raise ArgumentError, "split: index #{index} is outside a #{data.length / 2}-byte value"
+      end
+
+      data[(index * 2)..]
+    end
+
     # Left-most bytes of a hex string.
     # Script: OP_SPLIT OP_DROP -- the split index is `length`; OP_SPLIT aborts
     # when it is negative or past the end of `data` (F-274). `data[0, n]` on a
@@ -749,7 +817,7 @@ module Runar
         raise ArgumentError, "reverseBytes: input of #{data.length / 2} bytes exceeds the 520-byte limit; the script aborts"
       end
 
-      [data].pack('H*').reverse.unpack1('H*')
+      Builtins._decode_hex('reverse_bytes', data).reverse.unpack1('H*')
     end
 
     # Convert an integer to a little-endian sign-magnitude hex string
@@ -784,12 +852,17 @@ module Runar
       result.map { |b| format('%02x', b) }.join
     end
 
+    # The `int2str` builtin: the same operation as num2bin.
+    def int2str(v, length)
+      num2bin(v, length)
+    end
+
     # Convert a little-endian sign-magnitude hex string to an integer.
     # This is Bitcoin Script's number encoding (sign bit in MSB of last byte).
     def bin2num(data)
       return 0 if data.nil? || data.empty?
 
-      raw = [data].pack('H*')
+      raw = Builtins._decode_hex('bin2num', data)
       bytes = raw.bytes
       return 0 if bytes.empty?
 

@@ -516,14 +516,35 @@ func (p *rustMacroParser) advance() rustToken {
 	return t
 }
 
+// rustTokText is how a kind passed to expect is written in source (F-0944).
+var rustTokText = map[rustTokKind]string{
+	rustTokColon:    ":",
+	rustTokComma:    ",",
+	rustTokDot:      ".",
+	rustTokDotDot:   "..",
+	rustTokEq:       "=",
+	rustTokFn:       "fn",
+	rustTokIdent:    "identifier",
+	rustTokImpl:     "impl",
+	rustTokLBrace:   "{",
+	rustTokLBracket: "[",
+	rustTokLParen:   "(",
+	rustTokNumber:   "number",
+	rustTokRBrace:   "}",
+	rustTokRBracket: "]",
+	rustTokRParen:   ")",
+	rustTokSemi:     ";",
+	rustTokStruct:   "struct",
+}
+
 func (p *rustMacroParser) expect(kind rustTokKind) {
 	if p.current().kind != kind {
 		t := p.current()
-		p.errors = append(p.errors, Diagnostic{
-			Message:  fmt.Sprintf("expected token kind %d, got %d ('%s') at %s:%d:%d", kind, t.kind, t.value, p.fileName, t.line, t.col),
-			Severity: SeverityError,
-			Loc:      &SourceLocation{File: p.fileName, Line: t.line, Column: t.col},
-		})
+		got := t.value
+		if got == "" { // punctuation tokens carry no text
+			got = rustTokText[t.kind]
+		}
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(rustTokText[kind], got), p.fileName, t.line, t.col))
 	}
 	p.advance()
 }
@@ -989,7 +1010,12 @@ func (p *rustMacroParser) parseRustType() TypeNode {
 
 	if p.current().kind == rustTokIdent {
 		name := p.current().value
+		loc := p.loc()
 		p.advance()
+		if msg := unsignedTypeMessage(name); msg != "" {
+			p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError, Loc: &loc})
+			return PrimitiveType{Name: "bigint"}
+		}
 		mapped := rustMapType(name)
 		if IsPrimitiveType(mapped) {
 			return PrimitiveType{Name: mapped}
@@ -1002,7 +1028,7 @@ func (p *rustMacroParser) parseRustType() TypeNode {
 
 func rustMapType(name string) string {
 	switch name {
-	case "Bigint", "Int", "i64", "u64", "i128", "u128":
+	case "Bigint", "Int", "i64", "i128":
 		return "bigint"
 	// BigintBig is packages/runar-rs's num_bigint::BigInt, the wide half of a
 	// pair whose narrow half (Bigint = i64) REFUSES what it cannot represent.
@@ -1226,7 +1252,9 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 		} else {
 			p.advance()
 		}
-		p.match(rustTokComma)
+		if p.current().kind != rustTokRParen {
+			p.expect(rustTokComma)
+		}
 	}
 	p.expect(rustTokRParen)
 
@@ -1237,8 +1265,9 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 	}
 
 	// Optional return type: -> Type
+	hasReturnType := p.current().kind == rustTokArrow
 	var returnType TypeNode
-	if p.current().kind == rustTokArrow {
+	if hasReturnType {
 		p.advance()
 		// N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
 		rt := p.parseRustType()
@@ -1256,6 +1285,12 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 		}
 	}
 	p.expect(rustTokRBrace)
+
+	// N-511: as on .runar.move, only a declared return type makes the last
+	// expression the return value.
+	if hasReturnType {
+		promoteTailReturns(body, true)
+	}
 
 	return MethodNode{
 		Name:           name,
@@ -1535,12 +1570,7 @@ func (p *rustMacroParser) parseStatementInner() Statement {
 		}
 	}
 
-	hadSemi := p.match(rustTokSemi)
-	// Implicit return: expression without semicolon right before }
-	if !hadSemi && p.current().kind == rustTokRBrace {
-		return ReturnStmt{Value: expr, SourceLocation: loc}
-	}
-
+	p.match(rustTokSemi)
 	return ExpressionStmt{Expr: expr, SourceLocation: loc}
 }
 
@@ -1760,7 +1790,9 @@ func (p *rustMacroParser) parsePostfix() Expression {
 			var args []Expression
 			for p.current().kind != rustTokRParen && p.current().kind != rustTokEOF {
 				args = append(args, p.parseExpression())
-				p.match(rustTokComma)
+				if p.current().kind != rustTokRParen {
+					p.expect(rustTokComma)
+				}
 			}
 			p.expect(rustTokRParen)
 			// `.clone()` is a Rust borrow-checker artifact — in Rúnar, values

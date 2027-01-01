@@ -96,7 +96,7 @@ import { SmartContract, assert, ${func} } from 'runar-lang';
 export class Probe extends SmartContract {
   constructor() { super(); }
   public unlock(x: bigint): void {
-    ${func}();
+    ${func === 'exit' ? '' : 'const r = '}${func}();
     assert(x === 1n);
   }
 }`;

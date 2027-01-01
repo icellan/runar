@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   findGoBinary,
   findJavaJarPath,
@@ -100,9 +100,31 @@ export function resolveTsxLoader(): string | null {
   return null;
 }
 
+let bundledTsLoader: string | undefined;
+
+/**
+ * The loader the `ts` tier is spawned with. It takes tsx's place in
+ * `node --import <loader> packages/runar-cli/src/bin.ts` and serves the same
+ * sources from a bundle (see ts-cli/build.mjs), because tsx transpiles and
+ * loads about a thousand modules on every spawn. Built once per test file, from
+ * the sources as they are then. A bundle that fails to build throws: the tier
+ * must not look like a missing toolchain.
+ */
+export function resolveTsCliLoader(): string | null {
+  const tsx = resolveTsxLoader();
+  if (tsx === null) return null;
+  if (bundledTsLoader === undefined) {
+    const res = spawnSync(process.execPath, [join(__dirname, 'ts-cli/build.mjs'), fileURLToPath(tsx)], { encoding: 'utf-8' });
+    if (res.status !== 0) {
+      throw new BrokenTier(`ts: could not bundle the CLI: ${res.error?.message ?? res.stderr}`);
+    }
+    bundledTsLoader = pathToFileURL(res.stdout).href;
+  }
+  return bundledTsLoader;
+}
+
 export const NATIVE_TIMEOUT = 120_000;
-/** tsx pays a cold start on every spawn; the runner budgets 180s for the same
- *  invocation shape. */
+/** The runner budgets 180s for the same invocation shape. */
 export const TS_TIMEOUT = 180_000;
 
 /** The seven tiers driven through their one-shot `source -> hex` CLI. */
@@ -113,18 +135,19 @@ export function buildSourceTiers(): Tier[] {
   const ruby = splitCmd(findRubyBinary());
   const python = splitCmd(findPythonBinary());
   const jar = findJavaJarPath();
-  const tsxLoader = resolveTsxLoader();
+  const tsLoader = resolveTsCliLoader();
   const tsCli = join(REPO, 'packages/runar-cli/src/bin.ts');
 
   return [
     {
       id: 'ts',
       // The reference tier has no standalone binary: it is the runar-cli
-      // entrypoint under tsx, which is exactly how conformance/runner drives
-      // it (`runTsCompiler`). `compile <file> --hex` is the same one-shot
+      // entrypoint, which conformance/runner drives under tsx
+      // (`runTsCompiler`) and this harness from a bundle of the same sources
+      // (`resolveTsCliLoader`). `compile <file> --hex` is the same one-shot
       // source->hex contract the other six CLIs expose.
-      cmd: tsxLoader && existsSync(tsCli) ? process.execPath : null,
-      prefix: tsxLoader ? ['--import', tsxLoader, tsCli, 'compile'] : [],
+      cmd: tsLoader && existsSync(tsCli) ? process.execPath : null,
+      prefix: tsLoader ? ['--import', tsLoader, tsCli, 'compile'] : [],
       argsFor: (s) => [s, '--hex'],
       cwd: REPO,
       timeoutMs: TS_TIMEOUT,
@@ -197,7 +220,7 @@ export function buildSourceTiers(): Tier[] {
  * bare catch would have scored as a clean rejection.
  *
  * TS's entry (F-342) mirrors `buildSourceTiers`'s `ts` row: no standalone
- * binary, so it is `runar-cli` under tsx, with `compile --from-ir <path>
+ * binary, so it is `runar-cli` from source, with `compile --from-ir <path>
  * --hex --disable-constant-folding` as its one-shot IR->hex contract — the
  * same flags `packages/runar-cli/src/commands/compile.ts`'s `--from-ir`
  * branch accepts.
@@ -209,7 +232,7 @@ export function buildIrTiers(): Tier[] {
   const ruby = splitCmd(findRubyBinary());
   const python = splitCmd(findPythonBinary());
   const jar = findJavaJarPath();
-  const tsxLoader = resolveTsxLoader();
+  const tsLoader = resolveTsCliLoader();
   const tsCli = join(REPO, 'packages/runar-cli/src/bin.ts');
 
   const irArgs = (p: string) => ['--ir', p, '--hex', '--disable-constant-folding'];
@@ -217,8 +240,8 @@ export function buildIrTiers(): Tier[] {
   return [
     {
       id: 'ts',
-      cmd: tsxLoader && existsSync(tsCli) ? process.execPath : null,
-      prefix: tsxLoader ? ['--import', tsxLoader, tsCli, 'compile'] : [],
+      cmd: tsLoader && existsSync(tsCli) ? process.execPath : null,
+      prefix: tsLoader ? ['--import', tsLoader, tsCli, 'compile'] : [],
       argsFor: (p) => ['--from-ir', p, '--hex', '--disable-constant-folding'],
       cwd: REPO,
       timeoutMs: TS_TIMEOUT,
@@ -316,9 +339,10 @@ export const USAGE_ERROR_RE =
  * The concrete case: `java -jar /missing.jar` exits 1 with "Unable to access
  * jarfile". That is a launcher failure, not the Java tier's typechecker
  * declining a program — but nothing about the exit code distinguishes them.
+ * runar-cli reports a compiler module it cannot import the same way.
  */
 export const LAUNCH_ERROR_RE =
-  /unable to access jarfile|no main manifest attribute|could not find or load main class|cannot find module|modulenotfounderror|no such file or directory|command not found|permission denied|is a directory/i;
+  /unable to access jarfile|no main manifest attribute|could not find or load main class|cannot find module|modulenotfounderror|no such file or directory|command not found|permission denied|is a directory|could not load the rúnar compiler/i;
 
 export class BrokenTier extends Error {}
 

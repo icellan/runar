@@ -17,6 +17,9 @@ pub const compileSource = compiler.compileSource;
 pub const compileSourceToHex = compiler.compileSourceToHex;
 pub const CompileResult = compiler.CompileResult;
 pub const CompileError = compiler.CompileError;
+// F-1191: the SDK's compile check runs passes 1-4 through the one pipeline.
+pub const runPipeline = compiler.runPipeline;
+pub const Diagnostics = compiler.Diagnostics;
 
 // R-093 — the guards the CLI's `runPipeline` applies around its parse. The Zig
 // SDK's `compileCheckSource` used to call `parseZig` directly, so it applied

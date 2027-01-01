@@ -26,9 +26,11 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     OUTSIDE_CONTRACT,
     RUST_OUTSIDE_FUNCTION,
+    unsigned_type_message,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
+    expected_token,
     lex_error,
     with_lex_errors,
 )
@@ -259,9 +261,7 @@ _TYPE_MAP: dict[str, str] = {
     "BigintBig": "bigint",
     "Int": "bigint",
     "i64": "bigint",
-    "u64": "bigint",
     "i128": "bigint",
-    "u128": "bigint",
     "bigint": "bigint",
     "Bool": "boolean",
     "bool": "boolean",
@@ -600,10 +600,7 @@ class _RustParser:
     def expect(self, kind: int) -> Token:
         tok = self.peek()
         if tok.kind != kind:
-            self.add_error(
-                f"line {tok.line}:{tok.col}: expected token kind {kind}, "
-                f"got {tok.kind} ({tok.value!r})"
-            )
+            self.errors.append(expected_token(globals(), kind, tok, self.file_name))
         return self.advance()
 
     def check(self, kind: int) -> bool:
@@ -721,6 +718,11 @@ class _RustParser:
 
         if tok.kind == TOK_IDENT:
             name = tok.value
+            unsigned = unsigned_type_message(name)
+            if unsigned:
+                self.errors.append(Diagnostic(message=unsigned, severity=Severity.ERROR, loc=self.loc()))
+                self.advance()
+                return PrimitiveType(name="bigint")
             self.advance()
 
             # Handle FixedArray<T, N> syntax (Vec<T> is not FixedArray)
@@ -738,8 +740,9 @@ class _RustParser:
                 self.expect(TOK_GT)
                 return FixedArrayType(element=elem_type, length=size)
 
-            # Skip generic parameters like Vec<u8>
+            # F-0723: no other type takes arguments. Skip them after the error.
             if self.check(TOK_LT):
+                self.add_error(f"type '{name}' takes no type arguments")
                 self.advance()
                 depth = 1
                 while depth > 0 and not self.check(TOK_EOF):
@@ -1172,7 +1175,8 @@ class _RustParser:
                 ))
             else:
                 self.advance()
-            self.match_tok(TOK_COMMA)
+            if not self.check(TOK_RPAREN):
+                self.expect(TOK_COMMA)
 
         self.expect(TOK_RPAREN)
 
@@ -1645,8 +1649,8 @@ class _RustParser:
                 args: list[Expression] = []
                 while not self.check(TOK_RPAREN) and not self.check(TOK_EOF):
                     args.append(self.parse_expression())
-                    if self.check(TOK_COMMA):
-                        self.advance()
+                    if not self.check(TOK_RPAREN):
+                        self.expect(TOK_COMMA)
                 self.expect(TOK_RPAREN)
                 # `.clone()` is a Rust borrow-checker artifact — in Runar,
                 # values are copied by default, so strip it and keep the

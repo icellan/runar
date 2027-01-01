@@ -93,6 +93,64 @@ func TestPriceBet_Settle_WrongWinnerSignatureRejected(t *testing.T) {
 	}
 }
 
+// F-1067: the settle tests above that hand over both valid signatures cannot
+// tell which one the contract checked. Here the other slot holds the wrong
+// party's signature, so only the winner's can settle: above, below and at the
+// strike. Native Go execution; the compiled script is executed by
+// ../PriceBet.script.test.ts.
+func TestPriceBet_Settle_OnlyWinnerAuthorizes(t *testing.T) {
+	aliceSig := runar.SignTestMessage(runar.Alice.PrivKey)
+	bobSig := runar.SignTestMessage(runar.Bob.PrivKey)
+	cases := []struct {
+		name                  string
+		price                 int64
+		winnerAlice, winnerOK bool
+	}{
+		{"above, winner", 60000, true, true},
+		{"above, loser", 60000, true, false},
+		{"below, winner", 30000, false, true},
+		{"below, loser", 30000, false, false},
+		{"at, winner", 50000, false, true},
+		{"at, loser", 50000, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// Each party's signature in the other's slot is a wrong-key one.
+			a, b := aliceSig, aliceSig // Alice alone can satisfy
+			if c.winnerAlice != c.winnerOK {
+				a, b = bobSig, bobSig // Bob alone can satisfy
+			}
+			rabinSig, pad := signPrice(c.price)
+			recovered := settlePanics(c.price, rabinSig, pad, a, b)
+			if c.winnerOK && recovered != nil {
+				t.Fatalf("winner's signature alone was rejected: %v", recovered)
+			}
+			if !c.winnerOK && recovered == nil {
+				t.Fatal("loser's signature alone settled the bet")
+			}
+		})
+	}
+}
+
+// F-1067: cancel needs each signature; the other party's is valid in each case.
+func TestPriceBet_Cancel_RequiresEachSignature(t *testing.T) {
+	aliceSig := runar.SignTestMessage(runar.Alice.PrivKey)
+	bobSig := runar.SignTestMessage(runar.Bob.PrivKey)
+	for name, sigs := range map[string][2]runar.Sig{
+		"alice slot wrong": {bobSig, bobSig},
+		"bob slot wrong":   {aliceSig, aliceSig},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("cancel succeeded without both signatures")
+				}
+			}()
+			newPriceBet().Cancel(sigs[0], sigs[1])
+		})
+	}
+}
+
 func TestPriceBet_Cancel(t *testing.T) {
 	aliceSig := runar.SignTestMessage(runar.Alice.PrivKey)
 	bobSig := runar.SignTestMessage(runar.Bob.PrivKey)

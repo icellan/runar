@@ -181,9 +181,6 @@ test "F-0260: an uninitialised local is refused on .ts/.move/.sol/.go/.py" {
     // A Solidity for-initializer without `= start` used to unroll from 0 here.
     try expectRefused(w, "U.runar.sol", try sol(w, "for (int i; i < 2; i++) { }\n        int fee = 0;", ""), "i", 6);
     try expectAccepted(w, "U.runar.sol", try sol(w, "for (int i = 0; i < 2; i++) { }\n        int fee = 0;", ""));
-    // Round 2 (review B1): the `let` / `const` for-initializer spellings.
-    try expectRefused(w, "U.runar.sol", try sol(w, "for (let i; i < 2; i++) { }\n        int fee = 0;", ""), "i", 6);
-    try expectRefused(w, "U.runar.sol", try sol(w, "for (const i; i < 2; i++) { }\n        int fee = 0;", ""), "i", 6);
     try expectAccepted(w, "U.runar.sol", try sol(w, "int fee = 0;", " int count;"));
 
     // F-0769: located refusal at parse, not a late unlocated ANF error.

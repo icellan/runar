@@ -562,7 +562,7 @@ pnpm test -- --watch
 
 ## Native-Language Unit Testing
 
-Each of the six native frontends ships its own example tree that uses the host language's test runner. The native `runar` package/crate/gem/jar provides type aliases, mock crypto, real hash functions, and a `CompileCheck` / `compile_check` entry point that re-runs the contract through the frontend (parse → validate → typecheck).
+Each of the six native frontends ships its own example tree that uses the host language's test runner. The native `runar` package/crate/gem/jar provides type aliases, mock crypto, real hash functions, and a `CompileCheck` / `compile_check` entry point that re-runs the contract through the frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering). Stack lowering does not run, so its few refusals (a stack deeper than the limit, for example) only show in a full compile.
 
 The quick-reference commands per CLAUDE.md ⇒ "Build & Test":
 
@@ -735,6 +735,22 @@ This applies to every native-tier package — `runar` (Go), `runar::prelude` (Ru
 | Java | mocked — `MockCrypto.checkSig` is a null check | absent |
 
 `checkPreimage` is stubbed to `true` in every tier: real preimage verification needs a full transaction context, which an off-chain unit test does not have. Native-tier tests run the contract as plain code in the host language — they verify business logic, not on-chain acceptance.
+
+The preimage extractors of the native tiers return fixed test values, whatever the preimage is, with a few exceptions (`extractOutputHash`, for one, reads the bytes you pass). A test that depends on nLockTime, nSequence or an intent intrinsic sets the value first. Each setter gives the previous value back so that the test can restore it:
+
+| | nLockTime (`currentBlockHeight` too) | nSequence | `extractPrevOutputScript` witness | `requireOutputP2PKH` outputs |
+|---|---|---|---|---|
+| Go | `SetMockLocktime` | `SetMockSequence` | `SetMockPrevOutputScript` | `SetMockSerialisedOutputs` |
+| Rust, Python | `set_mock_locktime` | `set_mock_sequence` | `set_mock_prev_output_script` | `set_mock_serialised_outputs` |
+| Ruby (`Runar::Builtins`) | `mock_locktime=` | `mock_sequence=` | `mock_prev_output_scripts=` | `mock_serialised_outputs=` |
+| Zig | `mockPreimage(.{ .locktime = n })`; `setMockBlockHeight` for `currentBlockHeight` | `setMockSequence` | `setMockPrevOutputScript` | `setMockSerialisedOutputs` |
+| Java | the `Preimage` given to `callStateful` / `callWithSpend` | the same | `SimulatorContext.setMockPrevOutputScript` | `SimulatorContext.setMockSerialisedOutputs` |
+
+The intent intrinsics make the assertion of the compiled script on that value, so they fail when a test sets nothing. Only Java also checks the outputs against the preimage's hashOutputs. In Java every extractor throws `IllegalStateException` when the call has no preimage.
+
+**In Go, Rust, Python, Ruby and Zig the amount, nLockTime and nSequence are placeholders.** `extractAmount` returns 10000, `extractLocktime` 0 and `extractSequence` 0xfffffffe unless a test sets another value; Zig alone reads nLockTime from a well-formed preimage. The extractors do not refuse a call without a preimage. A native test that passes on these values does not show that the compiled contract accepts, or refuses, a real transaction with other values: set the value in the test, and cover the rule with `TestContract`, `ScriptVM` or a regtest spend.
+
+In Go and Python the values above are process globals. Undo them after each test: `t.Cleanup(runar.ResetMocks)` in Go, or an autouse pytest fixture that calls `runar.reset_mocks()` in Python.
 
 ### What is mocked vs. real in the interpreter
 
@@ -1139,7 +1155,7 @@ Byte-backed types use `string` (not `[]byte`) so that `==` comparison works natu
 
 ### CompileCheck
 
-`runar.CompileCheck(filename)` runs the contract source through the Go compiler frontend (parse → validate → typecheck) and returns an error if anything fails. Always include a compile check test alongside your business logic tests:
+`runar.CompileCheck(filename)` runs the contract source through the Go compiler frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering) and returns an error if anything fails. Always include a compile check test alongside your business logic tests:
 
 ```go
 func TestMyContract_Compile(t *testing.T) {
@@ -1312,7 +1328,7 @@ Byte-backed types use `Vec<u8>`, so equality comparisons with `==` work via `Par
 
 ### compile_check
 
-`runar::compile_check(source, filename)` runs the contract through the Rust compiler frontend (parse → validate → typecheck) and returns `Result<(), String>`:
+`runar::compile_check(source, filename)` runs the contract through the Rust compiler frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering) and returns `Result<(), String>`:
 
 ```rust
 #[test]

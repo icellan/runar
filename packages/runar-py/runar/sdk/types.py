@@ -70,6 +70,9 @@ class AbiMethod:
     # under (from a @sighash directive), e.g. 0x43 for SINGLE|FORKID. ``None`` =
     # default ALL|FORKID (0x41); the SDK falls back to 0x41.
     sig_hash_type: int | None = None
+    # F-0901: 'all' when the method verifies its preimage with the
+    # @bindingVariant all construction, whose spends need nVersion 2.
+    binding_variant: str | None = None
 
 
 @dataclass
@@ -221,6 +224,7 @@ class RunarArtifact:
                 is_terminal=m.get('isTerminal'),
                 uses_code_part=m.get('usesCodePart'),
                 sig_hash_type=m.get('sigHashType'),
+                binding_variant=m.get('bindingVariant'),
             )
             for m in abi_raw.get('methods', [])
         ]

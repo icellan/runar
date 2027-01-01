@@ -198,6 +198,8 @@ module RunarCompiler
 
           # Multi-line comment /* ... */
           if ch == "/" && i + 1 < n && source[i + 1] == "*"
+            c_line = line
+            c_col = col
             i += 2
             col += 2
             found_end = false
@@ -217,6 +219,7 @@ module RunarCompiler
               i += 1
             end
             unless found_end
+              lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, c_line, c_col)
               i += 1 if i < n
             end
             next
@@ -394,7 +397,7 @@ module RunarCompiler
       def expect(kind)
         tok = advance
         if tok.kind != kind
-          add_error("line #{tok.line}: expected token kind #{kind}, got #{tok.kind} (#{tok.value.inspect})")
+          @errors << Frontend.expected_token(SolTokens, kind, tok, @file_name)
         end
         tok
       end
@@ -455,7 +458,22 @@ module RunarCompiler
 
       # -- Contract parsing ------------------------------------------------
 
+      # F-0717, F-0793: refuse a trailing comma and a `for` header without a type.
+      def check_tokens
+        @tokens.each_cons(2) do |prev, t|
+          next unless prev.kind == TOK_COMMA && [TOK_RPAREN, TOK_RBRACKET].include?(t.kind)
+
+          @errors << Frontend.lex_error(SOL_TRAILING_COMMA, @file_name, t.line, t.col)
+        end
+        @tokens.each_cons(3) do |word, open, t|
+          next unless word.value == "for" && open.kind == TOK_LPAREN && %w[let const].include?(t.value)
+
+          @errors << Frontend.lex_error(SOL_FOR_TYPE, @file_name, t.line, t.col)
+        end
+      end
+
       def parse_contract
+        check_tokens
         # Skip pragma
         if check_ident("pragma")
           while !check(TOK_SEMICOLON) && !check(TOK_EOF)
@@ -951,10 +969,7 @@ module RunarCompiler
         expect(TOK_LPAREN)
 
         # Initializer
-        if is_type_start? || check_ident("uint") || check_ident("int") || check_ident("let")
-          if check_ident("let")
-            advance # skip 'let'
-          end
+        if is_type_start? || check_ident("uint") || check_ident("int")
           type_tok = advance
           name_tok = expect(TOK_IDENT)
           expect(TOK_ASSIGN)

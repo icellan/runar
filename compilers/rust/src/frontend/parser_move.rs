@@ -34,7 +34,8 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::tail_return::promote_tail_returns;
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_ASSERT_CODE, MOVE_ASSERT_EQ_CODE, MOVE_MUT_PARAM, MOVE_NO_VECTOR, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -168,13 +169,12 @@ fn map_builtin_name(name: &str) -> String {
 
 /// Map Move type names to Rúnar type names.
 fn map_type_name(name: &str) -> &str {
-    // R-183: the seven tiers' Move type tables had drifted. This one accepted
-    // `Bytes` but not `Bigint`, and spelled the vector case `vector<u8>` where
-    // the peers match a bare `vector`.
+    // R-183: the seven tiers' Move type tables must agree. `vector<T>` is
+    // refused before this table is read (F-0723).
     match name {
         "Int" | "Bigint" | "u64" | "u128" | "u256" => "bigint",
         "Bool" | "bool" => "boolean",
-        "vector" | "vector<u8>" | "Bytes" => "ByteString",
+        "vector" | "Bytes" => "ByteString",
         "address" => "Addr",
         _ => name,
     }
@@ -1027,8 +1027,17 @@ impl<'a> MoveParser<'a> {
             }
         }
 
+        let name_loc = self.loc();
         let name = self.expect_ident();
         let mapped = map_type_name(&name);
+
+        if name == "vector" && *self.peek() == Token::Lt {
+            self.errors.push(Diagnostic::error(MOVE_NO_VECTOR, Some(name_loc)));
+            self.advance();
+            self.nested(TypeNode::Custom("_error".to_string()), |p| p.parse_type());
+            self.consume_generic_close();
+            return TypeNode::Primitive(PrimitiveTypeName::ByteString);
+        }
 
         // Check for FixedArray<T, N>. The lexer eagerly forms `>>` as a
         // shift token, so we split it back into two `>` when closing a
@@ -1178,17 +1187,7 @@ impl<'a> MoveParser<'a> {
         // statement into an explicit return statement so the type checker
         // can infer the method's return type.
         if has_return_type {
-            if let Some(last) = body.pop() {
-                match last {
-                    Statement::ExpressionStatement { expression, source_location } => {
-                        body.push(Statement::ReturnStatement {
-                            value: Some(expression),
-                            source_location,
-                        });
-                    }
-                    other => body.push(other),
-                }
-            }
+            promote_tail_returns(&mut body);
         }
 
         // N-093: `#[sighash(FLAGS)]` on the function; `#[embed_always]` here
@@ -1407,23 +1406,13 @@ impl<'a> MoveParser<'a> {
                         })
                     }
                     _ => {
-                        let had_semi = *self.peek() == Token::Semicolon;
-                        if had_semi {
+                        if *self.peek() == Token::Semicolon {
                             self.advance(); // consume optional semicolon
                         }
-                        let expr = self.convert_self_to_this(expr);
-                        // If no semicolon and next token is `}`, treat as implicit return
-                        if !had_semi && *self.peek() == Token::RBrace {
-                            Some(Statement::ReturnStatement {
-                                value: Some(expr),
-                                source_location: self.loc(),
-                            })
-                        } else {
-                            Some(Statement::ExpressionStatement {
-                                expression: expr,
-                                source_location: self.loc(),
-                            })
-                        }
+                        Some(Statement::ExpressionStatement {
+                            expression: self.convert_self_to_this(expr),
+                            source_location: self.loc(),
+                        })
                     }
                 }
             }
@@ -1736,6 +1725,8 @@ impl<'a> MoveParser<'a> {
     fn parse_ternary(&mut self) -> Expression {
         let cond = self.parse_or();
         if *self.peek() == Token::Question {
+            // F-0717: Move has no `?:`.
+            self.errors.push(Diagnostic::error("Unexpected token '?'", Some(self.loc())));
             self.advance();
             // F-213: the arms recurse into the ternary parser directly (+1 each).
             let cons = self.nested(zero(), |p| p.parse_ternary());
@@ -2606,13 +2597,19 @@ module test {
             if let Expression::CallExpr { callee, args, .. } = expression {
                 if let Expression::Identifier { name, .. } = callee.as_ref() {
                     assert_eq!(name, "assert");
+                } else {
+                    panic!("unexpected node: {:?}", callee.as_ref());
                 }
                 if let Expression::BinaryExpr { op, .. } = &args[0] {
                     assert_eq!(*op, BinaryOp::StrictEq);
                 } else {
                     panic!("Expected BinaryExpr, got {:?}", args[0]);
                 }
+            } else {
+                panic!("unexpected node: {:?}", expression);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -2665,6 +2662,8 @@ module example {
                 }
                 _ => panic!("Expected PropertyAccess, got {:?}", target),
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
         // Param name should be camelCase
         assert_eq!(contract.methods[0].params[0].name, "newValue");

@@ -22,6 +22,8 @@
  *                (exercises the 6 compiler back-ends with the same front-end input).
  *   - "native" — render each compiler's native source format (.runar.ts, .runar.go,
  *                .runar.rs, .runar.py, etc.) — exercises each compiler's frontend too.
+ *                Also renders `.runar.sol` and `.runar.move`, which are no compiler's
+ *                native format, and feeds both to every compiler (F-1763).
  */
 import fc from 'fast-check';
 import { writeFileSync, mkdirSync, mkdtempSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -42,6 +44,8 @@ import {
   renderZig,
   renderRuby,
   renderJava,
+  RENDERERS,
+  FORMAT_EXTENSIONS,
 } from '../../packages/runar-testing/src/fuzzer/index.js';
 import type { GeneratedContract } from '../../packages/runar-testing/src/fuzzer/index.js';
 
@@ -51,6 +55,34 @@ import type { GeneratedContract } from '../../packages/runar-testing/src/fuzzer/
 
 export type CompilerName = 'ts' | 'go' | 'rust' | 'python' | 'zig' | 'ruby' | 'java';
 export type RenderStrategy = 'ts' | 'native';
+
+/** Formats that are no tier's native one; `native` feeds them to every tier. */
+const SHARED_FORMATS = ['sol', 'move'] as const;
+type SharedFormat = (typeof SHARED_FORMATS)[number];
+
+/**
+ * One (tier, source format) pair of a run: the tier's own name for the source
+ * the render strategy gives it, `<tier>-sol` / `<tier>-move` for the shared
+ * formats (F-1763).
+ */
+export type LaneName = CompilerName | `${CompilerName}-${SharedFormat}`;
+
+export interface Lane {
+  name: LaneName;
+  compiler: CompilerName;
+  /** Set for a shared-format lane. */
+  format?: SharedFormat;
+}
+
+/** The lanes a run requests for `compilers` under `strategy`, grouped by tier. */
+export function lanesFor(compilers: readonly CompilerName[], strategy: RenderStrategy): Lane[] {
+  return compilers.flatMap((compiler): Lane[] => [
+    { name: compiler, compiler },
+    ...(strategy === 'native'
+      ? SHARED_FORMATS.map((format): Lane => ({ name: `${compiler}-${format}`, compiler, format }))
+      : []),
+  ]);
+}
 
 export interface IRFuzzerOptions {
   seed?: number;
@@ -84,7 +116,9 @@ export interface IRFuzzerOptions {
    * `canonical-json-differential.ts`'s `requireTiers`.
    *
    * Defaults (in the CLI) to the requested `compilers`. Pass an empty array to
-   * opt out for an exploratory local run.
+   * opt out for an exploratory local run. A required tier is required in every
+   * lane the render strategy gives it, so a `.runar.sol` frontend that refuses
+   * the whole corpus fails too.
    */
   requireTiers?: readonly CompilerName[];
   /**
@@ -103,18 +137,18 @@ export interface IRFuzzerOptions {
 /** What one program's run told us about tier PRESENCE (not about bytes). */
 export interface IRProgramOutcome {
   /** Tiers that emitted output for this program. */
-  received: readonly CompilerName[];
+  received: readonly LaneName[];
   /** Tiers that emitted nothing — rejected it, crashed, or are not installed. */
-  failed: readonly CompilerName[];
+  failed: readonly LaneName[];
 }
 
 export interface IRRunClassification {
   perProgram: { match: boolean; details?: string }[];
   /** Tiers that produced output for at least one program in the WHOLE run. */
-  everProduced: CompilerName[];
-  requiredTiers: CompilerName[];
+  everProduced: LaneName[];
+  requiredTiers: LaneName[];
   /** Required tiers that were never requested, or produced nothing all run. */
-  missingRequiredTiers: CompilerName[];
+  missingRequiredTiers: LaneName[];
   /** Programs every tier rejected — tiers agree, reported not failed. */
   allRejectedCount: number;
   /** Programs where a multi-tier run left a single survivor: no comparison. */
@@ -130,12 +164,12 @@ export interface IRRunClassification {
  */
 export function classifyIRRun(args: {
   programs: readonly IRProgramOutcome[];
-  compilers: readonly CompilerName[];
-  requireTiers: readonly CompilerName[];
+  compilers: readonly LaneName[];
+  requireTiers: readonly LaneName[];
 }): IRRunClassification {
   const { programs, compilers, requireTiers } = args;
 
-  const everProducedSet = new Set<CompilerName>();
+  const everProducedSet = new Set<LaneName>();
   for (const p of programs) for (const c of p.received) everProducedSet.add(c);
 
   // "Not compared" has two causes and both must fail: the tier was never
@@ -182,14 +216,14 @@ export interface IRDifferentialReport {
   mismatchCount: number;
   allRejectedCount: number;
   noComparisonCount: number;
-  everProduced: CompilerName[];
-  requiredTiers: CompilerName[];
+  everProduced: LaneName[];
+  requiredTiers: LaneName[];
   /**
    * Required tiers that were never requested, or produced output on ZERO
    * programs. Non-empty means the run PROVED NOTHING about those tiers and the
    * caller must fail.
    */
-  missingRequiredTiers: CompilerName[];
+  missingRequiredTiers: LaneName[];
   /**
    * Fold-ON runs only (0 otherwise): programs whose in-process TS bytes
    * differ between folding ON and OFF. 0 on a fold-ON run means the folder
@@ -202,9 +236,9 @@ export interface IRDifferentialReport {
 
 export interface IRDifferentialResult {
   contractName: string;
-  /** Rendered source(s) that were fed into each compiler (keyed by compiler name). */
-  sources: Partial<Record<CompilerName, string>>;
-  outputs: Partial<Record<CompilerName, string>>;
+  /** Rendered source(s) that were fed into each compiler (keyed by lane). */
+  sources: Partial<Record<LaneName, string>>;
+  outputs: Partial<Record<LaneName, string>>;
   match: boolean;
   mismatchDetails?: string;
 }
@@ -238,13 +272,17 @@ const NATIVE_RENDERERS: Record<CompilerName, { ext: string; render: (c: Generate
  * reliable: the dedicated Java renderer produces .runar.java that exercises
  * the Java frontend's primary path and avoids any TS-parser quirks specific
  * to the Java tier. So Java always gets its own rendered source regardless
- * of the chosen strategy.
+ * of the chosen strategy, plus the shared formats under `native`.
  */
 function renderForCompiler(
   compiler: CompilerName,
   contract: GeneratedContract,
   strategy: RenderStrategy,
+  format?: SharedFormat,
 ): { source: string; ext: string } {
+  if (format) {
+    return { source: RENDERERS[format](contract), ext: FORMAT_EXTENSIONS[format] };
+  }
   if (compiler === 'java') {
     return { source: renderJava(contract), ext: '.runar.java' };
   }
@@ -615,7 +653,8 @@ export async function runIRDifferentialFuzzing(
   const contracts = fc.sample(arb, { numRuns: numPrograms, seed: options.seed });
   const compilerMap = dispatch(disableConstantFolding);
   let foldedPrograms = 0;
-  const requireTiers = options.requireTiers ?? compilers;
+  const lanes = lanesFor(compilers, strategy);
+  const requireTiers = lanesFor(options.requireTiers ?? compilers, strategy).map((l) => l.name);
   const results: IRDifferentialResult[] = [];
   // Tier PRESENCE per program. It is classified after the loop, against the
   // complete `everProduced` set — see `classifyIRRun`.
@@ -623,34 +662,34 @@ export async function runIRDifferentialFuzzing(
 
   for (let i = 0; i < contracts.length; i++) {
     const contract = contracts[i]!;
-    const sources: Partial<Record<CompilerName, string>> = {};
-    const outputs: Partial<Record<CompilerName, string>> = {};
-    const failed: CompilerName[] = [];
+    const sources: Partial<Record<LaneName, string>> = {};
+    const outputs: Partial<Record<LaneName, string>> = {};
+    const failed: LaneName[] = [];
 
     if (verbose) console.log(`\n--- IR Fuzz program ${i + 1}/${contracts.length}: ${contract.name} ---`);
 
-    for (const compiler of compilers) {
-      const { source, ext } = renderForCompiler(compiler, contract, strategy);
-      sources[compiler] = source;
+    for (const { name: lane, compiler, format } of lanes) {
+      const { source, ext } = renderForCompiler(compiler, contract, strategy, format);
+      sources[lane] = source;
 
       const tmpFile = join(tmpDir, `fuzz-${compiler}${ext}`);
       writeFileSync(tmpFile, source, 'utf-8');
 
       const raw = compilerMap[compiler].run(tmpFile, compareHex);
       if (raw === null) {
-        if (verbose) console.log(`    ${compiler}: (no output)`);
-        failed.push(compiler);
+        if (verbose) console.log(`    ${lane}: (no output)`);
+        failed.push(lane);
         continue;
       }
-      outputs[compiler] = normalizeOutput(raw, compareHex);
-      if (compiler === 'ts' && !disableConstantFolding) {
+      outputs[lane] = normalizeOutput(raw, compareHex);
+      if (lane === 'ts' && !disableConstantFolding) {
         const unfolded = tsCompileRun(tmpFile, compareHex, true);
-        if (unfolded !== null && normalizeOutput(unfolded, compareHex) !== outputs[compiler]) foldedPrograms++;
+        if (unfolded !== null && normalizeOutput(unfolded, compareHex) !== outputs[lane]) foldedPrograms++;
       }
-      if (verbose) console.log(`    ${compiler}: ${outputs[compiler]!.slice(0, 60)}${outputs[compiler]!.length > 60 ? '...' : ''}`);
+      if (verbose) console.log(`    ${lane}: ${outputs[lane]!.slice(0, 60)}${outputs[lane]!.length > 60 ? '...' : ''}`);
     }
 
-    const received = Object.entries(outputs) as Array<[CompilerName, string]>;
+    const received = Object.entries(outputs) as Array<[LaneName, string]>;
     let mismatchDetails: string | undefined;
 
     if (received.length >= 2) {
@@ -686,7 +725,7 @@ export async function runIRDifferentialFuzzing(
   // Tier presence is judged ONCE, here, against the complete run. A tier that
   // produced nothing at all is a missing tier, not an absent toolchain we get
   // to ignore.
-  const classification = classifyIRRun({ programs: outcomes, compilers, requireTiers });
+  const classification = classifyIRRun({ programs: outcomes, compilers: lanes.map((l) => l.name), requireTiers });
 
   let mismatchCount = 0;
   for (let i = 0; i < results.length; i++) {

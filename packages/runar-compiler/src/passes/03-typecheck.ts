@@ -708,6 +708,11 @@ export function isByteReturningBuiltin(name: string): boolean {
   return sig !== undefined && BYTESTRING_SUBTYPES.has(sig.returnType);
 }
 
+/** The return type of the builtin `name`, or undefined when there is none. */
+export function builtinReturnType(name: string): string | undefined {
+  return BUILTIN_FUNCTIONS.get(name)?.returnType;
+}
+
 function isSubtype(actual: TType, expected: TType): boolean {
   if (actual === expected) return true;
 

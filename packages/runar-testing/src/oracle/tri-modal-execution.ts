@@ -84,6 +84,7 @@ export function runTriModalExecution(opts: DiffExecOptions): TriModalExecResult 
   const bi = runDifferentialExecution(opts);
   const spend = runSpendEngine(bi.lockingHex, bi.witnessHex);
   const agrees =
+    bi.inconclusive === undefined &&
     bi.interpreterAccepted === bi.vmAccepted &&
     bi.vmAccepted === spend.accepted;
   return {

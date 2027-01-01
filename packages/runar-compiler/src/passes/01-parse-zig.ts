@@ -30,7 +30,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT } from '../errors.js';
+import { checkReturnType, declaredReturnType, hostPrecedenceMessage, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_BLOCK_COMMENT, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT, unsignedTypeMessage } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
@@ -123,6 +123,7 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Z
     }
 
     if (ch === '/' && peekN(1) === '*') {
+      errors.push(makeDiagnostic(ZIG_BLOCK_COMMENT, 'error', { file, line: tokenLine, column: tokenColumn }));
       advance();
       advance();
       while (pos < source.length - 1) {
@@ -221,12 +222,6 @@ const ZIG_TYPE_MAP: Record<string, string> = {
   i64: 'bigint',
   i128: 'bigint',
   isize: 'bigint',
-  u8: 'bigint',
-  u16: 'bigint',
-  u32: 'bigint',
-  u64: 'bigint',
-  u128: 'bigint',
-  usize: 'bigint',
   comptime_int: 'bigint',
   bool: 'boolean',
   void: 'void',
@@ -319,9 +314,13 @@ interface ParsedType {
 /** The `ctx.<member>` intrinsics a StatefulContext handle exposes. */
 const STATEFUL_CONTEXT_MEMBERS = new Set(['txPreimage', 'getStateScript', 'addOutput', 'addRawOutput', 'addDataOutput']);
 
+const ZIG_MOD_DIVISOR = 'the divisor of @mod must not contain a call or another @mod: assign it to a const first';
+
 class ZigParser extends ParserCore<ZigToken> {
   /** N-448: string tokens whose bare use is legal (hexToBytes / asm bodies). */
   private bareLiteralOk = new WeakSet<ZigToken>();
+  /** F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor, which must hold neither. */
+  private callCount = 0;
 
   private contractName = 'UnnamedContract';
   private parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
@@ -760,7 +759,13 @@ class ZigParser extends ParserCore<ZigToken> {
     }
 
     if (this.current().type === 'ident') {
+      const loc = this.loc();
       const name = this.advance().value;
+      const unsigned = unsignedTypeMessage(name);
+      if (unsigned) {
+        this.errors.push(makeDiagnostic(unsigned, 'error', loc));
+        return { type: { kind: 'primitive_type', name: 'bigint' }, rawName: name };
+      }
       const mapped = mapZigType(name);
       return { type: makePrimitiveOrCustom(mapped), rawName: name };
     }
@@ -875,7 +880,7 @@ class ZigParser extends ParserCore<ZigToken> {
       if (this.current().type !== ';') {
         value = this.parseExpression();
       }
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       return { kind: 'return_statement', value, sourceLocation };
     }
 
@@ -897,7 +902,7 @@ class ZigParser extends ParserCore<ZigToken> {
       this.advance();
       this.advance();
       const expression = this.parseExpression();
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       if (expression.kind === 'identifier') return null;
       return { kind: 'expression_statement', expression, sourceLocation };
     }
@@ -921,14 +926,14 @@ class ZigParser extends ParserCore<ZigToken> {
     if (this.current().type === '=') {
       this.advance();
       const value = this.parseExpression();
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       return { kind: 'assignment', target, value, sourceLocation };
     }
 
     const compoundOp = this.parseCompoundAssignmentOperator();
     if (compoundOp) {
       const rhs = this.parseExpression();
-      if (this.current().type === ';') this.advance();
+      this.expect(';');
       return {
         kind: 'assignment',
         target,
@@ -937,7 +942,7 @@ class ZigParser extends ParserCore<ZigToken> {
       };
     }
 
-    if (this.current().type === ';') this.advance();
+    this.expect(';');
     return { kind: 'expression_statement', expression: target, sourceLocation };
   }
 
@@ -955,7 +960,7 @@ class ZigParser extends ParserCore<ZigToken> {
 
     this.expect('=');
     const init = this.parseExpression();
-    if (this.current().type === ';') this.advance();
+    this.expect(';');
 
     return {
       kind: 'variable_decl',
@@ -1265,34 +1270,35 @@ class ZigParser extends ParserCore<ZigToken> {
       return { kind: 'array_literal', elements };
     }
 
-    // Zig @builtins: @divTrunc(a, b), @mod(a, b), @shlExact(a, b), @shrExact(a, b), @intCast(expr), @truncate(expr)
+    // Zig @builtins: @divTrunc(a, b), @mod(a, b), @intCast(expr), @as(T, expr).
+    // F-0548: every other one is refused. @truncate drops high bits and
+    // @shlExact / @shrExact trap on lost bits; the script would do neither.
     if (token.type === '@') {
       this.advance();
       const builtinName = this.expect('ident').value;
 
-      if (
-        builtinName === 'divTrunc' ||
-        builtinName === 'mod' ||
-        builtinName === 'shlExact' ||
-        builtinName === 'shrExact'
-      ) {
+      if (builtinName === 'divTrunc' || builtinName === 'mod') {
         this.expect('(');
         const left = this.parseExpression();
         this.expect(',');
+        const callsBefore = this.callCount;
         const right = this.parseExpression();
         this.expect(')');
-        const op: BinaryOp = builtinName === 'divTrunc'
-          ? '/'
-          : builtinName === 'mod'
-            ? '%'
-            : builtinName === 'shlExact'
-              ? '<<'
-              : '>>';
-        return { kind: 'binary_expr', op, left, right };
+        if (builtinName === 'divTrunc') return { kind: 'binary_expr', op: '/', left, right };
+
+        // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of the
+        // dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+        if (this.callCount++ !== callsBefore) {
+          this.errors.push(makeDiagnostic(ZIG_MOD_DIVISOR, 'error', { file: this.file, line: token.line, column: token.column }));
+          // The divisor is not repeated: refused @mods nested in it would grow the tree exponentially.
+          return { kind: 'binary_expr', op: '%', left, right };
+        }
+        const rem = (l: Expression): Expression => ({ kind: 'binary_expr', op: '%', left: l, right: structuredClone(right) });
+        return rem({ kind: 'binary_expr', op: '+', left: rem(left), right });
       }
 
-      // @intCast, @truncate, @as — parse and return the inner expression
-      if (builtinName === 'intCast' || builtinName === 'truncate' || builtinName === 'as') {
+      // @intCast, @as — parse and return the inner expression
+      if (builtinName === 'intCast' || builtinName === 'as') {
         this.expect('(');
         // @as has a type argument first: @as(i64, expr)
         if (builtinName === 'as') {
@@ -1310,14 +1316,6 @@ class ZigParser extends ParserCore<ZigToken> {
         this.parseExpression();
         this.expect(')');
         return { kind: 'identifier', name: '__import' };
-      }
-
-      // @embedFile — treat as a string literal placeholder
-      if (builtinName === 'embedFile') {
-        this.expect('(');
-        const arg = this.parseExpression();
-        this.expect(')');
-        return arg;
       }
 
       // Unknown @builtin — preserve call shape but reject it explicitly.
@@ -1648,6 +1646,7 @@ class ZigParser extends ParserCore<ZigToken> {
         if (expr.kind === 'property_access' && !STATEFUL_CONTEXT_MEMBERS.has(expr.property)) {
           args = args.filter((a) => !(a.kind === 'identifier' && this.statefulContextNames.has(a.name)));
         }
+        this.callCount++;
         expr = { kind: 'call_expr', callee: expr, args };
       } else if (this.current().type === '.') {
         this.advance();

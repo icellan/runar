@@ -1,13 +1,17 @@
 """Runar compile_check — validates contracts through the Python Rúnar frontend.
 
-Mirrors the Go / Rust / Zig pattern: parse → validate → typecheck.
+Mirrors the Go / Rust / Zig pattern: parse → validate → typecheck → expand fixed
+arrays → ANF lowering.
 """
 
 import os
 
 
 def compile_check(source_or_path: str, file_name: str | None = None) -> None:
-    """Run Rúnar frontend (parse → validate → typecheck) on a contract source.
+    """Run the Rúnar compiler up to ANF lowering on a contract source.
+
+    Stack lowering does not run; its few refusals (a stack deeper than the limit,
+    for example) only a full compile sees.
 
     Args:
         source_or_path: Either a file path to a .runar.{py,ts,sol,move,go,rs,rb,zig}
@@ -17,7 +21,7 @@ def compile_check(source_or_path: str, file_name: str | None = None) -> None:
             picks the right frontend.
 
     Raises:
-        RuntimeError: If any frontend pass reports errors.
+        RuntimeError: If any of these passes reports errors.
     """
     if "\n" not in source_or_path and os.path.isfile(source_or_path):
         with open(source_or_path) as f:
@@ -31,6 +35,8 @@ def compile_check(source_or_path: str, file_name: str | None = None) -> None:
         from runar_compiler.frontend.parser_dispatch import parse_source
         from runar_compiler.frontend.validator import validate
         from runar_compiler.frontend.typecheck import type_check
+        from runar_compiler.frontend.input_limits import recursion_headroom
+        from runar_compiler.compiler import _expand_fixed_arrays, _lower_to_anf
     except ImportError as exc:
         raise RuntimeError(
             f"runar_compiler package not available — install the Python compiler "
@@ -58,4 +64,18 @@ def compile_check(source_or_path: str, file_name: str | None = None) -> None:
         raise RuntimeError(
             f"Type-check errors in {file_name}:\n  "
             + "\n  ".join(typecheck.error_strings())
+        )
+
+    # F-1191: these two passes refuse contracts that the ones above accept.
+    try:
+        with recursion_headroom():
+            expanded, expand_errors = _expand_fixed_arrays(parse_result.contract)
+            if not expand_errors:
+                _lower_to_anf(expanded)
+    except Exception as exc:
+        raise RuntimeError(f"ANF lowering error in {file_name}:\n  {exc}") from exc
+    if expand_errors:
+        raise RuntimeError(
+            f"Fixed-array errors in {file_name}:\n  "
+            + "\n  ".join(d.format_message() for d in expand_errors)
         )

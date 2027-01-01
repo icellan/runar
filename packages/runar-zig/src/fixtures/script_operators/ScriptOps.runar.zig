@@ -52,6 +52,10 @@ pub const ScriptOps = struct {
         return a + 0;
     }
 
+    pub fn floored(a: i64, b: i64) i64 {
+        return @mod(a, b);
+    }
+
     pub fn literals() i64 {
         return 5 & 256;
     }

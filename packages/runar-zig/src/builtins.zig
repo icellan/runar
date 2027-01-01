@@ -350,6 +350,9 @@ pub fn extractOutputHash(preimage: base.SigHashPreimage) base.Sha256 {
     return dupeBytes(&extracted.bytes);
 }
 
+/// Reads nLockTime from the preimage. For an absent or malformed preimage it returns
+/// 0, a placeholder: a passing native test then says nothing about the real
+/// transaction's value (docs/testing-guide.md).
 pub fn extractLocktime(preimage: base.SigHashPreimage) base.Bigint {
     const extracted = bsvz.transaction.extractLocktime(preimage) catch return 0;
     return extracted;
@@ -357,20 +360,37 @@ pub fn extractLocktime(preimage: base.SigHashPreimage) base.Bigint {
 
 /// Returns 10000 in test mode — the mock input amount every other tier's
 /// `extractAmount` stub returns, and the default of `continuationAmount`.
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extractAmount(preimage: base.SigHashPreimage) base.Bigint {
     _ = preimage;
     return 10000;
 }
 
-/// Returns 0xfffffffe in test mode. That is
+/// Returns 0xfffffffe in test mode, unless a test has set another value with
+/// `setMockSequence`. That is
 /// the SDK's own non-final default (`resolveInputSequence`), the value the
 /// TypeScript TestContract interpreter returns, and the value all the SDK ANF
 /// interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
 /// one value that makes a #131 finality guard fail off-chain and makes
 /// nLockTime a consensus no-op on-chain (W7).
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extractSequence(preimage: base.SigHashPreimage) base.Bigint {
     _ = preimage;
-    return 0xfffffffe;
+    return mock_sequence;
+}
+
+var mock_sequence: base.Bigint = 0xfffffffe;
+
+/// Sets what `extractSequence` returns in test mode and returns the previous
+/// value. 0xffffffff is a final input, for which nLockTime is not enforced.
+pub fn setMockSequence(sequence: base.Bigint) base.Bigint {
+    const prev = mock_sequence;
+    mock_sequence = sequence;
+    return prev;
 }
 
 // ============================================================================
@@ -1737,23 +1757,30 @@ pub fn bbExt4Inv3(a0: base.Bigint, a1: base.Bigint, a2: base.Bigint, a3: base.Bi
 
 // -- Merkle proof verification ------------------------------------------------
 
+/// Panics where the compiler or the compiled script refuses: a depth outside
+/// 1..64, an index outside [0, 2^depth), or a proof that is not 32 * depth bytes
+/// (F-0896). The script does not check the leaf length, so neither does this.
 pub fn merkleRootSha256(leaf: base.ByteString, proof: base.ByteString, index: base.Bigint, depth: base.Bigint) base.ByteString {
-    return merkleRootImpl(leaf, proof, index, depth, sha256);
+    return merkleRootImpl("merkleRootSha256", leaf, proof, index, depth, sha256);
 }
 
 pub fn merkleRootHash256(leaf: base.ByteString, proof: base.ByteString, index: base.Bigint, depth: base.Bigint) base.ByteString {
-    return merkleRootImpl(leaf, proof, index, depth, hash256);
+    return merkleRootImpl("merkleRootHash256", leaf, proof, index, depth, hash256);
 }
 
-fn merkleRootImpl(leaf: base.ByteString, proof: base.ByteString, index: base.Bigint, depth: base.Bigint, hashFn: fn (base.ByteString) base.ByteString) base.ByteString {
+fn merkleRootImpl(name: []const u8, leaf: base.ByteString, proof: base.ByteString, index: base.Bigint, depth: base.Bigint, hashFn: fn (base.ByteString) base.ByteString) base.ByteString {
     var current: base.ByteString = leaf;
-    const depth_u: usize = std.math.cast(usize, depth) orelse return leaf;
+    // CONTRACT-ABORT: a depth the compiler refuses; the script aborts on the other two.
+    if (depth < 1 or depth > 64) std.debug.panic("{s}: depth must be between 1 and 64, got {d}", .{ name, depth });
+    // A non-negative i64 is always below 2^63, so depth 63 and 64 need no upper check.
+    if (index < 0 or (depth < 63 and index >> @intCast(depth) != 0))
+        std.debug.panic("{s}: index {d} is outside [0, 2^{d})", .{ name, index, depth });
+    const depth_u: usize = @intCast(depth);
+    if (proof.len != 32 * depth_u)
+        std.debug.panic("{s}: proof is {d} bytes, expected exactly {d} (32 * depth)", .{ name, proof.len, 32 * depth_u });
     for (0..depth_u) |i| {
         const sibling_start = i * 32;
-        const sibling_end = sibling_start + 32;
-        // CONTRACT-ABORT: in-contract merkle-proof builtin; short proof = script-abort.
-        if (sibling_end > proof.len) @panic("merkleRoot: proof too short");
-        const sibling = proof[sibling_start..sibling_end];
+        const sibling = proof[sibling_start .. sibling_start + 32];
         const bit = (index >> @intCast(i)) & 1;
         const preimage = if (bit == 1)
             cat(sibling, current)

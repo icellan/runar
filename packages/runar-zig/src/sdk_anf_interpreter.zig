@@ -2,6 +2,11 @@ const std = @import("std");
 const bsvz = @import("bsvz");
 const der_mod = @import("sdk_der.zig");
 const runar_builtins = @import("builtins.zig");
+const state_mod = @import("sdk_state.zig");
+const sdk_types = @import("sdk_types.zig");
+const script_utils = @import("sdk_script_utils.zig");
+const contract_mod = @import("sdk_contract.zig");
+const ordinals = @import("sdk_ordinals.zig");
 
 // ---------------------------------------------------------------------------
 // ANF Interpreter — compute state transitions from ANF IR
@@ -140,8 +145,8 @@ pub const ANFNode = union(enum) {
         state_values: []const []const u8 = &.{},
     },
     // On-chain-only operations — skip in simulation
-    check_preimage: struct {},
-    deserialize_state: struct {},
+    check_preimage: CheckPreimage,
+    deserialize_state: struct { preimage: []const u8 = "" },
     get_state_script: struct {},
     add_raw_output: struct {
         satoshis: []const u8 = "",
@@ -216,10 +221,27 @@ pub const StrictError = error{
 /// When `real_crypto` is non-null, crypto built-ins (`checkSig`,
 /// `checkMultiSig`, `checkPreimage`) verify against the supplied 32-byte
 /// sighash instead of mock-returning `true`. See `executeOnChainAuthoritative`.
+/// A `check_preimage` node: the sighash type its script appends to the signature,
+/// and whether the method has `@bindingVariant all`.
+const CheckPreimage = struct {
+    preimage: []const u8 = "",
+    sighash_flag: u8 = 0x41,
+    binding_variant_all: bool = false,
+};
+
 const StrictCtx = struct {
     method_name: []const u8,
     last_binding_name: []const u8 = "<anonymous>",
+    /// See `AssertionFailureInfo.reason`.
+    refusal: []const u8 = "",
     real_crypto: ?*const RealCryptoCtx = null,
+    /// The argument (hex) whose hash256 is the sighash, once `bindPreimage` has
+    /// checked its scriptCode.
+    preimage: ?[]const u8 = null,
+    /// A `checkPreimage` of that argument has passed in this run.
+    preimage_checked: bool = false,
+    /// A non-empty signature has been checked in this run.
+    signed: bool = false,
     /// F-164 (round 2): set by `evalBindings` immediately before evaluating
     /// EACH binding — true only when that specific binding is one of the
     /// two auto-injected prologue asserts (checkPreimage's assert + the
@@ -265,8 +287,14 @@ const EvalCtx = struct {
 /// Real-crypto context for `executeOnChainAuthoritative`. The 32-byte
 /// `sighash` is what `checkSig` ECDSA-verifies signatures against and what
 /// `checkPreimage` requires `hash256(preimage)` to equal.
+///
+/// `artifact` is the artifact the ANF belongs to. It is needed when the method
+/// calls `checkPreimage`, as every stateful method does: with the constructor
+/// args it gives the script the preimage must carry. Without it such a call is
+/// refused.
 pub const RealCryptoCtx = struct {
     sighash: [32]u8,
+    artifact: ?*sdk_types.RunarArtifact = null,
 };
 
 /// Mock environment for intent-covenant intrinsics (BSVM Phase 13).
@@ -514,6 +542,9 @@ pub fn computeNewStateWithMockEnv(
 pub const AssertionFailureInfo = struct {
     method_name: []const u8 = "",
     binding_name: []const u8 = "",
+    /// F-0227: why on-chain mode refused a check it cannot reproduce, or whose
+    /// reproduction disagrees with the preimage. Empty for a failed assert.
+    reason: []const u8 = "",
 };
 
 /// Strict-mode counterpart to `computeNewStateAndDataOutputs`: walks the same
@@ -576,6 +607,15 @@ pub fn executeStrictWithFailureInfo(
 /// `checkPreimage(preimage)` computes `hash256(preimage)`
 /// (`SHA256(SHA256(preimage))`) and compares to `ctx.sighash` byte-for-byte
 /// — the on-chain `OP_PUSH_TX` semantic.
+///
+/// F-0227: pass the BIP-143 preimage as `args["txPreimage"]`, hex in `.bytes`.
+/// Every `extract*` builtin reads it, and one too short for its field returns
+/// `error.ScriptNumberError`, as OP_SPLIT aborts. The state in its scriptCode
+/// must be `current_state`, and the code in it must be that of `ctx.artifact`
+/// with `constructor_args`, from after the OP_CODESEPARATOR the method checks
+/// the preimage at. A method that creates a continuation is refused: its output scripts cannot be rebuilt here, so the preimage's
+/// hashOutputs cannot be checked. Both return `error.AssertionFailure`, with
+/// the cause in `AssertionFailureInfo.reason`.
 pub fn executeOnChainAuthoritative(
     allocator: std.mem.Allocator,
     anf: *const ANFProgram,
@@ -680,7 +720,11 @@ fn runMethod(
     }
 
     for (anf.properties) |prop| {
-        if (current_state.get(prop.name)) |val| {
+        // A readonly property is part of the script, so on chain the state cannot
+        // set it: its initial value or constructor arg wins.
+        const fixed = real_crypto != null and prop.readonly and
+            (prop.initial_value != null or ctor_idx.get(prop.name).? < constructor_args.len);
+        if (if (fixed) null else current_state.get(prop.name)) |val| {
             try env.put(prop.name, val);
         } else if (prop.initial_value) |iv| {
             try env.put(prop.name, iv);
@@ -697,14 +741,15 @@ fn runMethod(
         // `_newAmount` (what `continuationAmount()` reads), and one that knows
         // the spent UTXO's satoshis passes them as an INTEGER `txPreimage` (a
         // real preimage is bytes), which `extractAmount` then returns.
+        // F-0227: on-chain mode takes the real preimage, as hex.
         const caller_bound = if (args.get(param.name)) |v|
             std.mem.eql(u8, param.name, "_newAmount") or
-                (std.mem.eql(u8, param.name, "txPreimage") and v == .int)
+                (std.mem.eql(u8, param.name, "txPreimage") and (v == .int or (v == .bytes and real_crypto != null)))
         else
             false;
         if (isImplicitParam(param.name) and !caller_bound) continue;
         if (args.get(param.name)) |val| {
-            try env.put(param.name, val);
+            try env.put(try paramSlot(arena_alloc, anf, param.name), val);
         } else if (std.mem.endsWith(u8, param.name, "@local")) {
             // N-360: a property-named public param the method reassigns is
             // bound in the ANF under its `<name>@local` slot; the caller's args
@@ -739,7 +784,10 @@ fn runMethod(
     const eval_ctx: EvalCtx = .{ .strict = strict_ctx_ptr, .mock_env = mock_env, .script_bytes = &script_bytes_map, .ordered_outputs = &ordered_outputs_arena };
     // F-0161 (N1): no stale non-numeric-read flag from an earlier call.
     non_numeric_read = false;
-    evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx) catch |err| {
+    (bound: {
+        if (real_crypto) |rc| bindPreimage(arena_alloc, &strict_ctx_storage, rc, meth, anf, &env, constructor_args, &script_bytes_map) catch |err| break :bound err;
+        break :bound evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx);
+    }) catch |err| {
         // On strict-mode AssertionFailure, populate the caller-supplied
         // out_failure_info (if any) so the driver can emit a structured
         // {error, methodName, bindingName} envelope on the wire. Both names
@@ -749,6 +797,7 @@ fn runMethod(
             if (out_failure_info) |info| {
                 info.method_name = strict_ctx_storage.method_name;
                 info.binding_name = strict_ctx_storage.last_binding_name;
+                info.reason = strict_ctx_storage.refusal;
             }
         }
         return err;
@@ -888,7 +937,22 @@ fn evalBindings(
             return error.NotModelled;
         }
         try env.put(binding.name, val);
+        // A ByteString that an operation makes is not the argument whose name it takes.
+        if (val == .bytes) switch (binding.value) {
+            .call, .bin_op, .unary_op => _ = eval_ctx.script_bytes.remove(binding.name),
+            else => {},
+        };
     }
+}
+
+/// The env / side-map key of parameter `name`. A property and a parameter of one
+/// name are two values on chain, so the parameter gets a key of its own:
+/// load_param and load_prop must not read each other's value.
+fn paramSlot(allocator: std.mem.Allocator, anf: *const ANFProgram, name: []const u8) error{OutOfMemory}![]const u8 {
+    for (anf.properties) |p| {
+        if (std.mem.eql(u8, p.name, name)) return std.fmt.allocPrint(allocator, "{s}@param", .{name});
+    }
+    return name;
 }
 
 fn evalNode(
@@ -934,8 +998,9 @@ fn evalNode(
             // item, so its raw bytes (seeded under the param name by
             // evalMethodCall) follow the load. A public method's params have no
             // entry: this clears.
-            try aliasScriptBytes(eval_ctx.script_bytes, lp.name, binding_name);
-            return env.get(lp.name) orelse anf_none;
+            const slot = try paramSlot(allocator, anf, lp.name);
+            try aliasScriptBytes(eval_ctx.script_bytes, slot, binding_name);
+            return env.get(slot) orelse anf_none;
         },
         .load_prop => |lp| {
             // F-0488: the property slot keeps the exact bytes update_prop left
@@ -1074,11 +1139,10 @@ fn evalNode(
             }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-            // operands through. Only a NUMERIC byte-op result ever carries
-            // threaded bytes, and a bigint argument is exactly what those
-            // builtins decode with fRequireMinimal on chain — a ByteString
-            // argument can never carry an entry here, so gating every argument
-            // costs nothing and cannot miss a builtin.
+            // operands through. A bigint argument is exactly what those builtins
+            // decode with fRequireMinimal on chain. The only ByteString with an
+            // entry here is the bound preimage, which the gate skips, so gating
+            // every argument costs nothing and cannot miss a builtin.
             // `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
             if (!std.mem.eql(u8, c.func, "pack")) for (c.args) |arg_ref| {
                 try assertMinimalNumericOperand(eval_ctx, arg_ref, env.get(arg_ref) orelse anf_none);
@@ -1131,6 +1195,23 @@ fn evalNode(
             // through the same channel rather than return a wrapped value.
             if (mathBuiltinOverflowsI64(c.func, c.args, env)) return error.ScriptNumberError;
             const real_crypto = if (strict_ctx) |sc| sc.real_crypto else null;
+            // F-0227: on-chain mode reads every field from the preimage, never
+            // a mock.
+            if (real_crypto != null) {
+                if (preimageField(c.func)) |field| {
+                    const hex = (try splitPreimage(allocator, field, getArg(c.args, 0, env))) orelse return error.ScriptNumberError;
+                    if (field.kind == .bytes) return .{ .bytes = hex };
+                    const number = if (field.kind == .unsigned) try std.mem.concat(allocator, u8, &.{ hex, "00" }) else hex;
+                    return .{ .int = bin2numInt(number) orelse return error.ScriptNumberError };
+                }
+            }
+            if (real_crypto != null and std.mem.eql(u8, c.func, "checkPreimage")) {
+                const bound = c.args.len > 0 and eval_ctx.script_bytes.contains(c.args[0]);
+                return checkBoundPreimage(allocator, strict_ctx.?, getArg(c.args, 0, env), bound, .{});
+            }
+            if (real_crypto != null and (std.mem.eql(u8, c.func, "checkSig") or std.mem.eql(u8, c.func, "checkMultiSig"))) {
+                try checkSignatureDigest(getArg(c.args, 0, env), strict_ctx.?);
+            }
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
             // `checkSig(a, A) || checkSig(b, B)` take the other arm and accept a
@@ -1215,7 +1296,12 @@ fn evalNode(
             // covenant asserts with the identical IR shape carry no
             // marker and ARE enforced (see BUG-002).
             if (strict_ctx) |ctx| {
-                if (an.is_auto_injected_state_check) return anf_none;
+                if (an.is_auto_injected_state_check) {
+                    // F-0227: on-chain mode must not skip a check it cannot make.
+                    if (ctx.real_crypto == null) return anf_none;
+                    ctx.refusal = "the continuation outputs cannot be rebuilt off-chain, so their hash cannot be checked against the preimage hashOutputs";
+                    return error.AssertionFailure;
+                }
                 // F-164 (round 2): the auto-injected prologue's
                 // checkPreimage assert and sighash-type assert (detected
                 // structurally — see detectAutoInjectedPrologue, set per
@@ -1310,17 +1396,14 @@ fn evalNode(
             return anf_none;
         },
         // F-164: mirrors evalCall's "checkPreimage" case (mock true unless
-        // a real-crypto context is active). The ANFValue.check_preimage
-        // variant carries no `preimage` ref field (unlike the manual
-        // `call(checkPreimage, ...)` path above), so real verification
-        // isn't modelled here — only the mock/lenient split, which is all
-        // any existing test or conformance golden exercises for this
-        // auto-injected node kind.
-        .check_preimage => {
-            const real_crypto = if (strict_ctx) |sc| sc.real_crypto else null;
-            if (real_crypto != null) return anf_none;
-            return .{ .boolean = true };
+        // a real-crypto context is active).
+        .check_preimage => |cp| {
+            const ctx = strict_ctx orelse return .{ .boolean = true };
+            if (ctx.real_crypto == null) return .{ .boolean = true };
+            return checkBoundPreimage(allocator, ctx, env.get(cp.preimage) orelse anf_none, eval_ctx.script_bytes.contains(cp.preimage), cp);
         },
+        // `bindPreimage` has compared the state in the preimage with
+        // `current_state`.
         .deserialize_state, .get_state_script => {
             return anf_none;
         },
@@ -1339,6 +1422,10 @@ fn evalNode(
         // F-0161 (TS F-145): with out_arity 0 an asm span is a check and
         // produces no value; otherwise its result cannot be computed off-chain.
         .raw_script => |rs| {
+            if (strict_ctx) |ctx| if (ctx.real_crypto != null) {
+                ctx.refusal = "an asm() span of the method cannot be checked off-chain";
+                return error.AssertionFailure;
+            };
             if (rs.out_arity) |n| if (n == 0) return anf_none;
             return error.NotModelled;
         },
@@ -1641,6 +1728,8 @@ fn isNumericConsumerOp(op: []const u8) bool {
 /// the UTXO permanently unspendable.
 fn assertMinimalNumericOperand(eval_ctx: EvalCtx, ref: []const u8, val: ANFValue) error{ScriptNumberError}!void {
     const raw = eval_ctx.script_bytes.get(ref) orelse return;
+    // The bound preimage: a ByteString, not a script number.
+    if (val == .bytes) return;
     var buf: [9]u8 = undefined;
     const minimal = scriptNumEncode(toInt(val), &buf);
     if (!std.mem.eql(u8, raw, minimal)) return error.ScriptNumberError;
@@ -1985,13 +2074,8 @@ fn evalCall(
         }
         return .{ .boolean = true };
     }
-    if (std.mem.eql(u8, func, "checkPreimage")) {
-        if (real_crypto) |rc| {
-            const pre_val = getArg(arg_names, 0, env);
-            return .{ .boolean = verifyPreimageReal(allocator, pre_val, rc.sighash) };
-        }
-        return .{ .boolean = true };
-    }
+    // On-chain mode answers it at the call-binding site.
+    if (std.mem.eql(u8, func, "checkPreimage")) return .{ .boolean = true };
 
     // Assert — skip
     if (std.mem.eql(u8, func, "assert")) return anf_none;
@@ -2356,11 +2440,12 @@ fn evalMethodCall(
             for (m.params, 0..) |param, i| {
                 if (i < arg_names.len) {
                     const val = env.get(arg_names[i]) orelse anf_none;
-                    try method_env.put(param.name, val);
+                    const slot = try paramSlot(allocator, anf, param.name);
+                    try method_env.put(slot, val);
                     if (eval_ctx.script_bytes.get(arg_names[i])) |raw| {
-                        try method_script_bytes.put(param.name, raw);
+                        try method_script_bytes.put(slot, raw);
                     } else {
-                        _ = method_script_bytes.remove(param.name);
+                        _ = method_script_bytes.remove(slot);
                     }
                 }
             }
@@ -2748,6 +2833,228 @@ fn verifyPreimageReal(
     var second: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(&first, &second, .{});
     return std.mem.eql(u8, &second, &sighash);
+}
+
+/// F-0227: where the compiled extractors split a field out of the BIP-143
+/// preimage. A negative offset counts from the end. `length` 0 is scriptCode,
+/// which runs from byte 104 to 52 bytes before the end. `.unsigned` is a
+/// zero-padded OP_BIN2NUM, `.signed` a plain one.
+const PreimageField = struct { offset: isize, length: usize, kind: enum { unsigned, signed, bytes } };
+
+fn preimageField(func: []const u8) ?PreimageField {
+    const fields = std.StaticStringMap(PreimageField).initComptime(.{
+        .{ "extractVersion", PreimageField{ .offset = 0, .length = 4, .kind = .unsigned } },
+        .{ "extractHashPrevouts", PreimageField{ .offset = 4, .length = 32, .kind = .bytes } },
+        .{ "extractHashSequence", PreimageField{ .offset = 36, .length = 32, .kind = .bytes } },
+        .{ "extractOutpoint", PreimageField{ .offset = 68, .length = 36, .kind = .bytes } },
+        .{ "extractInputIndex", PreimageField{ .offset = 100, .length = 4, .kind = .signed } },
+        .{ "extractScriptCode", PreimageField{ .offset = 104, .length = 0, .kind = .bytes } },
+        .{ "extractAmount", PreimageField{ .offset = -52, .length = 8, .kind = .signed } },
+        .{ "extractSequence", PreimageField{ .offset = -44, .length = 4, .kind = .unsigned } },
+        .{ "extractOutputHash", PreimageField{ .offset = -40, .length = 32, .kind = .bytes } },
+        .{ "extractOutputs", PreimageField{ .offset = -40, .length = 32, .kind = .bytes } },
+        .{ "extractLocktime", PreimageField{ .offset = -8, .length = 4, .kind = .unsigned } },
+        .{ "extractSigHashType", PreimageField{ .offset = -4, .length = 4, .kind = .unsigned } },
+    });
+    return fields.get(func);
+}
+
+/// The field as lower-case hex, or null where the preimage is not hex or is too
+/// short for it (the script's OP_SPLIT aborts).
+fn splitPreimage(allocator: std.mem.Allocator, field: PreimageField, preimage: ANFValue) error{OutOfMemory}!?[]const u8 {
+    if (preimage != .bytes or !script_utils.isHexBytes(preimage.bytes)) return null;
+    const hex = preimage.bytes;
+    const n: isize = @intCast(hex.len / 2);
+    const start = if (field.offset < 0) n + field.offset else field.offset;
+    const end = if (field.length == 0) n - 52 else start + @as(isize, @intCast(field.length));
+    if (start < 0 or end < start or end > n) return null;
+    return try std.ascii.allocLowerString(allocator, hex[@intCast(start * 2)..@intCast(end * 2)]);
+}
+
+/// The script in a scriptCode (hex), or null when its CompactSize length is
+/// wrong.
+fn scriptCodeScript(script_code: []const u8) ?[]const u8 {
+    if (script_code.len < 2) return null;
+    const size: usize = switch (hexByteDecode(script_code[0], script_code[1])) {
+        0xfd => 2,
+        0xfe => 4,
+        0xff => 8,
+        else => 0,
+    };
+    if (script_code.len < 2 + size * 2) return null;
+    const script = script_code[2 + size * 2 ..];
+    var length: u64 = 0;
+    if (size == 0) {
+        length = hexByteDecode(script_code[0], script_code[1]);
+    } else {
+        var i = size;
+        while (i > 0) : (i -= 1) length = length << 8 | hexByteDecode(script_code[i * 2], script_code[i * 2 + 1]);
+    }
+    return if (length == script.len / 2) script else null;
+}
+
+/// Refuse unless the scriptCode of every SigHashPreimage argument whose hash256 is
+/// the sighash is this contract's: the state of the call, and the code the
+/// artifact and `constructor_args` give, from where the method checks that
+/// argument. Each one gets an entry in `script_bytes`, which follows the value
+/// through aliases, branches and helpers; no other ByteString has one. `allocator`
+/// is an arena.
+fn bindPreimage(
+    allocator: std.mem.Allocator,
+    ctx: *StrictCtx,
+    rc: *const RealCryptoCtx,
+    method: *const ANFMethod,
+    anf: *const ANFProgram,
+    env: *const std.StringHashMap(ANFValue),
+    constructor_args: []const ANFValue,
+    script_bytes: *std.StringHashMap([]const u8),
+) error{ OutOfMemory, ScriptNumberError, AssertionFailure }!void {
+    for (method.params) |param| {
+        if (!std.mem.eql(u8, param.type_name, "SigHashPreimage")) continue;
+        const slot = try paramSlot(allocator, anf, param.name);
+        const preimage = env.get(slot) orelse continue;
+        if (!verifyPreimageReal(allocator, preimage, rc.sighash)) continue;
+        ctx.last_binding_name = param.name;
+        const script_code = (try splitPreimage(allocator, preimageField("extractScriptCode").?, preimage)) orelse return error.ScriptNumberError;
+        const script = scriptCodeScript(script_code);
+        var tail: []const u8 = "";
+        for (anf.properties) |p| {
+            if (p.readonly) continue;
+            ctx.refusal = "the preimage's scriptCode does not carry the state the call runs with";
+            const state = (try carriedState(allocator, script, anf, env)) orelse return error.AssertionFailure;
+            tail = try std.mem.concat(allocator, u8, &.{ "6a", state });
+            break;
+        }
+        ctx.refusal = "the artifact is needed to compare the preimage's scriptCode with the contract's script";
+        const artifact = rc.artifact orelse return error.AssertionFailure;
+        ctx.refusal = "the contract's script cannot be built";
+        const expected = contractScript(allocator, artifact, constructor_args, script orelse "", method.name, param.name, tail) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                if (err == error.ScriptCodeNotRecorded) ctx.refusal = "the artifact does not record which part of the script the preimage is checked against; compile the contract again with a current compiler";
+                return error.AssertionFailure;
+            },
+        };
+        ctx.refusal = "the preimage's scriptCode is not the script of this contract";
+        if (script == null or !std.ascii.eqlIgnoreCase(script.?, expected)) return error.AssertionFailure;
+        ctx.refusal = "";
+        ctx.preimage = preimage.bytes;
+        const raw = try allocator.alloc(u8, preimage.bytes.len / 2);
+        for (raw, 0..) |*byte, i| byte.* = hexByteDecode(preimage.bytes[i * 2], preimage.bytes[i * 2 + 1]);
+        try script_bytes.put(slot, raw);
+    }
+}
+
+/// The script the preimage of `method_name` must carry: that of the artifact with
+/// `constructor_args` and the state in `tail`, from after the OP_CODESEPARATOR
+/// the method checks its preimage at. An inscription in `script` is data, not
+/// code: it is taken over. `allocator` is an arena.
+fn contractScript(
+    allocator: std.mem.Allocator,
+    artifact: *sdk_types.RunarArtifact,
+    constructor_args: []const ANFValue,
+    script: []const u8,
+    method_name: []const u8,
+    preimage_param: []const u8,
+    tail: []const u8,
+) ![]const u8 {
+    const args = try allocator.alloc(sdk_types.StateValue, constructor_args.len);
+    for (constructor_args, args) |arg, *out| out.* = scalarStateValue(arg) orelse return error.InvalidConstructorArg;
+    var contract = try contract_mod.RunarContract.init(allocator, artifact, args);
+    if (try ordinals.parseInscriptionEnvelope(allocator, script)) |inscription| try contract.withInscription(inscription);
+    return contract.preimageScript(method_name, preimage_param, tail);
+}
+
+/// Why `checkSignatureDigest` and `checkBoundPreimage` refuse.
+const other_digest = "a signature covers another digest than the supplied sighash: " ++
+    "it is checked at another point of the script than the preimage, or has another sighash type";
+
+/// On chain each check hashes the transaction with the script from the last
+/// OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode has
+/// one digest: that of the preimage, where the method checks it. Refuse a
+/// non-empty signature that has another one, before that check or of another type.
+/// Without a preimage the type is unknown and is not checked.
+fn checkSignatureDigest(sigs: ANFValue, ctx: *StrictCtx) error{AssertionFailure}!void {
+    switch (sigs) {
+        .array => |items| for (items) |sig| try checkSignatureDigest(sig, ctx),
+        .bytes => |hex| {
+            if (hex.len < 2) return;
+            ctx.signed = true;
+            const pre = ctx.preimage orelse return;
+            if (ctx.preimage_checked and hasSighashType(pre, hexByteDecode(hex[hex.len - 2], hex[hex.len - 1]))) return;
+            ctx.refusal = other_digest;
+            return error.AssertionFailure;
+        },
+        else => {},
+    }
+}
+
+/// The last four bytes of a BIP-143 preimage (hex) are its sighash type,
+/// little-endian.
+fn hasSighashType(preimage: []const u8, sighash_type: u8) bool {
+    const at = preimage.len - 8;
+    return hexByteDecode(preimage[at], preimage[at + 1]) == sighash_type and std.mem.eql(u8, preimage[at + 2 ..], "000000");
+}
+
+/// `checkPreimage` on chain: false when the hash differs, or the sighash type is
+/// not the one the script appends to its signature. `bound`: the operand is an
+/// argument that `bindPreimage` compared with the contract's script. Equal bytes
+/// from elsewhere are not enough: this check may cover another part of it.
+fn checkBoundPreimage(allocator: std.mem.Allocator, ctx: *StrictCtx, preimage: ANFValue, bound: bool, node: CheckPreimage) error{AssertionFailure}!ANFValue {
+    if (ctx.signed) {
+        ctx.refusal = other_digest;
+        return error.AssertionFailure;
+    }
+    if (!verifyPreimageReal(allocator, preimage, ctx.real_crypto.?.sighash)) return .{ .boolean = false };
+    if (!bound) {
+        ctx.refusal = "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked";
+        return error.AssertionFailure;
+    }
+    if (!hasSighashType(preimage.bytes, node.sighash_flag)) return .{ .boolean = false };
+    var version: [4]u8 = undefined;
+    for (&version, 0..) |*byte, i| byte.* = hexByteDecode(preimage.bytes[i * 2], preimage.bytes[i * 2 + 1]);
+    if (node.binding_variant_all and std.mem.readInt(i32, &version, .little) <= 1) {
+        ctx.refusal = "the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1";
+        return error.AssertionFailure;
+    }
+    ctx.preimage_checked = true;
+    return .{ .boolean = true };
+}
+
+fn scalarStateValue(v: ANFValue) ?sdk_types.StateValue {
+    return switch (v) {
+        .int => |n| .{ .int = n },
+        .wide => |w| .{ .big_int = w },
+        .boolean => |b| .{ .boolean = b },
+        .bytes => |b| .{ .bytes = b },
+        .array, .none => null,
+    };
+}
+
+/// The state section of the script, after its last OP_RETURN, or null unless it is
+/// the serialization of the mutable properties the interpreter runs with. The whole
+/// section is compared: with a variable-length field, another state's bytes can
+/// end with the caller's.
+fn carriedState(
+    allocator: std.mem.Allocator,
+    script: ?[]const u8,
+    anf: *const ANFProgram,
+    env: *const std.StringHashMap(ANFValue),
+) error{OutOfMemory}!?[]const u8 {
+    const at = state_mod.findLastOpReturn(script orelse return null) orelse return null;
+    const section = script.?[at + 2 ..];
+    var fields: std.ArrayList(sdk_types.StateField) = .empty;
+    var values: std.ArrayList(sdk_types.StateValue) = .empty;
+    for (anf.properties) |p| {
+        if (p.readonly) continue;
+        try fields.append(allocator, .{ .name = p.name, .type_name = p.type_name, .index = @intCast(fields.items.len) });
+        try values.append(allocator, scalarStateValue(env.get(p.name) orelse anf_none) orelse return null);
+    }
+    const state = state_mod.serializeState(allocator, fields.items, values.items) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    return if (std.ascii.eqlIgnoreCase(section, state)) state else null;
 }
 
 // ---------------------------------------------------------------------------
@@ -3226,8 +3533,15 @@ fn parseANFNode(allocator: std.mem.Allocator, val: std.json.Value) ANFParseError
         const marker = if (obj.get("isAutoInjectedStateCheck")) |v| (v == .bool and v.bool) else false;
         return .{ .assert_node = .{ .value = value_ref, .is_auto_injected_state_check = marker } };
     }
-    if (std.mem.eql(u8, kind, "check_preimage")) return .{ .check_preimage = .{} };
-    if (std.mem.eql(u8, kind, "deserialize_state")) return .{ .deserialize_state = .{} };
+    if (std.mem.eql(u8, kind, "check_preimage") or std.mem.eql(u8, kind, "deserialize_state")) {
+        const preimage = if (obj.get("preimage")) |v| (if (v == .string) try allocator.dupe(u8, v.string) else "") else "";
+        if (kind[0] == 'c') return .{ .check_preimage = .{
+            .preimage = preimage,
+            .sighash_flag = if (obj.get("sighashFlag")) |v| (if (v == .integer) std.math.cast(u8, v.integer) orelse 0 else 0) else 0x41,
+            .binding_variant_all = if (obj.get("bindingVariant")) |v| v == .string and std.mem.eql(u8, v.string, "all") else false,
+        } };
+        return .{ .deserialize_state = .{ .preimage = preimage } };
+    }
     if (std.mem.eql(u8, kind, "get_state_script")) return .{ .get_state_script = .{} };
     if (std.mem.eql(u8, kind, "add_raw_output")) {
         return .{ .add_raw_output = .{
@@ -4287,7 +4601,7 @@ fn buildPreimageGuardAnf() ANFProgram {
     };
     const params = struct {
         var p = [_]ANFParam{
-            .{ .name = "preimage", .type_name = "bytes" },
+            .{ .name = "preimage", .type_name = "SigHashPreimage" },
         };
     };
     const call_args = struct {
@@ -4502,11 +4816,16 @@ test "executeOnChainAuthoritative — checkPreimage passes when hash256(preimage
     const allocator = std.testing.allocator;
     const anf = buildPreimageGuardAnf();
 
-    // Pick an arbitrary preimage and derive its hash256 as the matching
-    // sighash. Pre-broadcast simulation: caller knows both the preimage
-    // they'll push on the stack and the on-chain sighash that must equal
-    // hash256(preimage).
-    const preimage_bytes = [_]u8{ 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba, 0xbe };
+    // The contract's whole code is OP_1; the state after it is value = 0.
+    // Pre-broadcast simulation: caller knows both the preimage they'll push on
+    // the stack and the on-chain sighash that must equal hash256(preimage).
+    var artifact = try sdk_types.RunarArtifact.fromJson(allocator,
+        \\{"contractName": "PreimageGuard", "script": "51", "abi": {"constructor": {"params": []},
+        \\ "methods": [{"name": "unlock", "isPublic": true,
+        \\              "params": [{"name": "preimage", "type": "SigHashPreimage"}]}]}}
+    );
+    defer artifact.deinit();
+    const preimage_bytes = [_]u8{0} ** 104 ++ [_]u8{ 0x0a, 0x51, 0x6a } ++ [_]u8{0} ** 56 ++ [_]u8{ 0x41, 0, 0, 0 };
     var first: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(&preimage_bytes, &first, .{});
     var sighash: [32]u8 = undefined;
@@ -4525,7 +4844,7 @@ test "executeOnChainAuthoritative — checkPreimage passes when hash256(preimage
 
     const result = try executeOnChainAuthoritative(
         allocator, &anf, "unlock", current_state, args, &.{},
-        .{ .sighash = sighash },
+        .{ .sighash = sighash, .artifact = &artifact },
     );
     var state = result.state;
     defer state.deinit();
@@ -4576,8 +4895,7 @@ test "executeOnChainAuthoritative — checkPreimage fails with the wrong preimag
 //
 // Proves: with real crypto that node does not accept a wrong preimage, and
 // without it the node is mocked. Does NOT prove that a right preimage is
-// accepted: the interpreter does not bind the caller's `txPreimage`, so it
-// refuses that one too.
+// accepted; sdk_f0227_onchain_preimage_test.zig does.
 test "executeOnChainAuthoritative — the compiler's check_preimage node never accepts a wrong preimage" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

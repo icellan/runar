@@ -130,10 +130,6 @@ impl PathSet {
     pub(crate) fn compose(self, o: PathSet) -> PathSet {
         PathSet(self.states().fold(0, |m, x| o.states().fold(m, |m, y| m | (1 << then(x, y)))))
     }
-    /// `{x | y for x in self, y in o}` (plain-OR composition, D26).
-    pub(crate) fn compose_or(self, o: PathSet) -> PathSet {
-        PathSet(self.states().fold(0, |m, x| o.states().fold(m, |m, y| m | (1 << (x | y)))))
-    }
     /// Some path wrote state and reached no addOutput.
     pub(crate) fn dropped(self) -> bool {
         self.states().any(|x| x & PATH_W != 0 && x & PATH_A == 0)
@@ -151,10 +147,6 @@ impl PathSet {
         } else {
             None
         }
-    }
-    /// Some path carries a gate (bit 1) and no pin (bit 2) (D26).
-    pub(crate) fn unpinned(self, gate: u8, pin: u8) -> bool {
-        self.states().any(|x| x & gate != 0 && x & pin == 0)
     }
 }
 

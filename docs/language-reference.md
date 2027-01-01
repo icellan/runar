@@ -590,6 +590,16 @@ The message must be a string literal. The compiler refuses any other second argu
 
 `assert` compiles to `OP_VERIFY` (or the condition is left on the stack if it is the final statement).
 
+A comparison without `assert` checks nothing. The compiler refuses `a == b;` as a statement, in every format: `comparison has no effect; did you mean assert(a == b)?`. It refuses every other statement that only computes a value too, such as `!ok;` or `ok;`: `expression value has no effect; assert it or remove it`.
+
+A call whose result is dropped is refused in these cases:
+
+- **A built-in that returns a boolean**, such as `checkSig(sig, pk);`: `result of 'checkSig' has no effect; did you mean assert(checkSig(...))?`. Without `assert`, anyone could spend the output.
+- **Any other built-in that only returns a value**, such as `hash160(pk);`: `result of 'hash160' has no effect; use it or remove it`.
+- **A helper that returns a comparison or a boolean built-in**, also when the helper asserts something, writes state or adds outputs. Assert the result, or bind it if you do not need it: `const ok: boolean = this.step(a);`.
+
+These built-ins fail the script for some arguments, so they may stand alone: `safediv`, `safemod`, `pow`, `sqrt`, `gcd`, `log2`, `reverseBytes`, `sha256Compress`, `sha256Finalize`, `blake3Compress`, `extractPrevOutputScript`, `currentBlockHeight`, and the elliptic curve, field and Merkle root functions that return a value (except `ecModReduce`). `assert`, `exit` and `requireOutputP2PKH` return nothing and are statements. A call behind `&&`, `||` or `? :` is not a statement; write an `if`.
+
 ### Return (private methods only)
 
 ```typescript
@@ -984,7 +994,25 @@ counts only as an asserted condition or a top-level `&&` conjunct of one, on
 a plain read; a pin on a computed value, under `!` or `||`, or on the other
 branch does not count. A lower bound that is itself a timestamp literal
 (`>= 1700000000n`) pins the domain on its own, and a vacuous bound (`>= 0n`)
-is no gate. Every compiler refuses an unpinned path (on the `--ir` path too):
+is no gate. The spelling of the gate does not matter: `!(extractLocktime(p) < H)`,
+`within(extractLocktime(p), H, max)`, `max(extractLocktime(p), H) === extractLocktime(p)`,
+`if (extractLocktime(p) < H) { assert(false); }`, choosing a branch or storing a
+boolean by such a test, and an operation that fails for a small locktime (a
+divisor, a shift count, a length, an operand of `&`, `|`, `^`, `~` or a shift,
+whose byte length follows the locktime) all need the pin. So does a value the
+compiler cannot follow further: a locktime stored in a property or committed by
+`addOutput`, `addRawOutput` or `addDataOutput`. An equality ties the other side
+to the locktime: after `assert(extractLocktime(p) === w)` a lower bound on `w`
+is a gate too, anywhere in the method. When the compiler cannot tell whether a
+test relies on a large locktime, it asks for the pin. One case is easy to hit: in
+a contract that uses `&`, `|`, `^`, `~`, `<<` or `>>` anywhere, every operator and
+builtin in an arm that depends on the locktime (`x === 1n` in
+`const ok = lt < H && x === 1n`) counts as able to abort, because those operators
+can leave a number that is not minimally encoded. Only `extractLocktime` is
+recognised as a locktime: a contract that slices the field out of the raw
+preimage itself gets no error and must pin it by hand. Every compiler refuses an
+unpinned path (on the `--ir` path too), with the same message for all of these
+shapes:
 
 ```
 method 'm' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate
@@ -1322,11 +1350,20 @@ has probability 2⁻²⁵⁶.
 signature canonical. In exchange, no spend of an `all` output is accepted at
 nVersion 1. About half of spends carry a non-minimally encoded number, which is
 non-standard (nodes will not relay it), and about half carry a high-S signature,
-which is consensus-invalid. **Every Rúnar SDK builds nVersion 1 transactions**
-and none lets you override it, so an `all` output cannot be spent through the
-SDKs. Use it only when you build the spending transaction yourself with nVersion
-greater than 1. The compiler cannot see the spending transaction and does not
-check this for you.
+which is consensus-invalid. The compiler records the choice in the artifact
+(`abi.methods[].bindingVariant`), and **`call()`, `prepareCall()` and their peers
+in all seven SDKs build the spend of an `all` method with nVersion 2**. Every
+other spend stays at nVersion 1. The TypeScript SDK's `assembleMultiContractCall`
+builds version 2 as soon as one input needs it, and `buildContractUnlock` refuses
+an `all` input in a transaction at version 1.
+
+Two cases are left to you. An artifact from an older compiler does not have the
+field, so the SDK still builds nVersion 1 for it. Compile the contract again, and
+check that the script is still that of any output you want to spend. And if you build the spending transaction
+yourself, or with `buildCallTransaction` directly, set the version yourself.
+The relaxed rules that accept a version 2 spend also drop the push-only,
+clean-stack, low-S and minimal-number checks, so a third party can change its
+unlocking scripts, and with them its txid, before it is mined.
 
 Rules:
 
@@ -1342,8 +1379,8 @@ Rules:
 - **Independent of `@sighash`.** A method may carry both; the sighash flag
   is part of the binding in either variant.
 
-The ABI does not record the choice; the difference is visible only in the
-script bytes. The conformance fixture
+The ABI records only `all`; a method without `bindingVariant` uses the default.
+The conformance fixture
 [`conformance/preimage-binding/StatefulBindingAll.runar.ts`](../conformance/preimage-binding/StatefulBindingAll.runar.ts)
 pins the `all` block across all seven compilers, next to `StatefulBinding.runar.ts`
 for the default.

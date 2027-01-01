@@ -40,7 +40,7 @@ const surplus_param_unread =
     \\  }
     \\
     \\  public go(x: bigint, y: bigint) {
-    \\    min(x, y);
+    \\    const r = min(x, y);
     \\  }
     \\}
     \\
@@ -65,7 +65,7 @@ const too_many_args =
     \\  }
     \\
     \\  public go(x: bigint, y: bigint) {
-    \\    min(x, y);
+    \\    const r = min(x, y);
     \\  }
     \\}
     \\

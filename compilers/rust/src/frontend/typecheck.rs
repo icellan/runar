@@ -120,6 +120,11 @@ pub fn builtin_allowed_arity(name: &str) -> Option<Vec<usize>> {
     builtin_functions().get(name).map(|sig| vec![sig.params.len()])
 }
 
+/// The return type of the builtin `name`.
+pub(crate) fn builtin_return_type(name: &str) -> Option<&'static str> {
+    builtin_functions().get(name).map(|sig| sig.return_type)
+}
+
 fn builtin_functions() -> HashMap<&'static str, FuncSig> {
     let mut m = HashMap::new();
 

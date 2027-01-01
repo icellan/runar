@@ -31,7 +31,14 @@ import { randomBytes, createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
-import { decodeRpcResponse, mineBlocks, requireConfirmed } from './regtest-demo-helpers.js';
+import {
+  decodeRpcResponse,
+  fundingOutputs,
+  generateRabinKeyPair,
+  mineBlocks,
+  requireConfirmed,
+  requireOutputs,
+} from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -450,12 +457,14 @@ async function main(): Promise<void> {
 
   banner(3, 'Compile PriceBet Contract');
   console.log('  Compiling with real public keys baked into the locking script.');
-  console.log('  Oracle key and strike price are arbitrary (we use the cancel path).\n');
+  console.log('  The oracle key is a fresh 2048-bit Rabin key; the strike is arbitrary (we cancel).\n');
 
   const __dirname = dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(join(__dirname, 'PriceBet.runar.ts'), 'utf8');
 
-  const ORACLE_PK = 12345n;
+  // A real key even though this demo only cancels: the settle method stays
+  // spendable, and against a small modulus anyone can forge the attestation.
+  const ORACLE_PK = generateRabinKeyPair().n;
   const STRIKE    = 50000n;
 
   const result = compile(source, {
@@ -509,9 +518,12 @@ async function main(): Promise<void> {
   label('Output 0', `PriceBet locking script (${CONTRACT_SATS} sats)`);
   label('Fee', '0 sats');
 
-  const fundOutputs: TxOutput[] = [
-    { satoshis: CONTRACT_SATS, script: lockingScript },
-  ];
+  const fundOutputs: TxOutput[] = fundingOutputs(aliceUtxo.satoshis, bobUtxo.satoshis, CONTRACT_SATS, {
+    contract: lockingScript,
+    alice: aliceP2PKH,
+    bob: bobP2PKH,
+  });
+  for (const [i, o] of fundOutputs.slice(1).entries()) label(`Output ${i + 1}`, `change (${o.satoshis} sats)`);
 
   // Build unsigned TX (empty scriptSigs)
   const unsignedFundTx = buildRawTx(
@@ -678,6 +690,8 @@ async function main(): Promise<void> {
   const verifyTx = await rpc('getrawtransaction', [cancelTxid, true]) as {
     vout: Array<{ value: number; n: number; scriptPubKey: { hex: string } }>;
   };
+
+  requireOutputs('Cancel TX', cancelOutputs, verifyTx.vout);
 
   for (const v of verifyTx.vout) {
     const who = v.scriptPubKey.hex === aliceP2PKH ? 'Alice' :

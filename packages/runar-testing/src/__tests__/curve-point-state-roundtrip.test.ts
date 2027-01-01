@@ -1,6 +1,6 @@
 /**
- * ACCEPTANCE TEST for N-066. RED until the SDK width tables carry
- * `P256Point` (64) and `P384Point` (96).
+ * Regression test for N-066: the SDK width tables must carry `P256Point` (64)
+ * and `P384Point` (96). The text below describes the defect as it was found.
  *
  * A `P256Point` / `P384Point` state field must survive a real spend.
  *

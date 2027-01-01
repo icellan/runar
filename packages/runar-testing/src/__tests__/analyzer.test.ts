@@ -312,10 +312,12 @@ describe('Analyzer: edge cases', () => {
   });
 
   it('nested IF/ELSE/ENDIF', () => {
-    // OP_1 OP_IF OP_1 OP_IF OP_1 OP_ENDIF OP_ENDIF
-    analyzeScript('5163516351686851686851');
-    // Should not crash and should have no errors
-    // (may have structural issues depending on nesting)
+    // OP_1 OP_IF OP_1 OP_IF OP_1 OP_ELSE OP_0 OP_ENDIF OP_ENDIF
+    const balanced = analyzeScript('516351635167006868');
+    expect(balanced.findings.filter((f) => f.severity === 'error')).toEqual([]);
+    // The same script with one OP_ENDIF too many is an error.
+    const extra = analyzeScript('51635163516700686868');
+    expect(extra.findings.filter((f) => f.severity === 'error')).not.toEqual([]);
   });
 
   it('single OP_CHECKSIG', () => {

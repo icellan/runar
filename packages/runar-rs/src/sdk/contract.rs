@@ -13,7 +13,7 @@ use super::deployment::{
     encode_varint,
     to_little_endian_32, to_little_endian_64, reverse_hex,
 };
-use super::calling::{build_call_transaction_ext, resolve_input_sequence, terminal_fee_bound, CallTxOptions, ContractOutput, AdditionalContractInput, TERMINAL_FEE_FLOOR_SATS};
+use super::calling::{build_call_transaction_ext, call_tx_version, resolve_input_sequence, terminal_fee_bound, CallTxOptions, ContractOutput, AdditionalContractInput, TERMINAL_FEE_FLOOR_SATS};
 use super::script_utils::extract_constructor_args;
 use super::provider::Provider;
 use super::signer::Signer;
@@ -466,6 +466,17 @@ fn state_field_seed(field: &StateField, arg_count: usize) -> Result<Option<usize
     }
 }
 
+/// Whether `finalize_call` takes `sig_hex`: an empty signature (what
+/// OP_CHECKSIG needs to push false under NULLFAIL), or strict DER followed by
+/// exactly one sighash-type byte. The type itself and a high S are not judged.
+fn is_checksig_format_or_empty(sig_hex: &str) -> bool {
+    if sig_hex.is_empty() {
+        return true;
+    }
+    super::anf_interpreter::hex_to_bytes_strict(sig_hex)
+        .is_some_and(|sig| super::anf_interpreter::is_strict_der_signature(&sig[..sig.len() - 1]))
+}
+
 impl RunarContract {
     /// Create a new RunarContract from an artifact and constructor arguments.
     pub fn new(artifact: RunarArtifact, constructor_args: Vec<SdkValue>) -> Self {
@@ -781,6 +792,9 @@ impl RunarContract {
             .change_address
             .as_deref()
             .unwrap_or(&address);
+        super::test_key_guard::assert_no_published_test_key(
+            provider.get_network(), &address, change_address, &format!("{}.deploy", self.artifact.contract_name),
+        )?;
         // N-051: a malformed `codePartLenSlots` descriptor is an error here,
         // before any funds move, not a panic inside `get_locking_script`.
         if self.code_script.is_none() {
@@ -924,7 +938,9 @@ impl RunarContract {
             )?;
             signatures.insert(idx, sig);
         }
-        self.finalize_call(&prepared, &signatures, provider)
+        // Not finalize_call: that one checks signatures made outside the SDK,
+        // and MockSigner returns a placeholder.
+        self.finalize_call_and_commit(&prepared, &signatures, &HashMap::new(), provider)
     }
 
     // -----------------------------------------------------------------------
@@ -1424,6 +1440,7 @@ impl RunarContract {
                     locktime: Some(tx_locktime.unwrap_or(0) as i64),
                     sequence: Some(tx_sequence as i64),
                     outpoint: outpoint_hex,
+                    version: Some(call_tx_version(&self.artifact, method_name) as i64),
                 };
                 let (state, data_outs, _raw_outs, ordered_outs) =
                     anf_interpreter::compute_new_state_and_data_outputs_with_tx_fields(
@@ -1865,6 +1882,7 @@ impl RunarContract {
             // Thread `CallOptions.sequence` (issue #131): a non-zero locktime
             // needs non-final input sequences or consensus ignores nLockTime.
             sequence: options.and_then(|o| o.sequence),
+            version: Some(call_tx_version(&self.artifact, method_name)),
         };
 
         let (tx_hex, input_count, mut change_amount) = build_call_transaction_ext(
@@ -2044,6 +2062,7 @@ impl RunarContract {
                 // Same for sequence — the second-pass preimage must see the
                 // final input sequences (issue #131).
                 sequence: options.and_then(|o| o.sequence),
+                version: Some(call_tx_version(&self.artifact, method_name)),
             };
 
             let (rebuilt_tx, _, rebuilt_change) = build_call_transaction_ext(
@@ -2211,6 +2230,7 @@ impl RunarContract {
                     },
                     locktime: options.and_then(|o| o.locktime),
                     sequence: options.and_then(|o| o.sequence),
+                    version: Some(call_tx_version(&self.artifact, method_name)),
                 };
                 let (rebuilt_tx, rebuilt_input_count, rebuilt_change) = build_call_transaction_ext(
                     &current_utxo,
@@ -2334,7 +2354,9 @@ impl RunarContract {
     ///
     /// `prepared`   — The `PreparedCall` returned by `prepare_call()`.
     /// `signatures` — Map from arg index to DER signature hex (with sighash byte).
-    ///                Each key must be one of `prepared.sig_indices`.
+    ///                Each key must be one of `prepared.sig_indices`. Anything
+    ///                but strict DER plus one sighash byte, or an empty
+    ///                signature, is refused before anything is broadcast.
     pub fn finalize_call(
         &mut self,
         prepared: &PreparedCall,
@@ -2377,6 +2399,28 @@ impl RunarContract {
         provider: &mut dyn Provider,
     ) -> Result<(String, TransactionData), String> {
         self.check_late_args(prepared, late_args)?;
+        for idx in &prepared.sig_indices {
+            // F-247 reports a missing one.
+            if signatures.get(idx).is_some_and(|sig| !is_checksig_format_or_empty(sig)) {
+                return Err(format!(
+                    "RunarContract.finalize_call: signature for argument {} of method '{}' is not strict DER \
+                     followed by one sighash-type byte (an empty signature is allowed). OP_CHECKSIG aborts on \
+                     it; nothing was broadcast",
+                    idx, prepared.method_name
+                ));
+            }
+        }
+        self.finalize_call_and_commit(prepared, signatures, late_args, provider)
+    }
+
+    /// `finalize_call_with_late_args` without its input checks.
+    fn finalize_call_and_commit(
+        &mut self,
+        prepared: &PreparedCall,
+        signatures: &HashMap<usize, String>,
+        late_args: &HashMap<usize, String>,
+        provider: &mut dyn Provider,
+    ) -> Result<(String, TransactionData), String> {
         // Only a PreparedCall that still spends the tracked UTXO owns the
         // state: a repeat of one that was already committed must not touch it.
         let owns_state = self.current_utxo.as_ref().map_or(false, |u| {
@@ -2606,7 +2650,7 @@ impl RunarContract {
         let tx = provider.get_transaction(&txid).unwrap_or_else(|_| {
             TransactionData {
                 txid: txid.clone(),
-                version: 1,
+                version: call_tx_version(&self.artifact, &prepared.method_name),
                 inputs: vec![],
                 outputs: vec![],
                 locktime: 0,
@@ -2707,7 +2751,7 @@ impl RunarContract {
         // empty placeholder until the tx structure is final (signed below).
         let build_terminal_tx = |unlock: &str| -> String {
             let mut tx = String::new();
-            tx.push_str(&to_little_endian_32(1)); // version
+            tx.push_str(&to_little_endian_32(call_tx_version(&self.artifact, method_name)));
             let num_inputs = 1 + if fee_utxo.is_some() { 1 } else { 0 };
             tx.push_str(&encode_varint(num_inputs));
             // Input 0: contract UTXO
@@ -3635,6 +3679,40 @@ impl RunarContract {
             prefix.push_str(&encode_push_data(&self.get_code_part_hex()));
         }
         prefix
+    }
+
+    /// The script the preimage param `param` of `method_name` carries: the code
+    /// part and `tail`, from after the OP_CODESEPARATOR the method checks it at.
+    /// `Err` when the artifact does not say which one that is. The lookup by
+    /// method index is for artifacts without `script_code_params`. It can name the
+    /// wrong separator when there are more than one per method (stateful) or one
+    /// in all (stateless).
+    pub(crate) fn preimage_script(&self, method_name: &str, param: &str, tail: &str) -> Result<String, String> {
+        let artifact = &self.artifact;
+        let methods: Vec<&AbiMethod> = artifact.abi.methods.iter().filter(|m| m.is_public).collect();
+        let index = (methods.iter().position(|m| m.name == method_name))
+            .ok_or_else(|| format!("the artifact has no public method '{method_name}'"))?;
+        let slots: Vec<usize> = methods[index].params.iter().position(|p| p.name == param).into_iter().collect();
+        let separator = match self.recorded_separator(index, "SigHashPreimage", Some(&slots))? {
+            Some(position) => self.separator_offset(position)?,
+            None => {
+                let stateful = match artifact.parent_class.as_deref() {
+                    Some(class) => class == "StatefulSmartContract",
+                    None => artifact.state_fields.as_ref().is_some_and(|f| !f.is_empty()),
+                };
+                let limit = if stateful { methods.len() } else { 1 };
+                if artifact.script_code_params.as_ref().is_some_and(|p| !p.is_empty())
+                    || artifact.code_separator_indices.as_ref().is_some_and(|i| i.len() > limit)
+                {
+                    return Err(format!(
+                        "the artifact does not record which part of the script '{method_name}' checks '{param}' against\
+                         ; compile the contract again with a current compiler"
+                    ));
+                }
+                self.get_code_sep_index(index, Some(&slots))
+            }
+        };
+        Ok((self.get_code_part_hex() + tail).split_off((separator + 1) as usize * 2))
     }
 
     /// Find the public method index for a method name, or 0 if not found.
@@ -4606,6 +4684,7 @@ mod tests {
                     params: vec![],
                     is_public: true, is_terminal: None, uses_code_part: None,
                     sig_hash_type: None,
+                    binding_variant: None,
                 }],
             },
             script: "76a90088ac".to_string(),
@@ -4653,7 +4732,7 @@ mod tests {
                         AbiParam { name: "pk2".to_string(), param_type: "PubKey".to_string(), fixed_array: None },
                     ],
                 },
-                methods: vec![AbiMethod { name: "unlock".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,}],
+                methods: vec![AbiMethod { name: "unlock".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,}],
             },
             script: "007c00ac".to_string(),
             asm: None,
@@ -4711,7 +4790,7 @@ mod tests {
                         param_type: "Addr".to_string(), fixed_array: None ,
                     }],
                 },
-                methods: vec![AbiMethod { name: "unlock".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,}],
+                methods: vec![AbiMethod { name: "unlock".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,}],
             },
             script: "76a90088ac".to_string(),
             asm: None,
@@ -4754,7 +4833,7 @@ mod tests {
                         param_type: "bigint".to_string(), fixed_array: None ,
                     }],
                 },
-                methods: vec![AbiMethod { name: "check".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,}],
+                methods: vec![AbiMethod { name: "check".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,}],
             },
             script: "009c69".to_string(),
             asm: None,
@@ -4789,7 +4868,7 @@ mod tests {
                 constructor: AbiConstructor {
                     params: vec![AbiParam { name: "x".to_string(), param_type: "bigint".to_string(), fixed_array: None }],
                 },
-                methods: vec![AbiMethod { name: "check".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,}],
+                methods: vec![AbiMethod { name: "check".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,}],
             },
             script: "00930088".to_string(),
             asm: None,
@@ -4821,7 +4900,7 @@ mod tests {
     #[test]
     fn no_selector_for_single_public_method() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "unlock".to_string(), params: vec![AbiParam { name: "sig".to_string(), param_type: "Sig".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "unlock".to_string(), params: vec![AbiParam { name: "sig".to_string(), param_type: "Sig".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         let sig = "aa".repeat(72);
@@ -4833,8 +4912,8 @@ mod tests {
     #[test]
     fn selector_op0_for_index_0() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         let script = contract.build_unlocking_script("release", &[]).unwrap();
@@ -4844,8 +4923,8 @@ mod tests {
     #[test]
     fn selector_op1_for_index_1() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         let script = contract.build_unlocking_script("refund", &[]).unwrap();
@@ -4855,9 +4934,9 @@ mod tests {
     #[test]
     fn selector_skips_private_methods() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "_helper".to_string(), params: vec![], is_public: false, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "_helper".to_string(), params: vec![], is_public: false, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         // 'refund' is public method index 1 (skipping private)
@@ -4868,8 +4947,8 @@ mod tests {
     #[test]
     fn unlocking_script_unknown_method() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "release".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "refund".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert!(contract.build_unlocking_script("nonexistent", &[]).is_err());
@@ -4882,7 +4961,7 @@ mod tests {
     #[test]
     fn encodes_bigint_0_as_op0() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Int(0)]).unwrap(), "00");
@@ -4891,7 +4970,7 @@ mod tests {
     #[test]
     fn encodes_bigint_1_to_16_as_opcodes() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Int(1)]).unwrap(), "51");
@@ -4902,7 +4981,7 @@ mod tests {
     #[test]
     fn encodes_neg1_as_op1negate() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Int(-1)]).unwrap(), "4f");
@@ -4911,7 +4990,7 @@ mod tests {
     #[test]
     fn encodes_1000_as_push_data() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Int(1000)]).unwrap(), "02e803");
@@ -4920,7 +4999,7 @@ mod tests {
     #[test]
     fn encodes_neg42_with_sign_bit() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "n".to_string(), param_type: "bigint".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Int(-42)]).unwrap(), "01aa");
@@ -4929,7 +5008,7 @@ mod tests {
     #[test]
     fn encodes_20_byte_hex_with_14_prefix() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "h".to_string(), param_type: "Addr".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "h".to_string(), param_type: "Addr".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         let addr = "aa".repeat(20);
@@ -4940,7 +5019,7 @@ mod tests {
     #[test]
     fn encodes_33_byte_hex_with_21_prefix() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "pk".to_string(), param_type: "PubKey".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "pk".to_string(), param_type: "PubKey".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         let pubkey = "bb".repeat(33);
@@ -4951,7 +5030,7 @@ mod tests {
     #[test]
     fn encodes_bool_true() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "flag".to_string(), param_type: "bool".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "flag".to_string(), param_type: "bool".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Bool(true)]).unwrap(), "51");
@@ -4960,7 +5039,7 @@ mod tests {
     #[test]
     fn encodes_bool_false() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "flag".to_string(), param_type: "bool".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "check".to_string(), params: vec![AbiParam { name: "flag".to_string(), param_type: "bool".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("check", &[SdkValue::Bool(false)]).unwrap(), "00");
@@ -4973,8 +5052,8 @@ mod tests {
     #[test]
     fn args_then_selector() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "release".to_string(), params: vec![AbiParam { name: "sig".to_string(), param_type: "Sig".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "refund".to_string(), params: vec![AbiParam { name: "sig".to_string(), param_type: "Sig".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "release".to_string(), params: vec![AbiParam { name: "sig".to_string(), param_type: "Sig".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "refund".to_string(), params: vec![AbiParam { name: "sig".to_string(), param_type: "Sig".to_string(), fixed_array: None }], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         let sig = "cc".repeat(71);
@@ -4986,9 +5065,9 @@ mod tests {
     #[test]
     fn three_methods_correct_indices() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "a".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "b".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-            AbiMethod { name: "c".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "a".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "b".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+            AbiMethod { name: "c".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let contract = RunarContract::new(artifact, vec![]);
         assert_eq!(contract.build_unlocking_script("a", &[]).unwrap(), "00");
@@ -5035,6 +5114,7 @@ mod tests {
                 params: vec![],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         );
         let mut contract = RunarContract::new(artifact, vec![]);
@@ -5081,6 +5161,7 @@ mod tests {
                 params: vec![],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         );
         // F-0182: the ABI has no constructor params, so `count` cannot be
@@ -5225,6 +5306,7 @@ mod tests {
                 params: vec![],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         );
         let mut contract = RunarContract::new(artifact, vec![]);
@@ -5262,6 +5344,7 @@ mod tests {
                 params: vec![],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         )
     }
@@ -5422,6 +5505,7 @@ mod tests {
                 params: vec![],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         );
         let mut contract = RunarContract::new(artifact, vec![]);
@@ -5460,6 +5544,7 @@ mod tests {
                 ],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         );
         let mut contract = RunarContract::new(artifact, vec![]);
@@ -5570,6 +5655,7 @@ mod tests {
                 params: vec![],
                 is_public: true, is_terminal: None, uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }]),
         );
 
@@ -5736,7 +5822,7 @@ mod tests {
     #[test]
     fn terminal_call_sets_utxo_to_none() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "cancel".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "cancel".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let mut contract = RunarContract::new(artifact, vec![]);
 
@@ -5773,7 +5859,7 @@ mod tests {
     #[test]
     fn terminal_call_subsequent_call_fails() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "spend".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "spend".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let mut contract = RunarContract::new(artifact, vec![]);
 
@@ -5811,7 +5897,7 @@ mod tests {
     #[test]
     fn terminal_call_multiple_outputs() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "settle".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "settle".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let mut contract = RunarContract::new(artifact, vec![]);
 
@@ -5847,7 +5933,7 @@ mod tests {
     #[test]
     fn terminal_call_tx_structure() {
         let artifact = make_artifact("51", abi_with_methods(vec![
-            AbiMethod { name: "cancel".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+            AbiMethod { name: "cancel".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
         ]));
         let mut contract = RunarContract::new(artifact, vec![]);
 
@@ -6070,6 +6156,7 @@ mod tests {
                     is_public: true,
                     is_terminal: None, uses_code_part: None,
                     sig_hash_type: None,
+                    binding_variant: None,
                 }],
             },
             script: script.to_string(),
@@ -6444,8 +6531,8 @@ mod tests {
                     }],
                 },
                 methods: vec![
-                    AbiMethod { name: "bump".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
-                    AbiMethod { name: "bump_two".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None,},
+                    AbiMethod { name: "bump".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
+                    AbiMethod { name: "bump_two".to_string(), params: vec![], is_public: true, is_terminal: None, uses_code_part: None,  sig_hash_type: None, binding_variant: None,},
                 ],
             },
             // Real on-chain code with two OP_CODESEPARATORs (0xab) at byte

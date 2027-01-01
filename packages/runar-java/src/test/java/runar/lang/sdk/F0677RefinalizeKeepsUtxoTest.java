@@ -46,6 +46,8 @@ class F0677RefinalizeKeepsUtxoTest {
         "}", "");
 
     private static final class FlakyProvider implements Provider {
+        @Override public String getNetwork() { return "testnet"; }
+
         final MockProvider inner = new MockProvider();
         boolean refuse;
         boolean failFeeRate;

@@ -27,7 +27,9 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     OPTIONAL_CHAINING,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
+    expected_token,
     lex_error,
     reject_unknown_return_type,
     public_accessor_message,
@@ -266,6 +268,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
         # Multi-line comment /* ... */
         if ch == "/" and i + 1 < n and source[i + 1] == "*":
             _comment_start = i
+            _comment_line, _comment_col = line, col
             i += 2
             col += 2
             while i + 1 < n:
@@ -280,6 +283,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                     col += 1
                 i += 1
             else:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, _comment_line, _comment_col))
                 if i < n:
                     i += 1
             if collecting:
@@ -526,9 +530,7 @@ class _TsParser:
     def expect(self, kind: int) -> Token:
         tok = self.advance()
         if tok.kind != kind:
-            self.add_error(
-                f"line {tok.line}: expected token kind {kind}, got {tok.kind} ({tok.value!r})"
-            )
+            self.errors.append(expected_token(globals(), kind, tok, self.file_name))
         return tok
 
     def expect_ident(self, value: str) -> Token:

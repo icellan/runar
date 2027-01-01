@@ -166,9 +166,10 @@ fn apply(comptime op: []const u8, a: Item, b: Item) Item {
         '+' => std.math.add(Wide, x, y),
         '-' => std.math.sub(Wide, x, y),
         '*' => std.math.mul(Wide, x, y),
-        '/', '%' => blk: {
+        '/', '%', '@' => blk: {
             if (y == 0) abort("division by zero", .{});
-            break :blk if (op[0] == '/') std.math.divTrunc(Wide, x, y) else @as(error{Overflow}!Wide, @rem(x, y));
+            if (op[0] == '/') break :blk std.math.divTrunc(Wide, x, y);
+            break :blk @as(error{Overflow}!Wide, if (op[0] == '%') @rem(x, y) else @mod(x, y));
         },
         else => @compileError("not a Script operator: " ++ op),
     } catch abort("'{s}' gives a number wider than 512 bits", .{op});
@@ -213,6 +214,11 @@ pub fn divTrunc(a: anytype, b: anytype) Result(@TypeOf(a), @TypeOf(b)) {
 
 pub fn rem(a: anytype, b: anytype) Result(@TypeOf(a), @TypeOf(b)) {
     return binary("%", a, b);
+}
+
+/// F-0548: the script of `@mod` is `((a % b) + b) % b`, Zig's floored modulus.
+pub fn mod(a: anytype, b: anytype) Result(@TypeOf(a), @TypeOf(b)) {
+    return binary("@mod", a, b);
 }
 
 pub fn negate(a: anytype) Result(@TypeOf(a), comptime_int) {

@@ -208,6 +208,9 @@ module Runar
         funding_signer = opts.funding_signer || signer
         address        = funding_signer.get_address
         change_address = opts.change_address.to_s.empty? ? address : opts.change_address
+        SDK.assert_no_published_test_key(
+          provider.get_network, address, change_address, "#{@artifact.contract_name}.deploy"
+        )
         locking_script = get_locking_script
 
         # DoS-bound: reject pathological scripts BEFORE any signing / broadcast.
@@ -380,7 +383,9 @@ module Runar
           )
         end
 
-        finalize_call(prepared, signatures, provider)
+        # Not finalize_call: that one checks signatures made outside the SDK, and
+        # MockSigner returns a placeholder.
+        finalize_call_and_commit(prepared, signatures, provider)
       end
 
       # Prepare a method call without signing the primary contract input's Sig
@@ -617,6 +622,7 @@ module Runar
           }
           saved_mock_preimage = Thread.current[:runar_mock_preimage]
           Thread.current[:runar_mock_preimage] = {
+            'version' => SDK.call_tx_version(@artifact, method_name),
             'locktime' => (opts.locktime || 0).to_i,
             'sequence' => SDK.resolve_input_sequence(opts.locktime, opts.sequence)
           }
@@ -967,7 +973,7 @@ module Runar
         # funding coin-selection, so their byte sizes feed the funding fee
         # estimate — findings C2 / C15.)
 
-        call_options = {}
+        call_options = { version: SDK.call_tx_version(@artifact, method_name) }
         call_options[:contract_outputs] = contract_outputs if contract_outputs
         call_options[:data_outputs] = resolved_data_outputs if resolved_data_outputs.any?
         # Thread CallOptions#locktime so contracts asserting
@@ -1049,7 +1055,9 @@ module Runar
       # Complete a prepared call by injecting external signatures and broadcasting.
       #
       # @param prepared   [PreparedCall]            result of +prepare_call+
-      # @param signatures [Hash<Integer, String>]   map from arg index to hex signature
+      # @param signatures [Hash<Integer, String>]   map from arg index to hex signature:
+      #   strict DER plus one sighash byte, or empty. Anything else is refused
+      #   (ArgumentError) before anything is broadcast.
       # @param provider   [Provider, nil]           overrides connected provider
       # @param late_args  [Hash<Integer, String>, nil] map from arg index to hex,
       #   for byte-string arguments whose value is only known after signing
@@ -1066,6 +1074,20 @@ module Runar
         # Refuse bad late arguments before anything else, so a mistake can be
         # corrected and finalize retried with the same PreparedCall.
         check_late_args(prepared, late_args) if late_args && !late_args.empty?
+        prepared.sig_indices.each do |idx|
+          next unless signatures.key?(idx) # F-247 reports a missing one
+          next if SDK.empty_sig?(signatures[idx]) || ECDSA.checksig_format_or_empty?(signatures[idx])
+
+          raise ArgumentError,
+                "RunarContract#finalize_call: signature for argument #{idx} of method '#{prepared.method_name}' " \
+                'is not strict DER followed by one sighash-type byte (an empty signature is allowed). ' \
+                'OP_CHECKSIG aborts on it; nothing was broadcast.'
+        end
+        finalize_call_and_commit(prepared, signatures, provider, late_args)
+      end
+
+      # +finalize_call+ without its input checks.
+      def finalize_call_and_commit(prepared, signatures, provider, late_args = nil)
         # Only a PreparedCall that still spends the tracked UTXO owns the
         # state: a repeat of one that was already committed must not touch it.
         spent      = prepared.contract_utxo
@@ -1163,13 +1185,13 @@ module Runar
         tx = begin
           provider.get_transaction(txid)
         rescue StandardError
-          TransactionData.new(txid: txid, version: 1, raw: final_tx)
+          TransactionData.new(txid: txid, version: SDK.call_tx_version(@artifact, prepared.method_name), raw: final_tx)
         end
 
         [txid, tx]
       end
       # rubocop:enable Metrics/MethodLength
-      private :finalize_call_once, :check_late_args
+      private :finalize_call_once, :finalize_call_and_commit, :check_late_args
       private :prepare_call_impl
 
       # Reconnect to an existing deployed contract by looking up the transaction
@@ -1888,7 +1910,7 @@ module Runar
         # exact outputs, no change.
         build_terminal_tx = lambda do |unlock|
           tx = +''
-          tx << SDK.to_le32(1)
+          tx << SDK.to_le32(SDK.call_tx_version(@artifact, method_name))
           tx << SDK.encode_varint(fee_utxo ? 2 : 1)
           tx << SDK.reverse_hex(contract_utxo.txid)
           tx << SDK.to_le32(contract_utxo.output_index)
@@ -2445,7 +2467,7 @@ module Runar
             end
             extra_real_unlocks = extra_contract_utxos.each_index.map { |i| build_extra_unlock.call(signed_tx, i) }
 
-            rebuild_options = {}
+            rebuild_options = { version: SDK.call_tx_version(@artifact, method_name) }
             rebuild_options[:contract_outputs] = contract_outputs if contract_outputs
             rebuild_options[:data_outputs] = data_outputs if data_outputs && !data_outputs.empty?
             rebuild_options[:locktime] = locktime unless locktime.nil?
@@ -2518,7 +2540,7 @@ module Runar
         pub_key     = fund_signer.get_public_key
         p2pkh_start = 1 + extra_contract_utxos.length
 
-        call_opts = {}
+        call_opts = { version: SDK.call_tx_version(@artifact, method_name) }
         call_opts[:contract_outputs] = contract_outputs if contract_outputs
         call_opts[:data_outputs] = data_outputs if data_outputs && !data_outputs.empty?
         # Rebuild path must honor the override too: a preimage computed on a
@@ -3090,6 +3112,31 @@ module Runar
         # X-0043: the walker lives in oppushtx.rb so compute_op_push_tx can
         # check a code_separator_index against the same offsets.
         SDK.find_codesep_offsets(script_hex)
+      end
+
+      # The script the preimage param +param+ of +method_name+ carries: the code part
+      # and +tail+, from after the OP_CODESEPARATOR the method checks it at. Raises
+      # when the artifact does not say which one that is. The lookup by method index
+      # is for artifacts without +script_code_params+. It can name the wrong
+      # separator when there are more than one per method (stateful) or one in all
+      # (stateless).
+      def preimage_script(method_name, param, tail)
+        methods = get_public_methods
+        index = methods.index { |m| m.name == method_name }
+        raise ArgumentError, "the artifact has no public method '#{method_name}'" if index.nil?
+
+        slots = [methods[index].params.index { |p| p.name == param }].compact
+        if recorded_separator(method_name, 'SigHashPreimage', slots).nil?
+          parent = @artifact.parent_class.to_s
+          stateful = parent.empty? ? !@artifact.state_fields.empty? : parent == 'StatefulSmartContract'
+          if !@artifact.script_code_params.to_a.empty? ||
+             @artifact.code_separator_indices.to_a.length > (stateful ? methods.length : 1)
+            raise ArgumentError,
+                  "the artifact does not record which part of the script '#{method_name}' checks '#{param}' against" \
+                  '; compile the contract again with a current compiler'
+          end
+        end
+        (get_code_part_hex + tail)[((get_code_sep_index(index, slots) + 1) * 2)..]
       end
 
       def has_code_separator?

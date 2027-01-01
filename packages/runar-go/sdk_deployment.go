@@ -270,6 +270,15 @@ func varIntByteSize(n int) int {
 //   - 130-char hex: uncompressed public key (auto-hashed via hash160)
 //   - Other: decoded as Base58Check BSV address
 func BuildP2PKHScript(address string) string {
+	script, err := tryBuildP2PKHScript(address)
+	if err != nil {
+		panic(err.Error())
+	}
+	return script
+}
+
+// tryBuildP2PKHScript is BuildP2PKHScript with an error instead of a panic.
+func tryBuildP2PKHScript(address string) (string, error) {
 	pubKeyHash := address
 
 	if len(address) == 40 && isHex(address) {
@@ -279,7 +288,7 @@ func BuildP2PKHScript(address string) string {
 		// Compressed (33 bytes) or uncompressed (65 bytes) public key — hash it
 		pubKeyBytes, err := hex.DecodeString(address)
 		if err != nil {
-			panic(fmt.Sprintf("BuildP2PKHScript: invalid public key hex %q: %v", address, err))
+			return "", fmt.Errorf("BuildP2PKHScript: invalid public key hex %q: %v", address, err)
 		}
 		pubKeyHash = computeHash160Hex(pubKeyBytes)
 	} else {
@@ -288,17 +297,17 @@ func BuildP2PKHScript(address string) string {
 		// checksum, so verify the SHA256d checksum here.
 		addr, err := sdkscript.NewAddressFromString(address)
 		if err != nil {
-			panic(fmt.Sprintf("BuildP2PKHScript: invalid address %q: %v", address, err))
+			return "", fmt.Errorf("BuildP2PKHScript: invalid address %q: %v", address, err)
 		}
 		decoded, _ := base58.Decode(address) // cannot fail: NewAddressFromString decoded it
 		first := sha256.Sum256(decoded[:21])
 		second := sha256.Sum256(first[:])
 		if !bytes.Equal(second[:4], decoded[21:]) {
-			panic(fmt.Sprintf("BuildP2PKHScript: invalid address %q: bad checksum", address))
+			return "", fmt.Errorf("BuildP2PKHScript: invalid address %q: bad checksum", address)
 		}
 		pubKeyHash = hex.EncodeToString(addr.PublicKeyHash)
 	}
-	return "76a914" + pubKeyHash + "88ac"
+	return "76a914" + pubKeyHash + "88ac", nil
 }
 
 // ChangeAddressMismatchMessage is the N-426 refusal text, byte-identical in all

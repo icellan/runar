@@ -12,16 +12,16 @@ import type { PubKey, Sig } from 'runar-lang';
 /**
  * On-chain English auction contract.
  *
- * Bidders compete by submitting progressively higher bids until a block-height
- * deadline. After the deadline, only the auctioneer can close the auction.
+ * Bidders compete by submitting progressively higher bids until the auctioneer
+ * closes the auction, which is possible from block height `deadline` on.
  *
  * **Lifecycle:**
  * 1. The auctioneer deploys the contract with themselves as the initial highest
- *    bidder, a highest bid of 0, and a block-height deadline.
+ *    bidder, a highest bid of 0, and the earliest close height.
  * 2. Anyone calls {@link bid} to outbid the current leader. Each successful bid
  *    creates a new UTXO carrying the updated state. Bidding stays open for as
  *    long as that UTXO is unspent — see **Time enforcement** below.
- * 3. Once the deadline has passed, the auctioneer calls {@link close} to
+ * 3. From block height `deadline` on, the auctioneer calls {@link close} to
  *    finalize the auction and spend the UTXO.
  *
  * **Stateful mechanics:**
@@ -56,7 +56,7 @@ class Auction extends StatefulSmartContract {
   highestBidder: PubKey;
   /** Current highest bid amount in satoshis. Mutable state that persists across transactions. */
   highestBid: bigint;
-  /** Block height after which no more bids are accepted. Immutable — baked into the script. */
+  /** First block height at which close can confirm. Immutable — baked into the script. */
   readonly deadline: bigint;
 
   constructor(auctioneer: PubKey, highestBidder: PubKey, highestBid: bigint, deadline: bigint) {
@@ -101,7 +101,7 @@ class Auction extends StatefulSmartContract {
   }
 
   /**
-   * Close the auction after the deadline has passed.
+   * Close the auction, from block height `deadline` on.
    *
    * Non-mutating: the compiler auto-injects `checkPreimage` but does NOT
    * append a state-continuation output, so the UTXO is fully spent (no
@@ -113,7 +113,7 @@ class Auction extends StatefulSmartContract {
     // Verify the caller is the auctioneer
     assert(checkSig(sig, this.auctioneer));
 
-    // Enforce that the deadline has passed: nLockTime must be >= deadline
+    // Not before the close height: nLockTime must be >= deadline
     assert(extractLocktime(this.txPreimage) >= this.deadline);
     // ...and that the locktime is a block height: consensus reads an nLockTime of
     // 500000000 or more as a Unix timestamp, which passes the height gate above at once.

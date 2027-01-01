@@ -81,7 +81,7 @@ For a Maven build:
 
 The SDK also depends on the frontend-only `build.runar:runar-java-compiler`
 artifact so [`CompileCheck`](src/main/java/runar/lang/sdk/CompileCheck.java)
-can run parse → validate → typecheck without shelling out to a separate
+can run parse → validate → typecheck → expand fixed arrays → ANF lowering without shelling out to a separate
 compiler binary. In a multi-module repo the dev build composite-includes
 `compilers/java` via `settings.gradle.kts`; consumers of the published
 artifact get the compiler frontend as a transitive Maven dependency.
@@ -405,7 +405,7 @@ class P2PKH extends SmartContract {
 ## 7. Compiling
 
 [`CompileCheck`](src/main/java/runar/lang/sdk/CompileCheck.java) runs the
-Rúnar Java frontend (parse → validate → expand-fixed-arrays → typecheck)
+Rúnar Java frontend (parse → validate → typecheck → expand fixed arrays → ANF lowering)
 on a contract source file or string. It does not produce a binary
 artifact; for that, use the `runar` CLI (see below). `CompileCheck` is
 the right tool to wire into JUnit tests so a CI build catches contract
@@ -670,7 +670,10 @@ public CallOutcome finalizeCall(
 );
 ```
 
-Each entry in `signatures` must be a DER-encoded ECDSA signature. The
+Each entry in `signatures` must be a strict-DER (BIP66) ECDSA signature, or
+an empty array for a check that must fail (the other arm of
+`checkSig(a, A) || checkSig(b, B)`). Anything else is refused before the
+broadcast, and `prep` can be finalized again. The
 SDK appends the standard `SIGHASH_ALL | FORKID` flag byte before the
 push lands in the unlocking script. Order matters: `signatures.get(i)`
 corresponds to `prepared.sigIndices().get(i)`.
@@ -2104,8 +2107,8 @@ public record CallOutcome(String txid, String rawTxHex, UTXO nextContractUtxo) {
 Constructor throws `IllegalArgumentException` if `constructorArgs.size()`
 does not match the artifact's declared constructor arity. `call` /
 `prepareCall` throw `IllegalStateException` if invoked before deploy.
-`finalizeCall` throws `IllegalArgumentException` if signature count or
-DER shape is wrong.
+`finalizeCall` throws `IllegalArgumentException` if the signature count is
+wrong, or if a signature is neither empty nor strict DER.
 
 ### `runar.lang.sdk.Signer`
 
@@ -2335,10 +2338,11 @@ Either call `deploy(provider, signer, satoshis)` first, or re-attach with
 (see "Reusing a deployed contract"). Do not use `setCurrentUtxo` for this on a
 stateful contract: it does not refresh state.
 
-**"`finalizeCall` throws `signature is not a DER sequence`."**
+**"`finalizeCall` throws `signature for argument ... is not strict DER`."**
 
-Each entry in the `signatures` list must start with the DER tag byte
-`0x30`. Most signing libraries emit DER by default; if your wallet
+Each entry in the `signatures` list must be strict DER (BIP66) without the
+sighash byte, or empty for a check that must fail. Most signing libraries emit
+DER by default; if your wallet
 returns raw `(r, s)`, run them through BouncyCastle's `DERSequence`
 first (see `LocalSigner.derEncode`).
 

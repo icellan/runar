@@ -1,5 +1,5 @@
 import fc from 'fast-check';
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { arbExecCase, renderTypeScript, type ExecCase } from '../fuzzer/index.js';
 import { runTriModalExecution } from '../oracle/index.js';
 
@@ -14,6 +14,8 @@ import { runTriModalExecution } from '../oracle/index.js';
  */
 describe('arbExecCase — tri-modal agreement (loops + byte-ops + post-loop reads)', () => {
   it('all three engines agree over 300 generated cases (fixed seed)', () => {
+    // F-0995: a corpus that only ever rejects proves nothing.
+    let accepted = 0;
     fc.assert(
       fc.property(arbExecCase, (c: ExecCase) => {
         const source = renderTypeScript(c.contract);
@@ -25,9 +27,11 @@ describe('arbExecCase — tri-modal agreement (loops + byte-ops + post-loop read
           args: c.args,
           constructorArgs: c.constructorArgs,
         });
+        if (r.interpreterAccepted) accepted++;
         return r.agrees;
       }),
       { numRuns: 300, seed: 424242 },
     );
+    expect(accepted).toBeGreaterThan(0);
   });
 });

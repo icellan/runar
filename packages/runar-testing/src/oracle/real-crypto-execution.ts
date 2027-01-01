@@ -445,8 +445,8 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
   // Source-semantics oracle. The ANF interpreter's `checkSig` performs REAL
   // ECDSA verification over a fixed TEST_MESSAGE (not a mock), so a Sig arg is
   // fed the named key's precomputed `testSig` (a real signature over that
-  // message). (`checkMultiSig` is unimplemented in the interpreter — it always
-  // returns false — so multisig fixtures must set `checkInterpreter: false`.)
+  // message). (`checkMultiSig` is unimplemented in the interpreter — it
+  // throws — so multisig fixtures must set `checkInterpreter: false`.)
   let interpreterAccepted: boolean | undefined;
   let interpreterError: string | undefined;
   if (opts.checkInterpreter !== false) {

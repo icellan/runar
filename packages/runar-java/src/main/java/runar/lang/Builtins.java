@@ -488,33 +488,39 @@ public final class Builtins {
     // Preimage field extractors — mirror the OP_PUSH_TX opcode family.
     // The Rúnar compiler lowers these to the corresponding byte-window
     // opcodes; under the simulator they delegate to the structured
-    // {@link Preimage} accessors and return sensible defaults when the
-    // test has not explicitly built a preimage.
+    // {@link Preimage} accessors, and throw when the simulator call has no
+    // preimage (F-0977): there is no field to read.
     // ===================================================================
 
-    // SigHashPreimage overloads resolve through the simulator's active
-    // Preimage when one is set; otherwise they return the Preimage
-    // defaults (version = 1, locktime = 0, etc.).
-    private static Preimage resolvePreimage(SigHashPreimage unused) {
-        return SimulatorContext.currentPreimage();
+    // SigHashPreimage overloads read the simulator's active Preimage. Without
+    // one they used to answer with made-up fields (amount 10000, nLockTime 0,
+    // nSequence 0xfffffffe), which let a guard on them pass.
+    private static Preimage activePreimage(String builtin) {
+        Preimage active = SimulatorContext.currentPreimage();
+        if (active == null) {
+            throw new IllegalStateException(builtin + " has no spending transaction to read: call a "
+                + "stateless method through ContractSimulator.callWithSpend (simulator built with an "
+                + "artifact), or a stateful one through callStateful");
+        }
+        return active;
     }
 
-    public static BigInteger extractVersion(SigHashPreimage p) { return Preimage.extractVersion(resolvePreimage(p)); }
+    public static BigInteger extractVersion(SigHashPreimage p) { return Preimage.extractVersion(activePreimage("extractVersion")); }
     public static BigInteger extractVersion(Preimage p) { return Preimage.extractVersion(p); }
 
-    public static ByteString extractHashPrevouts(SigHashPreimage p) { return Preimage.extractHashPrevouts(resolvePreimage(p)); }
+    public static ByteString extractHashPrevouts(SigHashPreimage p) { return Preimage.extractHashPrevouts(activePreimage("extractHashPrevouts")); }
     public static ByteString extractHashPrevouts(Preimage p) { return Preimage.extractHashPrevouts(p); }
 
-    public static ByteString extractOutpoint(SigHashPreimage p) { return Preimage.extractOutpoint(resolvePreimage(p)); }
+    public static ByteString extractOutpoint(SigHashPreimage p) { return Preimage.extractOutpoint(activePreimage("extractOutpoint")); }
     public static ByteString extractOutpoint(Preimage p) { return Preimage.extractOutpoint(p); }
 
-    public static ByteString extractScriptCode(SigHashPreimage p) { return Preimage.extractScriptCode(resolvePreimage(p)); }
+    public static ByteString extractScriptCode(SigHashPreimage p) { return Preimage.extractScriptCode(activePreimage("extractScriptCode")); }
     public static ByteString extractScriptCode(Preimage p) { return Preimage.extractScriptCode(p); }
 
-    public static BigInteger extractLocktime(SigHashPreimage p) { return Preimage.extractLocktime(resolvePreimage(p)); }
+    public static BigInteger extractLocktime(SigHashPreimage p) { return Preimage.extractLocktime(activePreimage("extractLocktime")); }
     public static BigInteger extractLocktime(Preimage p) { return Preimage.extractLocktime(p); }
 
-    public static BigInteger extractSequence(SigHashPreimage p) { return Preimage.extractSequence(resolvePreimage(p)); }
+    public static BigInteger extractSequence(SigHashPreimage p) { return Preimage.extractSequence(activePreimage("extractSequence")); }
     public static BigInteger extractSequence(Preimage p) { return Preimage.extractSequence(p); }
 
     public static ByteString extractOutputHash(SigHashPreimage p) {
@@ -535,78 +541,79 @@ public final class Builtins {
             return new ByteString(java.util.Arrays.copyOfRange(raw, raw.length - 40, raw.length - 8));
         }
         // N-245: no explicit preimage bytes were supplied, so this reads
-        // this.txPreimage — which only has a value when the active
-        // ContractSimulator call threaded a real spending-transaction
-        // preimage. Answering ZERO_32 here let an assertion comparing
-        // against an all-zero hashOutputs pass with nothing to back it;
-        // refuse instead, matching checkPreimage's fail-closed behaviour.
-        Preimage active = resolvePreimage(p);
-        if (active == null) {
-            throw new IllegalStateException("extractOutputHash has no spending transaction to read "
-                + "hashOutputs from: call a stateless method through ContractSimulator.callWithSpend "
-                + "(simulator built with an artifact), or a stateful one through callStateful");
-        }
-        return Preimage.extractOutputHash(active);
+        // this.txPreimage.
+        return Preimage.extractOutputHash(activePreimage("extractOutputHash"));
     }
     public static ByteString extractOutputHash(Preimage p) { return Preimage.extractOutputHash(p); }
 
-    public static BigInteger extractAmount(SigHashPreimage p) { return Preimage.extractAmount(resolvePreimage(p)); }
+    public static BigInteger extractAmount(SigHashPreimage p) { return Preimage.extractAmount(activePreimage("extractAmount")); }
     public static BigInteger extractAmount(Preimage p) { return Preimage.extractAmount(p); }
 
-    public static BigInteger extractSigHashType(SigHashPreimage p) { return Preimage.extractSigHashType(resolvePreimage(p)); }
+    public static BigInteger extractSigHashType(SigHashPreimage p) { return Preimage.extractSigHashType(activePreimage("extractSigHashType")); }
     public static BigInteger extractSigHashType(Preimage p) { return Preimage.extractSigHashType(p); }
 
     // ===================================================================
-    // Intent sub-covenant intrinsics (BSVM Phase 13). Test-mode runtime
-    // stubs — the compiler desugars these to standard primitives +
-    // auto-injected witness params, so on-chain enforcement happens via
-    // the lowered ANF, not these JVM shims. Mirrors the Go runtime stubs
-    // in packages/runar-go/runar.go. See docs/cross-covenant-pattern.md.
+    // Intent sub-covenant intrinsics (BSVM Phase 13). The compiler desugars
+    // these to standard primitives plus auto-injected witness params. Under
+    // the simulator the witnesses are the ones a test registers on
+    // SimulatorContext, and the same assertions run (F-0977: these used to
+    // return an empty value or do nothing). See
+    // docs/cross-covenant-pattern.md.
     // ===================================================================
 
     /**
-     * Cross-input previous-output script witness-bridge intrinsic. On-chain
-     * the compiler emits {@code hash256(witness) === expectedScriptHash};
-     * the Java mock cannot see other inputs, so this returns an empty
-     * {@link ByteString}.
+     * The script registered with {@link SimulatorContext#setMockPrevOutputScript}
+     * for {@code inputIndex}, asserted to hash (hash256) to
+     * {@code expectedScriptHash}. It is not checked to be the script of any
+     * real input; neither does the compiled contract.
      */
-    public static ByteString extractPrevOutputScript(long inputIndex, ByteString expectedScriptHash) {
-        return new ByteString(new byte[0]);
-    }
-
     public static ByteString extractPrevOutputScript(BigInteger inputIndex, ByteString expectedScriptHash) {
-        return new ByteString(new byte[0]);
+        if (!SimulatorContext.isActive()) throw notInSimulator("extractPrevOutputScript");
+        ByteString witness = SimulatorContext.mockPrevOutputScript(inputIndex);
+        assertThat(hash256(witness).equals(expectedScriptHash));
+        return witness;
     }
 
-    /**
-     * Crit-2 prefix-hash 3-arg form. On-chain the compiler emits
-     * {@code hash256(substr(witness, 0, prefixLen)) === expectedScriptPrefixHash}.
-     * The Java mock cannot see other inputs, so this returns an empty
-     * {@link ByteString}.
-     */
+    public static ByteString extractPrevOutputScript(long inputIndex, ByteString expectedScriptHash) {
+        return extractPrevOutputScript(BigInteger.valueOf(inputIndex), expectedScriptHash);
+    }
+
+    /** The prefix form: only the first {@code prefixLen} bytes of the script are hashed. */
     public static ByteString extractPrevOutputScript(
         long inputIndex, ByteString expectedScriptPrefixHash, long prefixLen
     ) {
-        return new ByteString(new byte[0]);
+        if (!SimulatorContext.isActive()) throw notInSimulator("extractPrevOutputScript");
+        ByteString witness = SimulatorContext.mockPrevOutputScript(BigInteger.valueOf(inputIndex));
+        assertThat(witness.length() >= prefixLen);
+        byte[] prefix = java.util.Arrays.copyOf(witness.toByteArray(), Math.toIntExact(prefixLen));
+        assertThat(hash256(new ByteString(prefix)).equals(expectedScriptPrefixHash));
+        return witness;
     }
 
     public static ByteString extractPrevOutputScript(
         BigInteger inputIndex, ByteString expectedScriptPrefixHash, BigInteger prefixLen
     ) {
-        return new ByteString(new byte[0]);
+        return extractPrevOutputScript(inputIndex.longValueExact(), expectedScriptPrefixHash,
+            prefixLen.longValueExact());
     }
 
     /**
-     * P2PKH-output-binding intrinsic. On-chain the compiler emits a
-     * hashOutputs reconstruction + substring assertion; the Java mock has
-     * no real outputs to inspect, so this is a no-op.
+     * Asserts that the outputs registered with
+     * {@link SimulatorContext#setMockSerialisedOutputs} hash to the active
+     * preimage's hashOutputs, and that the first one pays {@code amount} to
+     * {@code pubkeyHash} by P2PKH. The compiler accepts output index 0 only.
      */
-    public static void requireOutputP2PKH(long outputIndex, ByteString pubkeyHash, long amount) {
-        // no-op (off-chain stub)
+    public static void requireOutputP2PKH(BigInteger outputIndex, ByteString pubkeyHash, BigInteger amount) {
+        if (!SimulatorContext.isActive()) throw notInSimulator("requireOutputP2PKH");
+        ByteString outputs = SimulatorContext.mockSerialisedOutputs();
+        assertThat(hash256(outputs).equals(Preimage.extractOutputHash(activePreimage("requireOutputP2PKH"))));
+        assertThat(outputIndex.signum() == 0 && pubkeyHash.length() == 20 && outputs.length() >= 34);
+        String expected = num2bin(amount, BigInteger.valueOf(8)).toHex() + "1976a914" + pubkeyHash.toHex() + "88ac";
+        assertThat(outputs.toHex().startsWith(expected));
     }
 
-    public static void requireOutputP2PKH(BigInteger outputIndex, ByteString pubkeyHash, BigInteger amount) {
-        // no-op (off-chain stub)
+    public static void requireOutputP2PKH(long outputIndex, ByteString pubkeyHash, long amount) {
+        requireOutputP2PKH(BigInteger.valueOf(outputIndex), pubkeyHash, BigInteger.valueOf(amount));
     }
 
     /**
@@ -617,17 +624,18 @@ public final class Builtins {
      * where {@code bondAmount} is a {@code Bigint} — resolves here.
      */
     public static void requireOutputP2PKH(long outputIndex, ByteString pubkeyHash, Bigint amount) {
-        // no-op (off-chain stub)
+        requireOutputP2PKH(BigInteger.valueOf(outputIndex), pubkeyHash, amount.value());
     }
 
     /**
-     * Locktime-as-height shorthand. On-chain the compiler desugars to
-     * {@code extractLocktime(txPreimage)}. Returns {@code BigInteger.ZERO}
-     * off-chain so contracts comparing the height to a {@link BigInteger}
-     * deadline still type-check at JVM level.
+     * Locktime-as-height shorthand: {@code extractLocktime(txPreimage)},
+     * asserted to be below 500000000 (a block height, not a timestamp).
      */
     public static BigInteger currentBlockHeight() {
-        return BigInteger.ZERO;
+        if (!SimulatorContext.isActive()) throw notInSimulator("currentBlockHeight");
+        BigInteger height = Preimage.extractLocktime(activePreimage("currentBlockHeight"));
+        assertThat(height.compareTo(BigInteger.valueOf(500_000_000L)) < 0);
+        return height;
     }
 
     /**

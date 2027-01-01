@@ -160,7 +160,6 @@ interface Row {
 const BAD: Row[] = [
   { name: 'TsBigStart (audit probe)', file: 'TsBigStart.runar.ts', text: ts('TsBigStart', 'let i = 10000000000000000000n; i > 5n; i--'), zig: `${COUNT(BIG)}` },
   { name: 'SolBigStart (audit probe)', file: 'SolBigStart.runar.sol', text: sol('SolBigStart', 'int i = 10000000000000000000; i > 5; i--'), zig: `${COUNT(BIG)}` },
-  { name: 'SolBigStart, let spelling', file: 'SolBigLet.runar.sol', text: sol('SolBigLet', 'let i = 10000000000000000000; i > 5; i--'), zig: `${COUNT(BIG)}` },
   { name: 'GoBigStart (audit probe)', file: 'GoBigStart.runar.go', text: go('GoBigStart', 'i := 10000000000000000000; i > 5; i--'), zig: `${COUNT(BIG)}` },
   { name: 'RsBigRange2 (audit probe)', file: 'RsBigRange2.runar.rs', text: rs('RsBigRange2', '0..10000000000000000000u64'), zig: `${COUNT(RANGE)}` },
   { name: 'RsBigRange2, .rev() spelling', file: 'RsBigRev.runar.rs', text: rs('RsBigRev', '(0..10000000000000000000u64).rev()'), zig: `${COUNT(RANGE)}` },

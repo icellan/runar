@@ -5,7 +5,7 @@ for writing and testing Runar smart contracts in Python.
 """
 
 from runar.types import (
-    Bigint, Int, ByteString, PubKey, Sig, Addr, Sha256, Ripemd160,
+    Bigint, Int, Bool, ByteString, PubKey, Sig, Addr, Sha256, Ripemd160,
     SigHashPreimage, RabinSig, RabinPubKey, Point, P256Point, P384Point,
     Readonly, EmbedAlways, FixedArray,
 )
@@ -16,9 +16,13 @@ from runar.builtins import (
     extract_locktime, extract_output_hash, extract_amount,
     extract_version, extract_sequence,
     extract_hash_prevouts, extract_outpoint, extract_script_code,
+    extract_hash_sequence, extract_input_index, extract_outputs, extract_sig_hash_type,
     extract_prev_output_script, require_output_p2pkh, current_block_height,
     continuation_amount, set_mock_continuation_amount,
-    num2bin, bin2num, pack, unpack, int_to_str, cat, substr, reverse_bytes, len_,
+    set_mock_locktime, set_mock_sequence,
+    set_mock_prev_output_script, set_mock_serialised_outputs, reset_mocks,
+    num2bin, bin2num, pack, unpack, int_to_str, cat, substr, split, left, right, reverse_bytes, len_,
+    to_byte_string, build_change_output, exit,
     verify_rabin_sig,
     safediv, safemod, clamp, sign, pow_, mul_div, percent_of,
     sqrt, gcd, divmod_, log2, bool_cast,
@@ -54,8 +58,14 @@ from runar.test_keys import (
 from runar.wots import wots_keygen, wots_sign, WOTSKeyPair
 from runar.wots_plus import wots_plus_keygen, wots_plus_sign, wots_plus_addresses, WOTSPlusKeyPair
 from runar.slhdsa_impl import slh_keygen, slh_verify, SLHKeyPair
-from runar.p256 import p256_keygen, p256_sign, P256KeyPair
-from runar.p384 import p384_keygen, p384_sign, P384KeyPair
+from runar.p256 import (
+    p256_keygen, p256_sign, P256KeyPair,
+    p256_add, p256_mul, p256_mul_gen, p256_negate, p256_on_curve, p256_encode_compressed,
+)
+from runar.p384 import (
+    p384_keygen, p384_sign, P384KeyPair,
+    p384_add, p384_mul, p384_mul_gen, p384_negate, p384_on_curve, p384_encode_compressed,
+)
 from runar.ec import (
     ec_add, ec_mul, ec_mul_gen, ec_negate, ec_on_curve,
     ec_mod_reduce, ec_encode_compressed, ec_make_point,
@@ -81,7 +91,7 @@ def within(x: int, lo: int, hi: int) -> bool:
 
 __all__ = [
     # Types
-    'Bigint', 'Int', 'ByteString', 'PubKey', 'Sig', 'Addr', 'Sha256',
+    'Bigint', 'Int', 'Bool', 'ByteString', 'PubKey', 'Sig', 'Addr', 'Sha256',
     'Ripemd160', 'SigHashPreimage', 'RabinSig', 'RabinPubKey', 'Point',
     'P256Point', 'P384Point',
     'Readonly', 'EmbedAlways', 'FixedArray',
@@ -92,7 +102,7 @@ __all__ = [
     # asm escape hatch
     'AsmArgs', 'asm',
     # Assertions
-    'assert_',
+    'assert_', 'exit',
     # Crypto
     'check_sig', 'check_multi_sig', 'check_preimage',
     'hash160', 'hash256', 'sha256', 'ripemd160',
@@ -113,14 +123,18 @@ __all__ = [
     'extract_locktime', 'extract_output_hash', 'extract_amount',
     'extract_version', 'extract_sequence',
     'extract_hash_prevouts', 'extract_outpoint', 'extract_script_code',
+    'extract_hash_sequence', 'extract_input_index', 'extract_outputs', 'extract_sig_hash_type',
     # Intent sub-covenant intrinsics (BSVM Phase 13)
     'extract_prev_output_script', 'require_output_p2pkh', 'current_block_height',
     # F-024 (R14): read-only view of the default continuation's satoshis
     'continuation_amount',
     # N-027: test-mode knob for continuation_amount()
     'set_mock_continuation_amount',
+    'set_mock_locktime', 'set_mock_sequence',
+    'set_mock_prev_output_script', 'set_mock_serialised_outputs', 'reset_mocks',
     # Binary utilities
-    'num2bin', 'bin2num', 'pack', 'unpack', 'int_to_str', 'cat', 'substr', 'reverse_bytes', 'len_',
+    'num2bin', 'bin2num', 'pack', 'unpack', 'int_to_str', 'cat', 'substr',
+    'split', 'left', 'right', 'reverse_bytes', 'len_', 'to_byte_string', 'build_change_output',
     # Math
     'within', 'safediv', 'safemod', 'clamp', 'sign', 'pow_',
     'mul_div', 'percent_of', 'sqrt', 'gcd', 'divmod_', 'log2', 'bool_cast',
@@ -157,10 +171,16 @@ __all__ = [
     'p256_keygen', 'p256_sign', 'P256KeyPair',
     # P-256 ECDSA verification
     'verify_ecdsa_p256',
+    # P-256 point operations
+    'p256_add', 'p256_mul', 'p256_mul_gen', 'p256_negate',
+    'p256_on_curve', 'p256_encode_compressed',
     # P-384 keygen/sign
     'p384_keygen', 'p384_sign', 'P384KeyPair',
     # P-384 ECDSA verification
     'verify_ecdsa_p384',
+    # P-384 point operations
+    'p384_add', 'p384_mul', 'p384_mul_gen', 'p384_negate',
+    'p384_on_curve', 'p384_encode_compressed',
     # SLH-DSA keygen/verify
     'slh_keygen', 'slh_verify', 'SLHKeyPair',
     # Compile check

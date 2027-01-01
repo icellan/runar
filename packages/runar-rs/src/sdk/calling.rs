@@ -1,6 +1,6 @@
 //! Transaction construction for contract method invocation.
 
-use super::types::Utxo;
+use super::types::{RunarArtifact, Utxo};
 use super::script_utils::try_build_p2pkh_script;
 use super::deployment::{
     to_little_endian_32, to_little_endian_64, encode_varint, reverse_hex,
@@ -38,6 +38,16 @@ pub struct CallTxOptions {
     /// `0xfffffffe` when a non-zero locktime is set (so nLockTime is
     /// consensus-enforced), else `0xffffffff` (final, legacy).
     pub sequence: Option<u32>,
+    /// nVersion of the call tx, from [`call_tx_version`]. `None` → 1.
+    pub version: Option<u32>,
+}
+
+/// The nVersion a call to `method_name` needs. A method with `bindingVariant`
+/// "all" derives a signature that nodes accept only above version 1 (F-0901);
+/// every other spend stays at version 1.
+pub fn call_tx_version(artifact: &RunarArtifact, method_name: &str) -> u32 {
+    let method = artifact.abi.methods.iter().find(|m| m.is_public && m.name == method_name);
+    if method.and_then(|m| m.binding_variant.as_deref()) == Some("all") { 2 } else { 1 }
 }
 
 /// Resolve the nSequence for a call tx's inputs (issue #131).
@@ -208,7 +218,7 @@ pub fn build_call_transaction_ext(
     let mut tx = String::new();
 
     // Version (4 bytes LE)
-    tx.push_str(&to_little_endian_32(1));
+    tx.push_str(&to_little_endian_32(options.and_then(|o| o.version).unwrap_or(1)));
 
     // Input count
     tx.push_str(&encode_varint(all_utxos.len() as u64));
@@ -495,6 +505,7 @@ mod tests {
             data_outputs: None,
             locktime: Some(800_000),
             sequence: None,
+            version: None,
         };
         let (tx_hex, _, _) = build_call_transaction_ext(
             &utxo, "51", None, None, None, None, None, None, Some(&options),
@@ -513,6 +524,7 @@ mod tests {
             data_outputs: None,
             locktime: None,
             sequence: None,
+            version: None,
         };
         let (tx_hex, _, _) = build_call_transaction_ext(
             &utxo, "51", None, None, None, None, None, None, Some(&options),
@@ -564,6 +576,7 @@ mod tests {
             data_outputs: None,
             locktime: Some(800_000),
             sequence: None,
+            version: None,
         };
         let (tx_hex, _, _) = build_call_transaction_ext(
             &utxo, "51", None, None, Some("changeaddr"), Some(&change_script),
@@ -587,6 +600,7 @@ mod tests {
             data_outputs: None,
             locktime: Some(800_000),
             sequence: Some(0xdead_beef),
+            version: None,
         };
         let (tx_hex, _, _) = build_call_transaction_ext(
             &utxo, "51", None, None, None, None, None, None, Some(&options),

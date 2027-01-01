@@ -581,25 +581,54 @@ pub fn sha256_finalize(state: &[u8], remaining: &[u8], msg_bit_len: i64) -> Byte
 // Mock preimage extraction functions
 // ---------------------------------------------------------------------------
 
-/// Returns 0 in test mode.
+thread_local! {
+    static MOCK_LOCKTIME: std::cell::Cell<Int> = const { std::cell::Cell::new(0) };
+    static MOCK_SEQUENCE: std::cell::Cell<Int> = const { std::cell::Cell::new(0xfffffffe) };
+}
+
+/// Returns 0 in test mode, unless a test has set another value with
+/// [`set_mock_locktime`].
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extract_locktime(_p: &[u8]) -> Int {
-    0
+    MOCK_LOCKTIME.with(|c| c.get())
+}
+
+/// Sets what [`extract_locktime`] and [`current_block_height`] return in test
+/// mode on this thread and returns the previous value.
+pub fn set_mock_locktime(locktime: Int) -> Int {
+    MOCK_LOCKTIME.with(|c| c.replace(locktime))
 }
 
 /// Returns 10000 in test mode — the mock input amount every other tier's
 /// `extract_amount` stub returns, and the default of [`continuation_amount`].
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extract_amount(_p: &[u8]) -> Int {
     10000
 }
 
-/// Returns 0xfffffffe in test mode. That is
+/// Returns 0xfffffffe in test mode, unless a test has set another value with
+/// [`set_mock_sequence`]. That is
 /// the SDK's own non-final default (`resolveInputSequence`), the value the
 /// TypeScript TestContract interpreter returns, and the value all the SDK ANF
 /// interpreters return. It used to be 0xffffffff, the FINALITY SENTINEL — the
 /// one value that makes a #131 finality guard fail off-chain and makes
 /// nLockTime a consensus no-op on-chain (W7).
+///
+/// A placeholder: no preimage is read, so a passing native test says nothing about
+/// the real transaction's value (docs/testing-guide.md).
 pub fn extract_sequence(_p: &[u8]) -> Int {
-    0xfffffffe
+    MOCK_SEQUENCE.with(|c| c.get())
+}
+
+/// Sets what [`extract_sequence`] returns in test mode on this thread and
+/// returns the previous value. 0xffffffff is a final input, for which nLockTime
+/// is not enforced.
+pub fn set_mock_sequence(sequence: Int) -> Int {
+    MOCK_SEQUENCE.with(|c| c.replace(sequence))
 }
 
 /// Returns the preimage's hashOutputs field in test mode: the 32 bytes
@@ -643,47 +672,93 @@ pub fn get_state_script<T>(_contract: &T) -> ByteString {
 // Intent sub-covenant intrinsics (BSVM Phase 13)
 //
 // Witness-bridge wrappers that compile down to standard primitives +
-// auto-injected method params on-chain. The runtime stubs here exist only so
-// native `cargo test` compilation of contract source succeeds — they have no
-// real behaviour off-chain. See docs/cross-covenant-pattern.md.
+// auto-injected method params on-chain. Under `cargo test` the witnesses are
+// the ones a test sets on its thread, and the same assertions run (F-0977:
+// these used to return an empty value or do nothing). See
+// docs/cross-covenant-pattern.md.
 // ---------------------------------------------------------------------------
 
-/// Test-mode stub for the cross-input previous-output script witness-bridge
-/// intrinsic (2-arg full-hash form). The compiler emits
-/// `hash256(witness) == expected_script_hash` on-chain; the Rust mock cannot
-/// see other inputs, so this returns an empty ByteString. `input_index` MUST
-/// be an integer literal in source — the Rúnar typechecker rejects non-literal
-/// indices.
-pub fn extract_prev_output_script(_input_index: i64, _expected_script_hash: &[u8]) -> ByteString {
-    Vec::new()
+thread_local! {
+    static MOCK_PREV_OUTPUT_SCRIPTS: std::cell::RefCell<std::collections::HashMap<i64, ByteString>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static MOCK_SERIALISED_OUTPUTS: std::cell::RefCell<ByteString> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Test-mode stub for the 3-arg prefix-hash form of
-/// `extract_prev_output_script`. The compiler emits
-/// `hash256(substr(witness, 0, prefix_len)) == expected_script_prefix_hash`
-/// on-chain. Both `input_index` and `prefix_len` MUST be integer literals
-/// in source — the Rúnar typechecker rejects non-literal values. Used for
-/// intent-template matching where each successor UTXO has a unique pushdata
-/// tail (BSVM Mode 3 permissionless step-in). Returns an empty ByteString
-/// off-chain.
+/// Sets the script that [`extract_prev_output_script`] checks and returns for
+/// `input_index` on this thread, and returns the previous one. Without it the
+/// script is empty.
+pub fn set_mock_prev_output_script(input_index: i64, script: ByteString) -> ByteString {
+    MOCK_PREV_OUTPUT_SCRIPTS.with(|m| m.borrow_mut().insert(input_index, script)).unwrap_or_default()
+}
+
+/// Sets the serialised transaction outputs that [`require_output_p2pkh`] checks
+/// on this thread, and returns the previous value. Without it there are none.
+pub fn set_mock_serialised_outputs(outputs: ByteString) -> ByteString {
+    MOCK_SERIALISED_OUTPUTS.with(|c| c.replace(outputs))
+}
+
+fn mock_prev_output_script(input_index: i64) -> ByteString {
+    MOCK_PREV_OUTPUT_SCRIPTS.with(|m| m.borrow().get(&input_index).cloned()).unwrap_or_default()
+}
+
+/// The script set with [`set_mock_prev_output_script`], asserted to hash
+/// (hash256) to `expected_script_hash` as the compiled script does. It is not
+/// checked to be the script of any real input; neither does the compiled
+/// script. `input_index` MUST be an integer literal in source — the Rúnar
+/// typechecker rejects non-literal indices.
+pub fn extract_prev_output_script(input_index: i64, expected_script_hash: &[u8]) -> ByteString {
+    let witness = mock_prev_output_script(input_index);
+    assert!(
+        hash256(&witness) == expected_script_hash,
+        "extract_prev_output_script: the witness does not hash to the expected value"
+    );
+    witness
+}
+
+/// The 3-arg prefix-hash form of `extract_prev_output_script`: only the first
+/// `prefix_len` bytes of the script are hashed. Both `input_index` and
+/// `prefix_len` MUST be integer literals in source — the Rúnar typechecker
+/// rejects non-literal values. Used for intent-template matching where each
+/// successor UTXO has a unique pushdata tail (BSVM Mode 3 permissionless
+/// step-in).
 pub fn extract_prev_output_script_prefix(
-    _input_index: i64,
-    _expected_script_prefix_hash: ByteString,
-    _prefix_len: i64,
+    input_index: i64,
+    expected_script_prefix_hash: ByteString,
+    prefix_len: i64,
 ) -> ByteString {
-    Vec::new()
+    let witness = mock_prev_output_script(input_index);
+    let prefix = usize::try_from(prefix_len).ok().and_then(|n| witness.get(..n));
+    assert!(
+        prefix.is_some_and(|p| hash256(p) == expected_script_prefix_hash),
+        "extract_prev_output_script: the witness prefix does not hash to the expected value"
+    );
+    witness
 }
 
-/// Test-mode stub for the P2PKH-output-binding intrinsic. The compiler emits
-/// a hashOutputs reconstruction plus a substring assertion on-chain; the
-/// Rust mock has no real outputs to inspect, so this is a no-op.
-/// `output_index` MUST be an integer literal in source.
-pub fn require_output_p2pkh(_output_index: i64, _pubkey_hash: ByteString, _amount: i64) {}
+/// Asserts that the outputs set with [`set_mock_serialised_outputs`] start with
+/// a P2PKH output that pays `amount` to `pubkey_hash`. `output_index` MUST be
+/// an integer literal in source, and the compiler accepts 0 only. The compiled
+/// script also binds the outputs to the preimage's hashOutputs, which needs a
+/// preimage and is not modelled here.
+pub fn require_output_p2pkh(output_index: i64, pubkey_hash: ByteString, amount: i64) {
+    assert!(
+        output_index == 0 && pubkey_hash.len() == 20,
+        "require_output_p2pkh: the output index must be 0 and the hash 20 bytes"
+    );
+    let expected = [&num2bin(&amount, 8)[..], b"\x19\x76\xa9\x14", &pubkey_hash, b"\x88\xac"].concat();
+    assert!(
+        MOCK_SERIALISED_OUTPUTS.with(|c| c.borrow().starts_with(&expected)),
+        "require_output_p2pkh: output 0 is not the expected P2PKH output"
+    );
+}
 
-/// Test-mode stub for the locktime-as-height shorthand. On-chain the
-/// compiler desugars to `extract_locktime(tx_preimage)`. Returns 0 off-chain.
+/// The locktime-as-height shorthand: `extract_locktime(tx_preimage)`, asserted
+/// to be below 500000000 (a block height, not a timestamp).
 pub fn current_block_height() -> i64 {
-    0
+    let height = extract_locktime(&[]);
+    assert!(height < 500000000, "current_block_height: nLockTime {height} is a timestamp");
+    height
 }
 
 /// Test-mode stub for the read-only view of the satoshis the call puts in the
@@ -1302,22 +1377,38 @@ pub fn bb_ext4_inv3(a0: i64, a1: i64, a2: i64, a3: i64) -> i64 {
 ///
 /// `leaf` is a 32-byte hash, `proof` is `depth * 32` concatenated sibling
 /// hashes, `index` determines left/right at each level.
+/// Panics where the compiler or the compiled script refuses: a depth outside
+/// 1..64, an index outside `[0, 2^depth)`, or a proof that is not `depth * 32`
+/// bytes (F-0896). The script does not check the leaf length, so neither does this.
 pub fn merkle_root_sha256(leaf: &[u8], proof: &[u8], index: i64, depth: i64) -> ByteString {
-    merkle_root_impl(leaf, proof, index, depth, sha256)
+    merkle_root_impl("merkleRootSha256", leaf, proof, index, depth, sha256)
 }
 
 /// Compute a Merkle root using Hash256 (double SHA-256) as the hash function.
 pub fn merkle_root_hash256(leaf: &[u8], proof: &[u8], index: i64, depth: i64) -> ByteString {
-    merkle_root_impl(leaf, proof, index, depth, hash256)
+    merkle_root_impl("merkleRootHash256", leaf, proof, index, depth, hash256)
 }
 
 fn merkle_root_impl(
+    name: &str,
     leaf: &[u8],
     proof: &[u8],
     index: i64,
     depth: i64,
     hash_fn: fn(&[u8]) -> ByteString,
 ) -> ByteString {
+    assert!((1..=64).contains(&depth), "{name}: depth must be between 1 and 64, got {depth}");
+    // A non-negative i64 is always below 2^63, so depth 63 and 64 need no upper check.
+    assert!(
+        index >= 0 && (depth >= 63 || index >> depth == 0),
+        "{name}: index {index} is outside [0, 2^{depth})"
+    );
+    assert!(
+        proof.len() == depth as usize * 32,
+        "{name}: proof is {} bytes, expected exactly {} (32 * depth)",
+        proof.len(),
+        depth * 32
+    );
     let mut current = leaf.to_vec();
     for i in 0..depth {
         let start = (i as usize) * 32;

@@ -49,5 +49,5 @@ def test_return_does_not_take_a_value_from_the_next_line():
     helper = "  private f(a: bigint): bigint {\n    return%sa + 1n\n  }\n"
     body = "    this.last = this.f(a)\n    assert(this.uses <= 3n)"
     assert _hex(body, helper % " ")
-    with pytest.raises(ValueError, match="return"):
+    with pytest.raises(ValueError, match="expression value has no effect"):
         _hex(body, helper % "\n    ")

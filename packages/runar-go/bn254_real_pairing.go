@@ -67,14 +67,17 @@ func bn254PointToG1Affine(p Point) (bn254.G1Affine, error) {
 // It rejects what the compiled pairing scripts reject (bn254ValidateG2Input
 // in compilers/go/codegen/bn254_point_validation.go): the all-zero encoding
 // (gnark's point at infinity, which its IsOnCurve() accepts but the twist
-// equation does not), any point off the twist, and any point outside the
-// prime-order subgroup. Coordinates are reduced mod p, as the script's
-// arithmetic does, so an out-of-range or negative coordinate is accepted
-// when its reduction is a valid point.
+// equation does not), any coordinate outside [0, p) (GK-GAP-009, F-0395), any
+// point off the twist, and any point outside the prime-order subgroup.
 func bn254CoordsToG2Affine(x0, x1, y0, y1 BigintBig) (bn254.G2Affine, error) {
 	var out bn254.G2Affine
 	if x0 == nil || x1 == nil || y0 == nil || y1 == nil {
 		return out, fmt.Errorf("nil G2 coordinate")
+	}
+	for _, c := range []BigintBig{x0, x1, y0, y1} {
+		if c.Sign() < 0 || c.Cmp(bn254P) >= 0 {
+			return out, fmt.Errorf("bn254 G2 point: coordinate not in [0, p)")
+		}
 	}
 	var ex0, ex1, ey0, ey1 fp.Element
 	ex0.SetBigInt(x0)

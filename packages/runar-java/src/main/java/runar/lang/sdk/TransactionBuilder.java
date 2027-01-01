@@ -98,6 +98,11 @@ public final class TransactionBuilder {
         ScriptUtils.requireChangeAddress("RunarContract.deploy", fundingSigner, changeAddress);
         Signer funder = fundingSigner != null ? fundingSigner : signer;
         String funderAddress = funder.address();
+        String effectiveChangeAddr = (changeAddress == null || changeAddress.isEmpty())
+            ? funderAddress
+            : changeAddress;
+        TestKeyGuard.assertNoPublishedTestKey(
+            provider.getNetwork(), funderAddress, effectiveChangeAddr, "RunarContract.deploy");
         List<UTXO> all = provider.listUtxos(funderAddress);
         if (all.isEmpty()) {
             throw new IllegalStateException(
@@ -122,9 +127,6 @@ public final class TransactionBuilder {
         RawTx tx = new RawTx();
         for (UTXO u : selected) tx.addInput(u.txid(), u.outputIndex(), "");
         tx.addOutput(satoshis, lockingScriptHex);
-        String effectiveChangeAddr = (changeAddress == null || changeAddress.isEmpty())
-            ? funderAddress
-            : changeAddress;
         if (change > 0) {
             tx.addOutput(change, ScriptUtils.buildP2PKHScript(effectiveChangeAddr));
         }

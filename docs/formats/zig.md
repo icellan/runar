@@ -135,12 +135,20 @@ Builtins are called through the `runar` namespace:
 
 ```zig
 runar.assert(condition);
-runar.hash160(pub_key);
-runar.checkSig(sig, pub_key);
+const pkh = runar.hash160(pub_key);
+runar.assert(runar.checkSig(sig, pub_key));
 runar.addOutput(satoshis, owner, balance);
 ```
 
 The parser strips the namespace and lowers these to the standard builtin names used by the rest of the pipeline.
+
+Of Zig's own `@` builtins, `@divTrunc`, `@mod`, `@intCast` and `@as` are accepted. Any other one is a compile error.
+`@intCast` and `@as` give their operand unchanged: the script does not check that the value fits the target type.
+
+As in Zig, every statement ends with `;` and there are no `/* */` comments.
+`@mod(a, b)` is Zig's floored modulus, so the result has the sign of `b`: `@mod(-7, 3)` is `2`. It compiles to
+`((a % b) + b) % b`. `b` must not contain a call or another `@mod`: assign it to a `const` first. The `%` operator
+compiles to `OP_MOD`, which takes the sign of the dividend: `-7 % 3` is `-1`.
 
 ### Control Flow
 
@@ -199,7 +207,6 @@ port of both (N-093).
 | Zig type | Rúnar type |
 |----------|-----------|
 | `i8`, `i16`, `i32`, `i64`, `i128` | `bigint` |
-| `u8`, `u16`, `u32`, `u64`, `u128` | `bigint` |
 | `runar.BigintBig` | `bigint` (native `u256`: the full 256-bit coordinate `ecPointX` / `ecPointY` return and `ecMakePoint` takes) |
 | `bool` | `boolean` |
 | `runar.ByteString` | `ByteString` |
@@ -213,6 +220,13 @@ port of both (N-093).
 | `runar.RabinPubKey` | `RabinPubKey` |
 | `runar.Point` | `Point` |
 | `[N]runar.ByteString` | fixed-size array |
+
+Every integer type is the unbounded signed `bigint`: the width is not checked. A spender can pass a negative or an
+oversized value for such a parameter, so assert the range you rely on, for example `runar.assert(a >= 0);`.
+
+The unsigned names `u8`, `u16`, `u32`, `u64`, `u128`, `u256` and `usize` are a compile error, also in `@as(u64, a)`,
+because the script would accept a negative value. Write `i64` or `runar.Bigint` and assert the range. To index, write
+`data[@intCast(i)]`.
 
 ---
 

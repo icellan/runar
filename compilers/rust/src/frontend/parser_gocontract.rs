@@ -42,7 +42,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, GO_GLUED_STATEMENTS, GO_LINE_BREAK, GO_LOCAL_CONST, GO_RETURN_LINE_BREAK, GO_VAR_GROUP, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_go_directive_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -1239,8 +1239,72 @@ impl<'a> GoParser<'a> {
         }
     }
 
+    /// F-0717: refuse a line that starts by continuing the line above, and a
+    /// statement on the line of the `}` before it. F-0793, F-0038: refuse
+    /// `const` and `var (` inside a method.
+    fn check_line_breaks(&mut self) {
+        let mut depth = 0i64;
+        // Per open `(` or `[`: is it a call's, whose missing `,` the argument
+        // parser refuses.
+        let mut calls: Vec<bool> = Vec::new();
+        for i in 0..self.tokens.len() {
+            let t = &self.tokens[i];
+            if matches!(t.typ, TokenType::LParen | TokenType::LBracket) {
+                calls.push(matches!(t.typ, TokenType::LParen) && i > 0 && matches!(self.tokens[i - 1].typ, TokenType::Ident(_)));
+            }
+            let closes = matches!(t.typ, TokenType::RParen | TokenType::RBracket) && calls.pop() != Some(true) && depth > 0;
+            if i > 0 && t.line > self.tokens[i - 1].line {
+                let prev = &self.tokens[i - 1];
+                let ends = matches!(prev.typ, TokenType::Ident(_) | TokenType::Number(_) | TokenType::True | TokenType::False
+                    | TokenType::RParen | TokenType::RBracket | TokenType::RBrace)
+                    || (matches!(prev.typ, TokenType::StringLit(_)) && prev.quoted);
+                let goes_on = matches!(t.typ, TokenType::Plus | TokenType::Minus | TokenType::Star | TokenType::Slash
+                    | TokenType::Percent | TokenType::Amp | TokenType::Pipe | TokenType::Caret
+                    | TokenType::Shl | TokenType::Shr | TokenType::AmpAmp | TokenType::PipePipe
+                    | TokenType::EqEq | TokenType::BangEq | TokenType::Lt | TokenType::LtEq
+                    | TokenType::Gt | TokenType::GtEq | TokenType::Dot | TokenType::Comma
+                    | TokenType::LParen | TokenType::LBracket | TokenType::LBrace | TokenType::Eq
+                    | TokenType::ColonEq | TokenType::PlusEq | TokenType::MinusEq | TokenType::StarEq
+                    | TokenType::SlashEq | TokenType::PercentEq | TokenType::PlusPlus | TokenType::MinusMinus);
+                if ends && (goes_on || closes) {
+                    let loc = Self::loc_at(&self.file, t.line, t.col);
+                    self.errors.push(Diagnostic::error(GO_LINE_BREAK, Some(loc)));
+                }
+            }
+            if i > 0 {
+                let (prev, t) = (&self.tokens[i - 1], &self.tokens[i]);
+                let word = matches!(t.typ, TokenType::Package | TokenType::Import | TokenType::Type | TokenType::Struct
+                    | TokenType::Func | TokenType::If | TokenType::For | TokenType::Return | TokenType::Var | TokenType::Const
+                    | TokenType::True | TokenType::False | TokenType::Ident(_));
+                let refused = if matches!(prev.typ, TokenType::Return) && t.line > prev.line
+                    && !matches!(t.typ, TokenType::RBrace | TokenType::Semi | TokenType::Eof)
+                {
+                    Some(GO_RETURN_LINE_BREAK)
+                } else if depth > 0 && matches!(t.typ, TokenType::Const) {
+                    Some(GO_LOCAL_CONST)
+                } else if depth > 0 && matches!(prev.typ, TokenType::Var) && matches!(t.typ, TokenType::LParen) {
+                    Some(GO_VAR_GROUP)
+                } else if matches!(prev.typ, TokenType::RBrace) && t.line == prev.line && word {
+                    Some(GO_GLUED_STATEMENTS)
+                } else {
+                    None
+                };
+                if let Some(message) = refused {
+                    let loc = Self::loc_at(&self.file, t.line, t.col);
+                    self.errors.push(Diagnostic::error(message, Some(loc)));
+                }
+            }
+            match self.tokens[i].typ {
+                TokenType::LBrace => depth += 1,
+                TokenType::RBrace => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
     fn parse(&mut self) -> Option<ContractNode> {
         self.check_package_scope_predeclared();
+        self.check_line_breaks();
         // Skip `package <name>`
         if matches!(self.current().typ, TokenType::Package) {
             self.advance();
@@ -2270,6 +2334,15 @@ impl<'a> GoParser<'a> {
     /// would end (where Go has already inserted one) — is an EMPTY statement,
     /// which the TS reference and the Go tier refuse.
     fn skip_statement_separators(&mut self) {
+        if self.pos > 0 {
+            let before = &self.tokens[self.pos - 1];
+            if before.line == self.current().line
+                && !matches!(before.typ, TokenType::LBrace | TokenType::RBrace | TokenType::Semi)
+                && !matches!(self.current().typ, TokenType::RBrace | TokenType::Semi | TokenType::Eof)
+            {
+                self.errors.push(Diagnostic::error(GO_GLUED_STATEMENTS, Some(self.loc())));
+            }
+        }
         while matches!(self.current().typ, TokenType::Semi) {
             let separates = self.pos > 0 && {
                 let prev = &self.tokens[self.pos - 1];
@@ -2350,8 +2423,8 @@ impl<'a> GoParser<'a> {
             }
 
             TokenType::Var | TokenType::Const => {
-                // var/const Name Type = Expr
-                let is_var = matches!(self.current().typ, TokenType::Var);
+                // var Name Type = Expr. A `const` was refused by
+                // check_line_breaks and is read as a `var`.
                 self.advance();
                 let name_loc = self.loc();
                 let name_raw = match self.binding_name() {
@@ -2378,7 +2451,7 @@ impl<'a> GoParser<'a> {
                 Some(Statement::VariableDecl {
                     name,
                     var_type,
-                    mutable: is_var,
+                    mutable: true,
                     init,
                     source_location: loc,
                 })
@@ -2394,31 +2467,22 @@ impl<'a> GoParser<'a> {
                 self.parse_ident_statement(loc)
             }
 
-            // Standalone increment/decrement is unlikely at statement start but handle anyway
-            TokenType::PlusPlus | TokenType::MinusMinus => {
-                let is_inc = matches!(self.current().typ, TokenType::PlusPlus);
-                self.advance();
-                let operand = self.parse_primary()?;
-                if is_inc {
-                    Some(Statement::ExpressionStatement {
-                        expression: Expression::IncrementExpr { operand: Box::new(operand), prefix: true },
-                        source_location: loc,
-                    })
-                } else {
-                    Some(Statement::ExpressionStatement {
-                        expression: Expression::DecrementExpr { operand: Box::new(operand), prefix: true },
-                        source_location: loc,
-                    })
-                }
-            }
-
             _ => {
-                // Try as expression statement
-                if let Some(expr) = self.parse_expr() {
-                    Some(Statement::ExpressionStatement { expression: expr, source_location: loc })
-                } else {
-                    None
-                }
+                // Try as expression statement. `(x)++` starts here too, and its
+                // `++` is not the start of the next statement (F-0034).
+                let expr = self.parse_expr()?;
+                let expression = match self.current().typ {
+                    TokenType::PlusPlus => {
+                        self.advance();
+                        Expression::IncrementExpr { operand: Box::new(expr), prefix: false }
+                    }
+                    TokenType::MinusMinus => {
+                        self.advance();
+                        Expression::DecrementExpr { operand: Box::new(expr), prefix: false }
+                    }
+                    _ => expr,
+                };
+                Some(Statement::ExpressionStatement { expression, source_location: loc })
             }
         }
     }
@@ -2968,7 +3032,7 @@ impl<'a> GoParser<'a> {
                 let operand = self.nested(None, |p| p.parse_unary())?;
                 Some(Expression::UnaryExpr { operand_type: Default::default(), op: UnaryOp::Neg, operand: Box::new(operand), source_location: Some(op_loc.clone()) })
             }
-            TokenType::Tilde | TokenType::Caret => {
+            TokenType::Caret => {
                 self.advance();
                 let operand = self.nested(None, |p| p.parse_unary())?;
                 Some(Expression::UnaryExpr { operand_type: Default::default(), op: UnaryOp::BitNot, operand: Box::new(operand), source_location: Some(op_loc.clone()) })

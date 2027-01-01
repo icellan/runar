@@ -6,15 +6,20 @@ import java.nio.file.Path;
 import java.util.List;
 import runar.compiler.frontend.ParserDispatch;
 import runar.compiler.ir.ast.ContractNode;
+import runar.compiler.passes.AnfLoader;
+import runar.compiler.passes.AnfLower;
+import runar.compiler.passes.ContinuationBinding;
 import runar.compiler.passes.ExpandFixedArrays;
 import runar.compiler.passes.Typecheck;
 import runar.compiler.passes.Validate;
 
 /**
- * Runs the Rúnar frontend (parse → validate → expand-fixed-arrays → typecheck)
- * on a Rúnar contract. Mirrors the Go {@code runar.CompileCheck},
+ * Runs the Rúnar compiler up to ANF lowering (parse → validate → typecheck →
+ * expand-fixed-arrays → ANF) on a Rúnar contract. Mirrors the Go {@code runar.CompileCheck},
  * Rust {@code runar::compile_check}, and Python {@code runar.compile_check}
- * APIs — frontend only, no codegen.
+ * APIs. Stack lowering does not run: its few refusals (a stack deeper than the
+ * limit, or a proof-system builtin this tier has no codegen for) only a full
+ * compile sees.
  *
  * <p>Use in JUnit tests alongside business-logic tests to ensure a contract
  * will compile to Bitcoin Script:
@@ -95,13 +100,28 @@ public final class CompileCheck {
         }
 
         try {
-            contract = ExpandFixedArrays.run(contract);
+            contract = ExpandFixedArrays.run(ContinuationBinding.apply(contract));
         } catch (ExpandFixedArrays.ExpandException e) {
             throw new CompileException(
                 "expand-fixed-arrays errors in " + fileName,
                 e.errors(),
                 e
             );
+        }
+
+        // F-1191: ANF lowering refuses contracts that every pass above accepts.
+        String loweringError;
+        try {
+            loweringError = AnfLoader.terminalAssertError(AnfLower.run(contract).methods());
+        } catch (RuntimeException e) {
+            throw new CompileException(
+                "anf-lower errors in " + fileName,
+                List.of(e.getMessage() == null ? e.toString() : e.getMessage()),
+                e
+            );
+        }
+        if (loweringError != null) {
+            throw new CompileException("anf-lower errors in " + fileName, List.of(loweringError), null);
         }
 
         return warnings;

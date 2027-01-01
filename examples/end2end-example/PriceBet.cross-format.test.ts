@@ -38,20 +38,37 @@ const VARIANTS: readonly string[] = [
   'java/src/main/java/runar/end2end/PriceBet.runar.java',
 ];
 
-function compileVariant(rel: string) {
-  const path = join(__dirname, rel);
-  const result = compile(readFileSync(path, 'utf8'), { fileName: path });
+type CompileResult = ReturnType<typeof compile>;
+
+function summarize(rel: string, result: CompileResult) {
   const errors = result.diagnostics.filter((d) => d.severity === 'error');
   expect(errors, `${rel} failed to compile`).toEqual([]);
   expect(result.contract, `${rel} produced no AST`).not.toBeNull();
   expect(result.scriptHex, `${rel} produced no script`).toBeTruthy();
+  expect(result.artifact?.abi.methods.length ?? 0, `${rel} produced no ABI`).toBeGreaterThan(0);
   return {
     name: result.contract!.name,
     parentClass: result.contract!.parentClass,
-    abi: JSON.stringify(result.artifact?.abi),
+    abi: JSON.stringify(result.artifact!.abi),
+    publicMethods: result.artifact!.abi.methods.filter((m) => m.isPublic).map((m) => m.name),
     scriptHex: result.scriptHex!,
   };
 }
+
+function compileVariant(rel: string) {
+  const path = join(__dirname, rel);
+  return summarize(rel, compile(readFileSync(path, 'utf8'), { fileName: path }));
+}
+
+// F-1227: without this, nine variants with no ABI compare equal (undefined).
+describe('PriceBet parity helper', () => {
+  it('fails a result that has a script but no ABI', () => {
+    const path = join(__dirname, VARIANTS[0]!);
+    const good = compile(readFileSync(path, 'utf8'), { fileName: path });
+    expect(() => summarize('control', good)).not.toThrow();
+    expect(() => summarize('stub', { ...good, artifact: undefined })).toThrow(/no ABI/);
+  });
+});
 
 describe('PriceBet end2end example: all nine formats are one contract', () => {
   const reference = compileVariant(VARIANTS[0]!);
@@ -59,6 +76,7 @@ describe('PriceBet end2end example: all nine formats are one contract', () => {
   it('the TS reference is a stateless SmartContract', () => {
     expect(reference.name).toBe('PriceBet');
     expect(reference.parentClass).toBe('SmartContract');
+    expect(reference.publicMethods).toEqual(['settle', 'cancel']);
   });
 
   for (const rel of VARIANTS.slice(1)) {

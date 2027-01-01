@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -62,6 +63,10 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// Error makes the node's own refusal recognisable with errors.As: any other
+// failure of a call leaves its effect unknown.
+func (e *rpcError) Error() string { return e.Message }
+
 func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 	return rpcCallContext(context.Background(), method, params...)
 }
@@ -100,7 +105,14 @@ func rpcCallContext(ctx context.Context, method string, params ...interface{}) (
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("RPC %s HTTP %d: %s", method, resp.StatusCode, string(respBody))
+		// The body goes to the server log only: these errors reach the
+		// browser (F-1746).
+		log.Printf("RPC %s HTTP %d: %.500q", method, resp.StatusCode, respBody)
+		var failed rpcResponse
+		if json.Unmarshal(respBody, &failed) == nil && failed.Error != nil {
+			return nil, fmt.Errorf("RPC %s HTTP %d: %w", method, resp.StatusCode, failed.Error)
+		}
+		return nil, fmt.Errorf("RPC %s HTTP %d", method, resp.StatusCode)
 	}
 
 	var rpcResp rpcResponse
@@ -109,7 +121,7 @@ func rpcCallContext(ctx context.Context, method string, params ...interface{}) (
 	}
 
 	if rpcResp.Error != nil {
-		return nil, fmt.Errorf("RPC %s: %s", method, rpcResp.Error.Message)
+		return nil, fmt.Errorf("RPC %s: %w", method, rpcResp.Error)
 	}
 
 	return rpcResp.Result, nil
@@ -430,7 +442,7 @@ func broadcastTx(txHex string) (string, error) {
 	}
 
 	if _, lookupErr := rpcCall("getrawtransaction", localTxid, true); lookupErr != nil {
-		return "", fmt.Errorf("sendrawtransaction returned an unusable acknowledgment %s and the node does not report tx %s: %w", string(result), localTxid, lookupErr)
+		return "", fmt.Errorf("sendrawtransaction returned an unusable acknowledgment %s and the node does not report tx %s: %v", string(result), localTxid, lookupErr)
 	}
 	return localTxid, nil
 }

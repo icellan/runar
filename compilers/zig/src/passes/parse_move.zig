@@ -7,7 +7,7 @@
 //!   - `use runar::smart_contract::SmartContract;` import (skipped)
 //!   - `resource struct Name { field: Type, ... }` for stateful, `struct Name { ... }` for stateless
 //!   - Properties: `field_name: Type` (snake_case, converted to camelCase in AST)
-//!   - Type mappings: `u64`/`u128`/`u256`/`Int` → bigint, `bool`/`Bool` → boolean, `vector<u8>` → ByteString
+//!   - Type mappings: `u64`/`u128`/`u256`/`Int` → bigint, `bool`/`Bool` → boolean, `vector` → ByteString
 //!   - Constructor: auto-generated from struct fields
 //!   - Methods: `public fun name(contract: &Name, ...) { ... }` or `fun name(...)` for private
 //!   - First param `contract: &ContractName` or `contract: &mut ContractName` is `self` — stripped
@@ -1150,10 +1150,10 @@ const Parser = struct {
             }
         }
 
-        // Handle generic types: vector<u8> etc.
+        // Handle generic types
         if (self.current.kind == .lt) {
-            // For "vector<u8>" → ByteString
             if (std.mem.eql(u8, name, "vector")) {
+                self.addErrorAtLoc(self.tokenSourceLoc(name_tok), lex_diag.MOVE_NO_VECTOR);
                 self.skipTypeArgs();
                 return .byte_string;
             }
@@ -1162,6 +1162,7 @@ const Parser = struct {
                 self.skipTypeArgs();
                 return .fixed_array;
             }
+            self.addErrorFmt("type '{s}' takes no type arguments", .{name});
             self.skipTypeArgs();
         }
 
@@ -1242,14 +1243,15 @@ const Parser = struct {
             return .{ .fixed_array_type = .{ .element = elem_ptr, .length = size } };
         }
 
-        // vector<T> → ByteString (legacy)
         if (std.mem.eql(u8, name, "vector") and self.current.kind == .lt) {
+            self.addErrorAtLoc(self.tokenSourceLoc(name_tok), lex_diag.MOVE_NO_VECTOR);
             self.skipTypeArgs();
             return .{ .primitive_type = .byte_string };
         }
 
-        // Other generics: skip args
+        // F-0723: no other type takes arguments. Skip them after the error.
         if (self.current.kind == .lt) {
+            self.addErrorFmt("type '{s}' takes no type arguments", .{name});
             self.skipTypeArgs();
         }
 
@@ -1466,9 +1468,11 @@ const Parser = struct {
                     const last = &stmts.items[stmts.items.len - 1];
                     var decl_name: ?[]const u8 = null;
                     var decl_value: ?Expression = null;
+                    var decl_type: ?types.RunarType = null;
+                    var decl_type_name: []const u8 = "";
                     switch (last.*) {
-                        .let_decl => |ld| { decl_name = ld.name; decl_value = ld.value; },
-                        .const_decl => |cd| { decl_name = cd.name; decl_value = cd.value; },
+                        .let_decl => |ld| { decl_name = ld.name; decl_value = ld.value; decl_type = ld.type_info; decl_type_name = ld.type_name; },
+                        .const_decl => |cd| { decl_name = cd.name; decl_value = cd.value; decl_type = cd.type_info; decl_type_name = cd.type_name; },
                         else => {},
                     }
                     if (decl_name) |dn| {
@@ -1488,6 +1492,8 @@ const Parser = struct {
                             var merged = s.for_stmt;
                             merged.init_value = init_val;
                             merged.init_is_const = init_const;
+                            merged.var_type = decl_type;
+                            merged.var_type_name = decl_type_name;
                             stmts.append(self.allocator, .{ .for_stmt = merged }) catch {};
                             folded = true;
                         }
@@ -1504,6 +1510,11 @@ const Parser = struct {
 
     fn skipSemicolons(self: *Parser) void {
         while (self.current.kind == .semicolon) _ = self.bump();
+    }
+
+    fn expectSemicolon(self: *Parser) void {
+        _ = self.expect(.semicolon);
+        self.skipSemicolons();
     }
 
     // ---- Statements ----
@@ -1573,7 +1584,7 @@ const Parser = struct {
             val = Expression{ .literal_int = 0 };
         }
 
-        self.skipSemicolons();
+        self.expectSemicolon();
 
         if (mutable) {
             return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = val, .source_loc = loc, .type_name = spelled } };
@@ -1599,7 +1610,7 @@ const Parser = struct {
                 _ = self.parseExpression() orelse return null;
             }
             if (self.expect(.rparen) == null) return null;
-            self.skipSemicolons();
+            self.expectSemicolon();
 
             // Build assert(left === right)
             const eq_expr = self.makeBinaryExpr(.eq, left, right) orelse return null;
@@ -1613,7 +1624,7 @@ const Parser = struct {
         // Skip optional error code
         self.parseAssertCode();
         if (self.expect(.rparen) == null) return null;
-        self.skipSemicolons();
+        self.expectSemicolon();
 
         // Build assert(expr)
         const call = self.allocator.create(CallExpr) catch return null;
@@ -1864,7 +1875,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            self.skipSemicolons();
+            self.expectSemicolon();
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1873,7 +1884,7 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            self.skipSemicolons();
+            self.expectSemicolon();
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -1965,6 +1976,8 @@ const Parser = struct {
     fn parseTernary(self: *Parser) ?Expression {
         var expr = self.parseLogicalOr() orelse return null;
         if (self.current.kind == .question) {
+            // F-0717: Move has no `?:`.
+            self.addError("Unexpected token '?'");
             _ = self.bump();
             const consequent = self.nestedParse(Expression, Parser.parseTernary) orelse return null;
             if (self.expect(.colon) == null) return null;

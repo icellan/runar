@@ -267,6 +267,49 @@ func MissingInitializerMsg(name string) string {
 	return "Variable '" + name + "' must have an initializer"
 }
 
+// F-0775: `true` or `false` read as a value in .runar.py. Python has only
+// `True` and `False`; four tiers took the lowercase name for the literal and
+// three left it undefined.
+const PyLowercaseBoolMsg = "true and false are not Python names: write True or False"
+
+// F-0723: `vector<T>` in .runar.move. A script value has no dynamic length:
+// one tier read the type as T, five as ByteString for any T, and one refused
+// it.
+const MoveNoVectorMsg = "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array"
+
+// F-0723: type arguments on a .runar.py type that takes none (`Bigint[3]`,
+// `List[Bigint]`). Four tiers skipped the brackets and read `Bigint[3]` as
+// one Bigint.
+const PyNoTypeArgsMsg = "only FixedArray[T, N], Readonly[T] and EmbedAlways[T] take type arguments in .runar.py"
+
+// F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed one
+// hid the rest of the file.
+const ZigBlockCommentMsg = "Zig has no block comments: use // on each line"
+
+// F-0717: a token that continues an expression at the start of a line in
+// .runar.go. Go ends the statement at the line break, so `b := a` with `+ 1`
+// below is not `a + 1`. The four tiers without automatic semicolons read it
+// as one statement.
+const GoLineBreakMsg = "Go ends the statement at the line break before this token: put the operator at the end of the line above"
+
+// F-0717: two statements on one line of .runar.go without a `;` between them.
+const GoGluedStatementsMsg = "expected ';' or a line break between statements"
+
+// F-0717: a `return` in .runar.go with its value on a later line.
+const GoReturnLineBreakMsg = "Go ends the return statement at the line break: put the value on the same line as return"
+
+// F-0793: a `const` declaration inside a .runar.go method.
+const GoLocalConstMsg = "const is not supported in a .runar.go method: declare the value with := or var"
+
+// F-0038: `var ( ... )` inside a .runar.go method.
+const GoVarGroupMsg = "var ( ... ) is not supported in a .runar.go method: write one var statement per name"
+
+// F-0717: a `,` before the closing `)` or `]` in .runar.sol. Solidity refuses it.
+const SolTrailingCommaMsg = "a trailing comma is not allowed in .runar.sol"
+
+// F-0793: `for (let i = ...`, `for (let int i = ...` or `for (const i = ...` in .runar.sol.
+const SolForTypeMsg = "declare the loop variable with its type, as in for (int i = 0; ...)"
+
 // PyNoneValueMsg is X-0014's refusal of `None` used as a value in .runar.py
 // (`fee = None`, `f(None)`, `return None`, `x == None`, a property `= None`).
 // Rúnar has no null value; mapping `None` to 0 turned
@@ -426,6 +469,29 @@ func PublicReturnTypeMsg(methodName string) string {
 // bareJavaPropertyAssignmentMessage). In Java that bare name IS the field.
 func BareJavaPropertyAssignmentMsg(name string) string {
 	return "bare assignment to property '" + name + "' is not allowed; write `this." + name + " = ...`"
+}
+
+// unsignedTypeMessage is F-1450's refusal of an unsigned integer type name on
+// the .runar.rs and .runar.zig surfaces, or "" for any other name. Every Script
+// integer is signed and nothing checks its range, so a `u64` would accept -1.
+func unsignedTypeMessage(name string) string {
+	width, isU := strings.CutPrefix(name, "u")
+	if isU && (width == "size" || width != "" && strings.Trim(width, "0123456789") == "") {
+		return "unsigned integer type '" + name + "' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range"
+	}
+	return ""
+}
+
+// expectedTokenMessage is a parser's "wanted this token, found that one"
+// (F-0944), in the TS reference's words. An empty got is the end of the file.
+func expectedTokenMessage(want, got string) string {
+	switch got {
+	case "":
+		got = "end of file"
+	case "\n":
+		got = "end of line"
+	}
+	return "Expected '" + want + "', got '" + got + "'"
 }
 
 // lexDiag builds a tokenizer diagnostic located at line:col of file.

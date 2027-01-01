@@ -17,8 +17,8 @@
 #   - `runar.builtin(...)` -> strip `runar.` prefix
 #   - Zig types: `i8`-`i128`, `u8`-`u128` -> bigint; `bool` -> boolean
 #   - While loops, if/else, compound assignment (`+=`, `-=`, etc.)
-#   - `@divTrunc(a, b)` -> `a / b`, `@mod(a, b)` -> `a % b`
-#   - `@intCast(x)`, `@truncate(x)` -> just `x`
+#   - `@divTrunc(a, b)` -> `a / b`, `@mod(a, b)` -> `((a % b) + b) % b`
+#   - `@intCast(x)` -> just `x`; any other `@builtin` is refused (F-0548)
 
 require "set"
 require_relative "ast_nodes"
@@ -103,12 +103,6 @@ module RunarCompiler
       "i64"         => "bigint",
       "i128"        => "bigint",
       "isize"       => "bigint",
-      "u8"          => "bigint",
-      "u16"         => "bigint",
-      "u32"         => "bigint",
-      "u64"         => "bigint",
-      "u128"        => "bigint",
-      "usize"       => "bigint",
       "comptime_int" => "bigint",
       "bool"        => "boolean",
       "void"        => "void",
@@ -246,8 +240,9 @@ module RunarCompiler
           next
         end
 
-        # Multi-line comment /* ... */
+        # F-0717: Zig has no block comments. Skipped after the error.
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          lex << Frontend.lex_error(ZIG_BLOCK_COMMENT, file_name, line, col)
           i += 2
           col += 2
           found_end = false
@@ -466,6 +461,9 @@ module RunarCompiler
         @pos = 0
         @errors = []
         @bare_literal_ok = Set.new # N-448: token indexes of legal bare literals
+        # F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+        # which must hold neither.
+        @call_count = 0
         @contract_name = "UnnamedContract"
         @parent_class = "SmartContract"
         @properties = []
@@ -504,7 +502,7 @@ module RunarCompiler
       def expect(kind)
         tok = advance
         if tok.kind != kind
-          add_error("line #{tok.line}: expected token kind #{kind}, got #{tok.kind} (#{tok.value.inspect})")
+          @errors << Frontend.expected_token(ZigTokens, kind, tok, @file_name)
         end
         tok
       end
@@ -996,7 +994,12 @@ module RunarCompiler
 
         # Plain identifier type
         if check(TOK_IDENT)
+          type_loc = loc
           name = advance.value
+          if (unsigned = Frontend.unsigned_type_message(name))
+            @errors << Diagnostic.new(message: unsigned, severity: Severity::ERROR, loc: type_loc)
+            return { type: PrimitiveType.new(name: "bigint"), raw_name: name }
+          end
           mapped = Frontend.map_zig_type(name)
           return { type: Frontend.zig_make_type_node(mapped), raw_name: name }
         end
@@ -1124,7 +1127,7 @@ module RunarCompiler
           unless check(TOK_SEMICOLON)
             value = parse_expression
           end
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return ReturnStmt.new(value: value, source_location: source_location)
         end
 
@@ -1149,7 +1152,7 @@ module RunarCompiler
           advance
           advance
           expr = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return nil if expr.is_a?(Identifier)
           return ExpressionStmt.new(expr: expr, source_location: source_location)
         end
@@ -1173,7 +1176,7 @@ module RunarCompiler
         if check(TOK_ASSIGN)
           advance
           value = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return AssignmentStmt.new(target: target, value: value, source_location: source_location)
         end
 
@@ -1181,7 +1184,7 @@ module RunarCompiler
         compound_op = parse_compound_assignment_op
         if compound_op
           rhs = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return AssignmentStmt.new(
             target: target,
             value: BinaryExpr.new(op: compound_op, left: target, right: rhs),
@@ -1189,7 +1192,7 @@ module RunarCompiler
           )
         end
 
-        match_tok(TOK_SEMICOLON)
+        expect(TOK_SEMICOLON)
         ExpressionStmt.new(expr: target, source_location: source_location)
       end
 
@@ -1207,7 +1210,7 @@ module RunarCompiler
 
         expect(TOK_ASSIGN)
         init = parse_expression
-        match_tok(TOK_SEMICOLON)
+        expect(TOK_SEMICOLON)
 
         VariableDeclStmt.new(
           name: name_tok.value,
@@ -1643,26 +1646,36 @@ module RunarCompiler
           builtin_name = builtin_tok.value
 
           # @divTrunc(a, b) -> a / b
-          # @mod(a, b) -> a % b
-          # @shlExact(a, b) -> a << b
-          # @shrExact(a, b) -> a >> b
-          if %w[divTrunc mod shlExact shrExact].include?(builtin_name)
+          # @mod(a, b) -> ((a % b) + b) % b
+          # F-0548: every builtin not listed here is refused. @truncate drops
+          # high bits and @shlExact / @shrExact trap on lost bits; the script
+          # would do neither.
+          if %w[divTrunc mod].include?(builtin_name)
             expect(TOK_LPAREN)
             left = parse_expression
             expect(TOK_COMMA)
+            calls_before = @call_count
             right = parse_expression
             expect(TOK_RPAREN)
-            op = case builtin_name
-                 when "divTrunc" then "/"
-                 when "mod" then "%"
-                 when "shlExact" then "<<"
-                 when "shrExact" then ">>"
-                 end
-            return BinaryExpr.new(op: op, left: left, right: right)
+            return BinaryExpr.new(op: "/", left: left, right: right) if builtin_name == "divTrunc"
+
+            # F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of
+            # the dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+            if @call_count != calls_before
+              add_error("the divisor of @mod must not contain a call or another @mod: assign it to a const first")
+              # The divisor is not repeated: refused @mods nested in it would
+              # grow the tree exponentially.
+              return BinaryExpr.new(op: "%", left: left, right: right)
+            end
+            @call_count += 1
+            copy = -> { Marshal.load(Marshal.dump(right)) }
+            inner = BinaryExpr.new(op: "%", left: left, right: copy.call)
+            sum = BinaryExpr.new(op: "+", left: inner, right: copy.call)
+            return BinaryExpr.new(op: "%", left: sum, right: right)
           end
 
-          # @intCast, @truncate -- return inner expression
-          if builtin_name == "intCast" || builtin_name == "truncate"
+          # @intCast -- return inner expression
+          if builtin_name == "intCast"
             expect(TOK_LPAREN)
             inner = parse_expression
             expect(TOK_RPAREN)
@@ -1685,14 +1698,6 @@ module RunarCompiler
             parse_expression
             expect(TOK_RPAREN)
             return Identifier.new(name: "__import")
-          end
-
-          # @embedFile -- treat as string literal placeholder
-          if builtin_name == "embedFile"
-            expect(TOK_LPAREN)
-            arg = parse_expression
-            expect(TOK_RPAREN)
-            return arg
           end
 
           # Unknown @builtin with args
@@ -1814,6 +1819,7 @@ module RunarCompiler
                !%w[txPreimage getStateScript addOutput addRawOutput addDataOutput].include?(expr.property)
               args = args.reject { |a| a.is_a?(Identifier) && @stateful_context_names.include?(a.name) }
             end
+            @call_count += 1
             expr = CallExpr.new(callee: expr, args: args)
 
           elsif check(TOK_DOT)

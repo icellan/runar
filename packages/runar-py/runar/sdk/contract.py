@@ -6,6 +6,7 @@ import hashlib
 import warnings
 from typing import Sequence
 from runar._ripemd160 import ripemd160_digest
+from runar.ecdsa import is_checksig_format_or_empty
 from runar.sdk.types import (
     RunarArtifact, Utxo, TransactionData, TxOutput,
     DeployOptions, CallOptions, OutputSpec, TerminalOutput, PreparedCall,
@@ -13,6 +14,7 @@ from runar.sdk.types import (
 from runar.sdk.provider import Provider
 from runar.sdk.signer import Signer
 from runar.sdk.errors import assert_script_hex_under_limit, InvalidConstructorArgError, MalformedScriptError, WitnessValueMissingError
+from .test_key_guard import assert_no_published_test_key
 from .unsound_primitives import assert_unsound_primitives_acknowledged
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
 from runar.sdk.deployment import (
@@ -21,7 +23,7 @@ from runar.sdk.deployment import (
     _to_le32, _to_le64, _encode_varint, _reverse_hex,
 )
 from runar.sdk.calling import (
-    build_call_transaction, insert_unlocking_script, resolve_input_sequence,
+    build_call_transaction, call_tx_version, insert_unlocking_script, resolve_input_sequence,
     terminal_fee_bound, TERMINAL_FEE_FLOOR_SATS,
 )
 from runar.sdk.script_utils import is_deployed_from_artifact, is_hex_bytes, restore_constructor_args
@@ -610,6 +612,9 @@ class RunarContract:
         funding_signer = opts.funding_signer or signer
         address = funding_signer.get_address()
         change_address = opts.change_address or address
+        assert_no_published_test_key(
+            provider.get_network(), address, change_address, f"{self.artifact.contract_name}.deploy",
+        )
         locking_script = self.get_locking_script()
 
         # DoS-bound: reject pathological scripts BEFORE any signing / broadcast.
@@ -814,7 +819,9 @@ class RunarContract:
                 ),
                 prepared.contract_utxo.satoshis,
             )
-        return self.finalize_call(prepared, signatures, provider)
+        # Not finalize_call: that one checks signatures made outside the SDK, and
+        # MockSigner returns a placeholder.
+        return self._finalize_call_and_commit(prepared, signatures, provider)
 
     # -------------------------------------------------------------------
     # prepare_call / finalize_call -- multi-signer support
@@ -1271,6 +1278,7 @@ class RunarContract:
                 # the transaction this call builds, instead of the historical
                 # dummies (0 / 0xfffffffe / 36 zero bytes) that made a state
                 # field derived from them diverge from the script.
+                intent.mock_preimage['version'] = call_tx_version(self.artifact, method_name)
                 intent.mock_preimage['locktime'] = opts.locktime if opts.locktime is not None else 0
                 intent.mock_preimage['sequence'] = resolve_input_sequence(opts.locktime, opts.sequence)
                 intent.mock_preimage_bytes['outpoint'] = (
@@ -1634,6 +1642,7 @@ class RunarContract:
             # Thread CallOptions.sequence (issue #131): a non-zero locktime
             # needs non-final input sequences or consensus ignores nLockTime.
             sequence=opts.sequence,
+            version=call_tx_version(self.artifact, method_name),
         )
 
         # Sign P2PKH funding inputs (after contract inputs). Funding inputs are
@@ -1726,6 +1735,7 @@ class RunarContract:
                 # Same for sequence — the second-pass preimage must see the
                 # final input sequences (issue #131).
                 sequence=opts.sequence,
+                version=call_tx_version(self.artifact, method_name),
             )
             signed_tx = tx_hex
             if is_terminal_method and change_amount <= 0 and not resolved_data_outputs:
@@ -1860,6 +1870,7 @@ class RunarContract:
                     data_outputs=resolved_data_outputs or None,
                     locktime=opts.locktime,
                     sequence=opts.sequence,
+                    version=call_tx_version(self.artifact, method_name),
                 )
                 signed_tx = tx_hex
 
@@ -1958,7 +1969,10 @@ class RunarContract:
         Args:
             prepared:    The PreparedCall returned by prepare_call().
             signatures:  Map from arg index to DER signature hex (with sighash byte).
-                         Each key must be one of prepared.sig_indices.
+                         Each key must be one of prepared.sig_indices. Anything
+                         but strict DER plus one sighash byte, or an empty
+                         signature, is refused (ValueError) before anything is
+                         broadcast.
             provider:    Optional provider override.
             late_args:   Optional map from arg index to hex, for byte-string
                          arguments whose value is only known after signing
@@ -1976,6 +1990,24 @@ class RunarContract:
         # corrected and finalize retried with the same PreparedCall.
         if late_args:
             self._check_late_args(prepared, late_args)
+        for idx in prepared.sig_indices:
+            # F-247 reports a missing one.
+            if idx in signatures and not _is_finalize_signature(signatures[idx]):
+                raise ValueError(
+                    f"RunarContract.finalize_call: signature for argument {idx} of method "
+                    f"'{prepared.method_name}' is not strict DER followed by one sighash-type byte "
+                    '(an empty signature is allowed). OP_CHECKSIG aborts on it; nothing was broadcast.'
+                )
+        return self._finalize_call_and_commit(prepared, signatures, provider, late_args)
+
+    def _finalize_call_and_commit(
+        self,
+        prepared: PreparedCall,
+        signatures: dict[int, str],
+        provider: Provider | None = None,
+        late_args: dict[int, str] | None = None,
+    ) -> tuple[str, TransactionData]:
+        """finalize_call without its input checks."""
         # Only a PreparedCall that still spends the tracked UTXO owns the
         # state: a repeat of one that was already committed must not touch it.
         cur, spent = self._current_utxo, prepared.contract_utxo
@@ -2150,7 +2182,8 @@ class RunarContract:
         try:
             tx = provider.get_transaction(txid)
         except Exception:
-            tx = TransactionData(txid=txid, version=1, raw=final_tx)
+            version = call_tx_version(self.artifact, prepared.method_name)
+            tx = TransactionData(txid=txid, version=version, raw=final_tx)
 
         return txid, tx
 
@@ -2483,7 +2516,7 @@ class RunarContract:
         def build_terminal_tx(unlock: str) -> str:
             num_inputs = 1 + (1 if fee_utxo else 0) + len(funding_utxos)
             tx = ''
-            tx += _to_le32(1)  # version
+            tx += _to_le32(call_tx_version(self.artifact, method_name))
             tx += _encode_varint(num_inputs)
             # Input 0: contract UTXO
             tx += _reverse_hex(contract_utxo.txid)
@@ -2841,6 +2874,32 @@ class RunarContract:
         if self.artifact.code_separator_index is not None:
             return self._adjust_code_sep_offset(self.artifact.code_separator_index)
         return -1
+
+    def _preimage_script(self, method_name: str, param: str, tail: str) -> str:
+        """The script the preimage param ``param`` of ``method_name`` carries: the
+        code part and ``tail``, from after the OP_CODESEPARATOR the method checks it
+        at. Raises when the artifact does not say which one that is. The lookup by
+        method index is for artifacts without ``script_code_params``. It can name
+        the wrong separator when there are more than one per method (stateful) or
+        one in all (stateless)."""
+        artifact = self.artifact
+        methods = self._get_public_methods()
+        index = next((i for i, m in enumerate(methods) if m.name == method_name), None)
+        if index is None:
+            raise ValueError(f"the artifact has no public method '{method_name}'")
+        slots = [i for i, p in enumerate(methods[index].params) if p.name == param]
+        stateful = (
+            artifact.parent_class == 'StatefulSmartContract' if artifact.parent_class else bool(artifact.state_fields)
+        )
+        if self._recorded_separator(index, 'SigHashPreimage', slots) is None and (
+            artifact.script_code_params
+            or len(artifact.code_separator_indices or []) > (len(methods) if stateful else 1)
+        ):
+            raise ValueError(
+                f"the artifact does not record which part of the script '{method_name}' checks '{param}' against"
+                '; compile the contract again with a current compiler'
+            )
+        return (self._get_code_part_hex() + tail)[(self._get_code_sep_index(index, slots) + 1) * 2:]
 
     def _has_code_separator(self) -> bool:
         return self.artifact.code_separator_index is not None or bool(self.artifact.code_separator_indices)
@@ -3316,6 +3375,14 @@ def _normalize_witness_bytes(value) -> str:
     except ValueError as exc:
         raise ValueError("witness value: invalid hex characters") from exc
     return h.lower()
+
+
+def _is_finalize_signature(sig) -> bool:
+    if is_empty_sig(sig):
+        return True
+    if isinstance(sig, str) and is_hex_bytes(sig):
+        sig = bytes.fromhex(sig)
+    return isinstance(sig, bytes) and is_checksig_format_or_empty(sig)
 
 
 def _encode_arg(value) -> str:

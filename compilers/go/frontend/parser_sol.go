@@ -34,6 +34,7 @@ func parseSolSurface(source []byte, fileName string) *ParseResult {
 	p.tokens = tokens
 	p.pos = 0
 
+	p.checkTokens()
 	contract, err := p.parseContract()
 	if err != nil {
 		return &ParseResult{Errors: []Diagnostic{{Message: err.Error(), Severity: SeverityError}}}
@@ -42,6 +43,21 @@ func parseSolSurface(source []byte, fileName string) *ParseResult {
 		return &ParseResult{Contract: contract, Errors: p.errors}
 	}
 	return &ParseResult{Contract: contract}
+}
+
+// checkTokens refuses a trailing comma (F-0717) and a `for` header without a
+// type (F-0793).
+func (p *solParser) checkTokens() {
+	for i := 1; i < len(p.tokens); i++ {
+		prev, t := p.tokens[i-1], p.tokens[i]
+		if prev.kind == solTokComma && (t.kind == solTokRParen || t.kind == solTokRBracket) {
+			p.errors = append(p.errors, lexDiag(SolTrailingCommaMsg, p.fileName, t.line, t.col))
+		}
+		if i > 1 && p.tokens[i-2].kind == solTokIdent && p.tokens[i-2].value == "for" && prev.kind == solTokLParen &&
+			t.kind == solTokIdent && (t.value == "let" || t.value == "const") {
+			p.errors = append(p.errors, lexDiag(SolForTypeMsg, p.fileName, t.line, t.col))
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -165,12 +181,14 @@ func (p *solParser) tokenize(source string) []solToken {
 
 		// Multi-line comment
 		if i+1 < len(source) && ch == '/' && source[i+1] == '*' {
+			openLine, openCol, closed := line, col, false
 			i += 2
 			col += 2
 			for i+1 < len(source) {
 				if source[i] == '*' && source[i+1] == '/' {
 					i += 2
 					col += 2
+					closed = true
 					break
 				}
 				if source[i] == '\n' {
@@ -180,6 +198,9 @@ func (p *solParser) tokenize(source string) []solToken {
 					col++
 				}
 				i++
+			}
+			if !closed {
+				p.errors = append(p.errors, lexDiag(UnterminatedBlockCommentMsg, p.fileName, openLine, openCol))
 			}
 			continue
 		}
@@ -423,10 +444,25 @@ func (p *solParser) advance() solToken {
 	return tok
 }
 
+// solTokText is how a kind passed to expect is written in source (F-0944).
+var solTokText = map[solTokenKind]string{
+	solTokAssign:    "=",
+	solTokColon:     ":",
+	solTokIdent:     "identifier",
+	solTokLBrace:    "{",
+	solTokLBracket:  "[",
+	solTokLParen:    "(",
+	solTokNumber:    "number",
+	solTokRBrace:    "}",
+	solTokRBracket:  "]",
+	solTokRParen:    ")",
+	solTokSemicolon: ";",
+}
+
 func (p *solParser) expect(kind solTokenKind) solToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(solTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }

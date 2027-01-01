@@ -1205,19 +1205,9 @@ class _JavaParser:
             self.expect(TOK_GT, "'>'")
             return FixedArrayType(element=element, length=length)
 
-        # Skip other generic parameters (like Optional<T>) defensively.
+        # F-0723: `Bigint<Bigint>` used to be read as Bigint.
         if self.check(TOK_LT):
-            self.advance()
-            depth = 1
-            while depth > 0 and not self.check(TOK_EOF):
-                if self.check(TOK_LT):
-                    depth += 1
-                elif self.check(TOK_GT):
-                    depth -= 1
-                    if depth == 0:
-                        self.advance()
-                        break
-                self.advance()
+            raise _JavaParseError(f"unsupported generic type {name} in {self.file_name}")
 
         # Trailing `[]` — not commonly used, but safely pass through as a
         # FixedArray-ish type. We reject here since FixedArray<T,N> is the

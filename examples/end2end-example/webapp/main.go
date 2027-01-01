@@ -5,6 +5,9 @@
 package main
 
 import (
+	"embed"
+	"io/fs"
+	"net"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +21,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
-	"github.com/icellan/runar/compilers/go/ir"
+	"github.com/icellan/runar/compilers/go/frontend"
 )
 
 const contractSats = 20000
@@ -168,7 +171,17 @@ func main() {
 	log.Fatal(srv.ListenAndServe())
 }
 
+// staticFiles is the UI, built into the binary so it does not depend on the
+// working directory (F-0861).
+//
+//go:embed static
+var staticFiles embed.FS
+
 func newServer(port string) *http.Server {
+	staticDir, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		panic(err) // the directory is embedded above
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/init", handleInit)
@@ -180,13 +193,13 @@ func newServer(port string) *http.Server {
 	mux.HandleFunc("/api/lang", handleLang)
 	mux.HandleFunc("/api/template", handleTemplate)
 
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticDir))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		http.ServeFile(w, r, "static/index.html")
+		http.ServeFileFS(w, r, staticFiles, "static/index.html")
 	})
 
 	return &http.Server{
@@ -210,6 +223,24 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// maxGameBodyBytes caps the bodies of the game endpoints, which carry a few
+// short strings (F-1744).
+const maxGameBodyBytes = 1 << 16
+
+func decodeCapped(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGameBodyBytes)).Decode(v)
+}
+
+// tooLarge answers 413 when err says the body cap was hit.
+func tooLarge(w http.ResponseWriter, err error) bool {
+	var maxErr *http.MaxBytesError
+	if !errors.As(err, &maxErr) {
+		return false
+	}
+	jsonError(w, fmt.Sprintf("request body exceeds %d bytes", maxErr.Limit), http.StatusRequestEntityTooLarge)
+	return true
+}
+
 func handleInit(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
@@ -228,7 +259,9 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Lang string `json:"lang"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if tooLarge(w, decodeCapped(w, r, &req)) {
+		return
+	}
 
 	game.mu.Lock()
 	defer game.mu.Unlock()
@@ -416,8 +449,10 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 		Player string `json:"player"`
 		Choice string `json:"choice"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "bad request", 400)
+	if err := decodeCapped(w, r, &req); err != nil {
+		if !tooLarge(w, err) {
+			jsonError(w, "bad request", 400)
+		}
 		return
 	}
 
@@ -880,7 +915,10 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Lang string `json:"lang"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeCapped(w, r, &req); err != nil {
+			if tooLarge(w, err) {
+				return
+			}
 			jsonError(w, "bad request", 400)
 			return
 		}
@@ -898,9 +936,19 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maxConcurrentCompiles bounds the compiles running at once, and each client
+// gets one of them (F-0865). A slot is freed when its compile ends, which
+// compileInChild guarantees by compileTimeout.
+const maxConcurrentCompiles = 2
+
+var compileSlots = make(chan struct{}, maxConcurrentCompiles)
+
+// compilingClients holds the addresses with a compile in flight.
+var compilingClients sync.Map
+
 // compileSourceFn is the compile entry point used by handleCompile. It is a
 // variable so tests can substitute a stub.
-var compileSourceFn = compileSource
+var compileSourceFn = compileInChild
 
 // handleCompile is the playground endpoint: it accepts arbitrary Rúnar
 // source for any supported input format and returns the compiled locking
@@ -949,21 +997,38 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		filename = spec.filename
 	}
 
-	// The compiler pipeline is synchronous and has no cancellation hook, so
-	// run it on its own goroutine and stop waiting once the deadline passes.
-	// The goroutine is left to finish on its own -- the buffered channel means
-	// it never blocks -- so a pathological compile still burns one worker, but
-	// it no longer holds the client connection or the handler goroutine.
+	// The handler stops waiting at the deadline; compileInChild kills the
+	// compile then too, which frees its slot.
 	ctx, cancel := context.WithTimeout(r.Context(), compileTimeout)
 	defer cancel()
 
 	type compileResult struct {
 		scriptHex string
 		scriptAsm string
-		anf       *ir.ANFProgram
+		anf       json.RawMessage
+		diags     []frontend.Diagnostic
 		err       error
 	}
+	client, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		client = r.RemoteAddr
+	}
+	if _, busy := compilingClients.LoadOrStore(client, struct{}{}); busy {
+		jsonError(w, "you already have a compile in progress", http.StatusTooManyRequests)
+		return
+	}
+	select {
+	case compileSlots <- struct{}{}:
+	default:
+		compilingClients.Delete(client)
+		jsonError(w, "too many compiles in progress, try again shortly", http.StatusServiceUnavailable)
+		return
+	}
 	resultCh := make(chan compileResult, 1)
+	release := func() {
+		compilingClients.Delete(client)
+		<-compileSlots
+	}
 	go func() {
 		// F-0725: net/http recovers a panic only on the handler goroutine, so
 		// one unrecovered here would end the process and with it every
@@ -973,29 +1038,52 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 				resultCh <- compileResult{err: &compilerPanic{r}}
 			}
 		}()
-		hex, asm, anf, err := compileSourceFn([]byte(req.Source), filename)
-		resultCh <- compileResult{hex, asm, anf, err}
+		hex, asm, anf, diags, err := compileSourceFn([]byte(req.Source), filename)
+		resultCh <- compileResult{hex, asm, anf, diags, err}
 	}()
 
 	select {
 	case <-ctx.Done():
+		go func() {
+			<-resultCh
+			release()
+		}()
 		jsonError(w, fmt.Sprintf("compile exceeded %s", compileTimeout),
 			http.StatusServiceUnavailable)
 		return
 	case res := <-resultCh:
+		// Held until the response is written: an unread result stays in this
+		// process's memory. Deferred calls run before the last flush, so a
+		// client that has a small answer can compile again at once.
+		defer release()
+		if errors.Is(res.err, errCompileTimeout) {
+			jsonError(w, fmt.Sprintf("compile exceeded %s", compileTimeout), http.StatusServiceUnavailable)
+			return
+		}
 		if res.err != nil {
 			status := 400
 			var cp *compilerPanic
 			if errors.As(res.err, &cp) {
 				status = http.StatusInternalServerError
 			}
-			jsonError(w, res.err.Error(), status)
+			if len(res.diags) == 0 {
+				jsonError(w, res.err.Error(), status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(map[string]any{
+				"error":       res.err.Error(),
+				"diagnostics": diagnosticsJSON(res.diags),
+			})
 			return
 		}
 		payload := map[string]any{
 			"scriptHex": res.scriptHex,
 			"scriptAsm": res.scriptAsm,
 			"filename":  filename,
+			// F-1745: warnings (the DCE warning, for one) with their locations.
+			"diagnostics": diagnosticsJSON(res.diags),
 		}
 		// R-214: the ANF IR is what makes this a playground rather than a hex
 		// printer. Omitted entirely when the pipeline produced none, so a
@@ -1005,6 +1093,31 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, payload)
 	}
+}
+
+// diagnostic is one compiler message as the playground renders it. Line is
+// 1-based and column 0-based, as the compiler reports them; both are omitted
+// when the message has no location.
+type diagnostic struct {
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Line     int    `json:"line,omitempty"`
+	Column   int    `json:"column,omitempty"`
+}
+
+func diagnosticsJSON(diags []frontend.Diagnostic) []diagnostic {
+	out := make([]diagnostic, 0, len(diags))
+	for _, d := range diags {
+		item := diagnostic{Severity: "error", Message: d.Message}
+		if d.Severity == frontend.SeverityWarning {
+			item.Severity = "warning"
+		}
+		if d.Loc != nil {
+			item.Line, item.Column = d.Loc.Line, d.Loc.Column
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // compilerPanic is a panic recovered from the compile goroutine (F-0725),

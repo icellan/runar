@@ -231,7 +231,7 @@ Only Rúnar built-in functions and methods on `self` are callable from contract 
 
 ## Compiling
 
-The `compile_check` helper runs your source through the Rúnar frontend (parse → validate → typecheck) and raises on any error. It does not produce an artifact — use the `runar` CLI or `runar_compiler.compile_from_source(...)` for that.
+The `compile_check` helper runs your source through the Rúnar compiler up to ANF lowering (parse → validate → typecheck → expand fixed arrays → ANF lowering) and raises on any error. It does not produce an artifact — use the `runar` CLI or `runar_compiler.compile_from_source(...)` for that.
 
 ```python
 from runar import compile_check
@@ -418,6 +418,8 @@ for idx in prepared.sig_indices:
 
 txid, tx = contract.finalize_call(prepared, signatures, provider=provider)
 ```
+
+Each signature is hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`). Any other value raises `ValueError` before the broadcast, and `prepared` can be finalized again.
 
 `PreparedCall` is fully serializable as JSON-friendly fields ([`runar/sdk/types.py:223`](runar/sdk/types.py)) — pass the public fields (`sighash`, `preimage`, `tx_hex`, `sig_indices`) to a remote signer over the wire and reconstruct on return.
 
@@ -960,7 +962,7 @@ Clamp `value` to `[lo, hi]`.
 
 #### `compile_check(source_or_path: str, file_name: str | None = None) -> None`
 
-Run the Rúnar frontend (parse → validate → typecheck) on a contract. Path or source string. Raises `RuntimeError` on any error or if `runar_compiler` is not installed.
+Run the Rúnar compiler up to ANF lowering (parse → validate → typecheck → expand fixed arrays → ANF lowering) on a contract. Path or source string. Raises `RuntimeError` on any error or if `runar_compiler` is not installed.
 
 #### `divmod_(a: int, b: int) -> int`
 
@@ -1058,6 +1060,10 @@ NUM2BIN / BIN2NUM equivalents — fixed-width LE sign-magnitude bytes.
 
 The minimal script-number encoding of `v` (`0` is `b''`), and its inverse (same as `bin2num`).
 
+#### `p256_add(a, b)` / `p256_mul(p, k)` / `p256_mul_gen(k)` / `p256_negate(p)` / `p256_on_curve(p)` / `p256_encode_compressed(p)`, and the same for `p384_`
+
+The NIST point builtins, over `x || y` points (64 bytes for P-256, 96 for P-384). They raise `ValueError` where the compiled script aborts; `*_on_curve` returns `False` instead.
+
 #### `p256_keygen() -> P256KeyPair` / `p256_sign(msg: bytes, sk: int) -> bytes`
 
 Real NIST P-256 key generation and signing: pass the message and the key pair's secret scalar (`p256_sign(msg, key_pair.sk)`). The message is hashed with SHA-256 and the signature is `r[32] || s[32]`.
@@ -1113,6 +1119,10 @@ Integer square root.
 #### `StatefulSmartContract`
 
 Base class for stateful contracts. Provides `add_output(satoshis, *values)`, `add_raw_output(satoshis, script_bytes)`, `add_data_output(satoshis, script_bytes)`, and `reset_outputs()`. Source: [runar/base.py](runar/base.py).
+
+#### `split(data, index)` / `left(data, length)` / `right(data, length)`
+
+The bytes from `index` on, the first `length` bytes, the last `length` bytes. They raise `ValueError` for a position outside the value, where `OP_SPLIT` aborts.
 
 #### `substr(data: bytes, start: int, length: int) -> bytes`
 
@@ -1703,7 +1713,7 @@ The Python SDK uses standard library exceptions throughout. Catch what makes sen
 | Exception | When |
 |-----------|------|
 | `ValueError` | Constructor arg count mismatch; method args of wrong arity; `from_txid` output index out of range; invalid output spec; `build_deploy_transaction` insufficient funds; `LocalSigner` invalid hex key length; `insert_unlocking_script` input index out of range. |
-| `RuntimeError` | `deploy`/`call`/`prepare_call`/`finalize_call` called without a provider, signer, or prior deployment; `MockProvider` lookup miss; provider HTTP/RPC errors; `compile_check` parse/validate/typecheck failures or missing `runar_compiler`; `LocalSigner` neither backend usable; `WalletProvider` ARC broadcast failures or overlay fetch failures. |
+| `RuntimeError` | `deploy`/`call`/`prepare_call`/`finalize_call` called without a provider, signer, or prior deployment; `MockProvider` lookup miss; provider HTTP/RPC errors; `compile_check` parse/validate/typecheck/ANF-lowering failures or missing `runar_compiler`; `LocalSigner` neither backend usable; `WalletProvider` ARC broadcast failures or overlay fetch failures. |
 | `AssertionError` | `assert_(False)` in contract code; failed `assert` in contract code. |
 | `TypeError` | `_as_bytes` argument is not `bytes` or hex `str`. |
 | `ImportError` | Internal — bubbled up to `RuntimeError("runar_compiler package not available...")` by `compile_check`. |

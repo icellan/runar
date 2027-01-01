@@ -32,11 +32,22 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-import { randomBytes, createHash, generatePrimeSync } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
-import { decodeRpcResponse, mineBlocks, readPrice, requireConfirmed, signExactPrice } from './regtest-demo-helpers.js';
+import {
+  decodeRpcResponse,
+  fundingOutputs,
+  generateRabinKeyPair,
+  mineBlocks,
+  readPrice,
+  requireAttestation,
+  requireConfirmed,
+  requireOutputs,
+  signExactPrice,
+  type RabinKeyPair,
+} from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -369,12 +380,6 @@ async function findUtxo(txid: string, expectedScript: string): Promise<FoundUtxo
 // Rabin signature oracle
 // ═══════════════════════════════════════════════════════════════════════════════
 
-interface RabinKeyPair {
-  p: bigint;
-  q: bigint;
-  n: bigint;
-}
-
 interface RabinSignature {
   sig: bigint;
   padding: bigint;
@@ -402,21 +407,6 @@ function crt(sp: bigint, sq: bigint, p: bigint, q: bigint): bigint {
   const { x: xp } = extGcd(p, q);
   const { x: xq } = extGcd(q, p);
   return (((sp * xq % n) * q % n + (sq * xp % n) * p % n) % n + n) % n;
-}
-
-function generateRabinKeyPair(): RabinKeyPair {
-  let p: bigint;
-  let q: bigint;
-
-  do {
-    p = BigInt('0x' + Buffer.from(generatePrimeSync(130)).toString('hex'));
-  } while (p % 4n !== 3n);
-
-  do {
-    q = BigInt('0x' + Buffer.from(generatePrimeSync(130)).toString('hex'));
-  } while (q % 4n !== 3n || q === p);
-
-  return { p, q, n: p * q };
 }
 
 function num2binLE(value: bigint, byteLen: number): Buffer {
@@ -539,10 +529,8 @@ async function main(): Promise<void> {
   label('Address (regtest)', bobAddr);
 
   heading('Oracle (Rabin)');
-  console.log('  Generating two 130-bit primes (p ≡ q ≡ 3 mod 4)...');
+  console.log('  Generating two 1024-bit primes (p ≡ q ≡ 3 mod 4); they are never printed.');
   const oracleKeys = generateRabinKeyPair();
-  label('p', oracleKeys.p.toString().slice(0, 30) + '...');
-  label('q', oracleKeys.q.toString().slice(0, 30) + '...');
   label('n = p × q', oracleKeys.n.toString().slice(0, 40) + '...');
   label('n bit length', `~${oracleKeys.n.toString(2).length} bits`);
   ok('Oracle Rabin keypair generated');
@@ -625,9 +613,12 @@ async function main(): Promise<void> {
   label('Output 0', `PriceBet locking script (${CONTRACT_SATS} sats)`);
   label('Fee', '0 sats');
 
-  const fundOutputs: TxOutput[] = [
-    { satoshis: CONTRACT_SATS, script: lockingScript },
-  ];
+  const fundOutputs: TxOutput[] = fundingOutputs(aliceUtxo.satoshis, bobUtxo.satoshis, CONTRACT_SATS, {
+    contract: lockingScript,
+    alice: aliceP2PKH,
+    bob: bobP2PKH,
+  });
+  for (const [i, o] of fundOutputs.slice(1).entries()) label(`Output ${i + 1}`, `change (${o.satoshis} sats)`);
 
   const unsignedFundTx = buildRawTx(
     [
@@ -714,7 +705,8 @@ async function main(): Promise<void> {
     const computed      = (oracleRabinSig.sig * oracleRabinSig.sig + oracleRabinSig.padding) % oracleKeys.n;
     label('num2bin(price, 8)', bytesToHex(priceMsgBytes));
     label('SHA256(msg)', bytesToHex(priceHash));
-    label('(sig² + pad) mod n', computed === hashInt ? `${C.green}matches hash${C.reset}` : `${C.red}MISMATCH${C.reset}`);
+    requireAttestation(computed, hashInt);
+    label('(sig² + pad) mod n', `${C.green}matches hash${C.reset}`);
   } else {
     ok('Cancel path selected — no oracle signature needed');
   }
@@ -898,6 +890,8 @@ async function main(): Promise<void> {
   const verifyTx = await rpc('getrawtransaction', [spendTxid, true]) as {
     vout: Array<{ value: number; n: number; scriptPubKey: { hex: string } }>;
   };
+
+  requireOutputs(isCancelPath ? 'Cancel TX' : 'Settle TX', spendOutputs, verifyTx.vout);
 
   for (const v of verifyTx.vout) {
     const who = v.scriptPubKey.hex === aliceP2PKH ? 'Alice' : v.scriptPubKey.hex === bobP2PKH ? 'Bob' : 'Unknown';

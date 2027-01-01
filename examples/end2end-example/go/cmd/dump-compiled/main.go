@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/icellan/runar/compilers/go/codegen"
+	gocompiler "github.com/icellan/runar/compilers/go/compiler"
 	"github.com/icellan/runar/compilers/go/frontend"
 	"github.com/icellan/runar/compilers/go/ir"
 	runar "github.com/icellan/runar/packages/runar-go"
@@ -67,35 +68,30 @@ func main() {
 		os.Exit(1)
 	}
 
-	// ── Pass 4: ANF lowering ────────────────────────────────────────────────
-	program := frontend.LowerToANF(contract)
-
-	// Bake constructor args so the hex output contains real pubkeys
-	for i := range program.Properties {
-		switch program.Properties[i].Name {
-		case "alicePubKey":
-			program.Properties[i].InitialValue = alicePubKeyHex
-		case "bobPubKey":
-			program.Properties[i].InitialValue = bobPubKeyHex
-		case "oraclePubKey":
-			program.Properties[i].InitialValue = float64(12345)
-		case "strikePrice":
-			program.Properties[i].InitialValue = float64(50000)
-		}
+	// ── Passes 4-6 through the compiler's own pipeline (F-0544): constant
+	// folding, the EC optimizer and the peephole pass included, so the hex
+	// below is the deployable script.
+	compiled := gocompiler.CompileFromSourceStrWithResult(string(source), "PriceBet.runar.go",
+		gocompiler.CompileOptions{ConstructorArgs: map[string]interface{}{
+			"alicePubKey":  alicePubKeyHex,
+			"bobPubKey":    bobPubKeyHex,
+			"oraclePubKey": float64(12345),
+			"strikePrice":  float64(50000),
+		}})
+	if !compiled.Success {
+		fmt.Fprintf(os.Stderr, "Compile errors:\n  %s\n", strings.Join(diagMessages(compiled.Diagnostics), "\n  "))
+		os.Exit(1)
 	}
+	program := compiled.ANF
 
-	// ── Pass 5: Stack lowering ──────────────────────────────────────────────
+	// Stack IR for section 3: the same lowering and peephole pass.
 	stackMethods, err := codegen.LowerToStack(program)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Stack lowering error: %v\n", err)
 		os.Exit(1)
 	}
-
-	// ── Pass 6: Emit ────────────────────────────────────────────────────────
-	emitResult, err := codegen.Emit(stackMethods)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Emit error: %v\n", err)
-		os.Exit(1)
+	for i := range stackMethods {
+		stackMethods[i].Ops = codegen.OptimizeStackOps(stackMethods[i].Ops)
 	}
 
 	// ═════════════════════════════════════════════════════════════════════════
@@ -172,7 +168,7 @@ func main() {
 	fmt.Println(sep)
 	fmt.Println("  4. BITCOIN SCRIPT ASM  (Pass 6: Stack IR → Opcodes)  [Go compiler]")
 	fmt.Println(sep)
-	asmParts := strings.Split(emitResult.ScriptAsm, " ")
+	asmParts := strings.Split(compiled.ScriptAsm, " ")
 	indent := 0
 	for i, part := range asmParts {
 		if part == "OP_ELSE" || part == "OP_ENDIF" {
@@ -194,7 +190,7 @@ func main() {
 	fmt.Println(sep)
 	fmt.Println("  5. BITCOIN SCRIPT HEX  (raw locking script bytes)  [Go compiler]")
 	fmt.Println(sep)
-	scriptHex := emitResult.ScriptHex
+	scriptHex := compiled.ScriptHex
 	fmt.Printf("Length: %d bytes\n", len(scriptHex)/2)
 	for i := 0; i < len(scriptHex); i += 64 {
 		end := i + 64
@@ -211,7 +207,7 @@ func main() {
 	fmt.Println(sep)
 	fmt.Println("  6. ARTIFACT  (deployment JSON)  [Go compiler]")
 	fmt.Println(sep)
-	artifactJSON, err := json.MarshalIndent(buildArtifact(program, emitResult), "", "  ")
+	artifactJSON, err := json.MarshalIndent(buildArtifact(program, compiled), "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Cannot serialize artifact: %v\n", err)
 		os.Exit(1)
@@ -378,7 +374,7 @@ type artifact struct {
 	ASM             string `json:"asm"`
 }
 
-func buildArtifact(program *ir.ANFProgram, emit *codegen.EmitResult) *artifact {
+func buildArtifact(program *ir.ANFProgram, emit *gocompiler.CompileResult) *artifact {
 	ctorParams := make([]abiParam, len(program.Properties))
 	for i, p := range program.Properties {
 		ctorParams[i] = abiParam{Name: p.Name, Type: p.Type}
@@ -427,12 +423,12 @@ CONSTRUCTOR ARGS ARE BAKED IN:
 
 Inside settle(price, rabinSig, padding, aliceSig, bobSig):
   1. Computes msg = num2bin(price, 8)
-  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_VERIFY
+  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_NUMEQUALVERIFY
   3. Asserts price > 0
   4. OP_IF/OP_ELSE branch: if price > strikePrice
-       → OP_CHECKSIGVERIFY with aliceSig + alicePubKey
+       → OP_CHECKSIG with aliceSig + alicePubKey
      else
-       → OP_CHECKSIGVERIFY with bobSig + bobPubKey
+       → OP_CHECKSIG with bobSig + bobPubKey
 
 Inside cancel(aliceSig, bobSig):
   1. OP_CHECKSIGVERIFY with aliceSig + alicePubKey
@@ -491,22 +487,17 @@ section 4. CHECKSIG pops the public key first, then the signature below it.
   4   OP_IF                 [ aliceSig, bobSig, 1 ]
                             false → jump to OP_ELSE (cancel branch)
 
-       ── skips settle() body (ops 5-85) ──
+       ── skips settle() body (ops 5-74) ──
 
- 86   OP_ELSE               [ aliceSig, bobSig, 1 ]
- 87   OP_1                  [ aliceSig, bobSig, 1, 1 ]
- 88   OP_NUMEQUALVERIFY     [ aliceSig, bobSig ]
- 89   OP_SWAP               [ bobSig, aliceSig ]
- 90   push <alicePK>        [ bobSig, aliceSig, alicePK ]
- 91   OP_SWAP               [ bobSig, alicePK, aliceSig ]
- 92   OP_SWAP               [ bobSig, aliceSig, alicePK ]
- 93   OP_CHECKSIG           [ bobSig, true ]
- 94   OP_VERIFY             [ bobSig ]
- 95   push <bobPK>          [ bobSig, bobPK ]
- 96   OP_SWAP               [ bobPK, bobSig ]
- 97   OP_SWAP               [ bobSig, bobPK ]
- 98   OP_CHECKSIG           [ true ]
- 99   OP_ENDIF              [ true ]
+ 75   OP_ELSE               [ aliceSig, bobSig, 1 ]
+ 76   OP_1                  [ aliceSig, bobSig, 1, 1 ]
+ 77   OP_NUMEQUALVERIFY     [ aliceSig, bobSig ]
+ 78   OP_SWAP               [ bobSig, aliceSig ]
+ 79   push <alicePK>        [ bobSig, aliceSig, alicePK ]
+ 80   OP_CHECKSIGVERIFY     [ bobSig ]
+ 81   push <bobPK>          [ bobSig, bobPK ]
+ 82   OP_CHECKSIG           [ true ]
+ 83   OP_ENDIF              [ true ]
 
       Final stack: TRUE → script SUCCEEDS → TX is valid.
 `)

@@ -107,7 +107,7 @@ public fun set00(contract: &mut Grid2x2, v: bigint) {
 }
 ```
 
-`FixedArray` is the only generic the Move-like frontend models. All other parameterised types are tolerated syntactically (the parser balances the angle brackets) but their type arguments are discarded — they degrade to a custom type or to `ByteString` (in the case of `vector<T>`).
+`FixedArray` is the only generic the Move-like frontend models. Type arguments on any other type, `vector<T>` included, are a compile error. Use `ByteString` for a run of bytes.
 
 **snake_case convention:** Move uses snake_case for identifiers. The parser automatically converts snake_case field names and function names to camelCase for the AST:
 
@@ -189,6 +189,12 @@ Unlike TypeScript Runar, Move syntax does not have `++` and `--` operators. Use 
 
 Rúnar-Move accepts unary `-` and unary `~` on integers, although Move itself has neither on its unsigned integer
 types. They compile to `OP_NEGATE` and `OP_INVERT`, as on the other surfaces.
+
+### Integer Range
+
+Every integer type is the unbounded signed `bigint`: `u64`, `u128` and `u256` are accepted because Move has no other
+integer types, but neither the sign nor the width is checked. A spender can pass a negative or an oversized value
+for a `u64` parameter, so assert the range you rely on, for example `assert!(a >= 0, 0);`.
 
 ### Operator Precedence
 

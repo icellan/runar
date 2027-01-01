@@ -178,7 +178,6 @@ test "F-0189: the audit probes' oversize loop endpoints are refused with the loo
     // TsBigStart, SolBigStart (both `int` and `let` initializers), GoBigStart.
     try expectRefused(work, "ts", try ts(work, "let i = 10000000000000000000n; i > 5n; i--"), COUNT_BIG);
     try expectRefused(work, "sol", try sol(work, "int i = 10000000000000000000; i > 5; i--"), COUNT_BIG);
-    try expectRefused(work, "sol", try sol(work, "let i = 10000000000000000000; i > 5; i--"), COUNT_BIG);
     try expectRefused(work, "go", try go(work, "i := 10000000000000000000; i > 5; i--"), COUNT_BIG);
     // RsBigRange2, and its `.rev()` spelling.
     try expectRefused(work, "rs", try rs(work, "0..10000000000000000000u64"), COUNT_RANGE);

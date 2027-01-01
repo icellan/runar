@@ -113,6 +113,52 @@ const FuncDecl = struct {
     receiver_type: ?[]const u8,
 };
 
+/// Whether `word` is a Go keyword that leaves its statement open: every keyword
+/// but `return`, `break`, `continue` and `fallthrough`.
+fn leavesOpen(word: []const u8) bool {
+    const words = [_][]const u8{
+        "case", "chan",      "const", "default", "defer", "else",   "for",    "func",   "go",   "goto", "if",
+        "import", "interface", "map",   "package", "range", "select", "struct", "switch", "type", "var",
+    };
+    for (words) |w| if (std.mem.eql(u8, w, word)) return true;
+    return false;
+}
+
+/// F-0717: whether `tok` starts a line and continues the line above, which Go
+/// has already ended (GO_LINE_BREAK).
+fn continuesLineAbove(before: ?Token, tok: Token, closes: bool) bool {
+    const p = before orelse return false;
+    if (tok.line <= p.line) return false;
+    switch (p.kind) {
+        .ident => if (leavesOpen(p.text)) return false,
+        .number, .string_literal, .rparen, .rbracket, .rbrace => {},
+        else => return false,
+    }
+    return switch (tok.kind) {
+        .plus, .minus, .star, .slash, .percent, .ampersand, .pipe, .caret,
+        .lshift, .rshift, .amp_amp, .pipe_pipe, .eqeq, .bang_eq, .lt, .lt_eq,
+        .gt, .gt_eq, .dot, .comma, .lparen, .lbracket, .lbrace, .assign,
+        .colon_assign, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq,
+        .plus_plus, .minus_minus => true,
+        .rparen, .rbracket => closes,
+        else => false,
+    };
+}
+
+/// The diagnostic for a `return` value on a later line, a statement on the line
+/// of the `}` before it (F-0717), and `const` (F-0793) or `var (` (F-0038)
+/// inside a method.
+fn refusedAfter(before: ?Token, tok: Token, depth: i32) ?[]const u8 {
+    const word = if (tok.kind == .ident) tok.text else "";
+    if (depth > 0 and std.mem.eql(u8, word, "const")) return lex_diag.GO_LOCAL_CONST;
+    const p = before orelse return null;
+    const p_word = if (p.kind == .ident) p.text else "";
+    if (std.mem.eql(u8, p_word, "return") and tok.line > p.line and tok.kind != .rbrace and tok.kind != .semicolon) return lex_diag.GO_RETURN_LINE_BREAK;
+    if (depth > 0 and std.mem.eql(u8, p_word, "var") and tok.kind == .lparen) return lex_diag.GO_VAR_GROUP;
+    if (p.kind == .rbrace and tok.line == p.line and tok.kind == .ident and !std.mem.eql(u8, word, "else")) return lex_diag.GO_GLUED_STATEMENTS;
+    return null;
+}
+
 pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) ParseResult {
     // DoS-bound size guard, enforced at every exported parser entry,
     // not just runPipeline's Pass 0. N-136.
@@ -133,13 +179,37 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
     }
     // F-011: tokenize the whole source once more so an unterminated literal
     // is reported even where the parser stopped before reaching it.
+    // F-0717: and so is a line that starts by continuing the line above.
     var t = Tokenizer.init(source);
     var guard: usize = 0;
+    var line_break: ?lex_diag.Pos = null;
+    var refused: ?[]const u8 = null;
+    var refused_at: ?lex_diag.Pos = null;
+    var prev: ?Token = null;
+    var depth: i32 = 0;
+    // Per open `(` or `[`: is it a call's, whose missing `,` the argument
+    // parser refuses.
+    var calls: std.ArrayListUnmanaged(bool) = .empty;
+    defer calls.deinit(allocator);
     while (guard <= source.len) : (guard += 1) {
-        if (t.next().kind == .eof) break;
+        const tok = t.next();
+        if (tok.kind == .eof) break;
+        if (tok.kind == .lparen or tok.kind == .lbracket) {
+            calls.append(allocator, tok.kind == .lparen and prev != null and prev.?.kind == .ident and !leavesOpen(prev.?.text)) catch {};
+        }
+        const closes = (tok.kind == .rparen or tok.kind == .rbracket) and !(calls.pop() orelse false) and depth > 0;
+        const at: lex_diag.Pos = .{ .line = tok.line, .col = tok.col };
+        if (line_break == null and continuesLineAbove(prev, tok, closes)) line_break = at;
+        if (refused == null) refused_at = at;
+        if (refused == null) refused = refusedAfter(prev, tok, depth);
+        if (tok.kind == .lbrace) depth += 1;
+        if (tok.kind == .rbrace) depth -= 1;
+        prev = tok;
     }
     var errs = lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     errs = lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
+    errs = lex_diag.prepend(allocator, errs, file_name, lex_diag.GO_LINE_BREAK, line_break);
+    if (refused) |msg| errs = lex_diag.prepend(allocator, errs, file_name, msg, refused_at);
     // N-437: a string-literal escape Go refuses is refused here too.
     if (t.bad_escape) |be| {
         const msg = std.fmt.allocPrint(allocator, lex_diag.INVALID_ESCAPE_SEQUENCE_FMT, .{be.text}) catch lex_diag.UNTERMINATED_STRING_LITERAL;
@@ -2259,6 +2329,13 @@ const Parser = struct {
     /// with the TS reference's diagnostic. Called before every statement of
     /// a block, never in a `for` header.
     fn skipStatementSeparators(self: *Parser) void {
+        if (self.prev) |p| {
+            const open = p.kind == .lbrace or p.kind == .rbrace or p.kind == .semicolon;
+            const closed = self.current.kind == .rbrace or self.current.kind == .semicolon or self.current.kind == .eof;
+            if (p.line == self.current.line and !open and !closed) {
+                self.addErrorAtLoc(self.tokenSourceLoc(self.current), lex_diag.GO_GLUED_STATEMENTS);
+            }
+        }
         while (self.current.kind == .semicolon) {
             const separates = if (self.prev) |p|
                 p.kind != .lbrace and p.kind != .semicolon and p.line == self.current.line
@@ -2296,8 +2373,9 @@ const Parser = struct {
         // return statement
         if (self.checkIdent("return")) return self.parseReturnStmt();
 
-        // var declaration: var name Type = value
-        if (self.checkIdent("var")) return self.parseVarDecl();
+        // var declaration: var name Type = value. A `const` was refused by
+        // refusedAfter and is read as a `var`.
+        if (self.checkIdent("var") or self.checkIdent("const")) return self.parseVarDecl();
 
         // Expression statement (including := short decl, assignments, calls)
         return self.parseExpressionStatement();
@@ -3015,14 +3093,6 @@ const Parser = struct {
             uop.* = .{ .op = .not, .operand = o, .location = op_loc };
             return .{ .unary_op = uop };
         }
-        if (self.current.kind == .tilde) {
-            // Go uses ^ for bitwise NOT, but ~ might appear in some contexts
-            const op_loc = self.tokenSourceLoc(self.bump());
-            const o = self.nestedParse(Expression, Parser.parseUnary) orelse return null;
-            const uop = self.allocator.create(UnaryOp) catch return null;
-            uop.* = .{ .op = .bitnot, .operand = o, .location = op_loc };
-            return .{ .unary_op = uop };
-        }
         if (self.current.kind == .caret) {
             // Go uses ^ as unary XOR (bitwise NOT)
             const op_loc = self.tokenSourceLoc(self.bump());
@@ -3234,9 +3304,8 @@ const Parser = struct {
                 if (std.mem.eql(u8, name, "true")) break :blk Expression{ .literal_bool = true };
                 if (std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
 
-                // Go nil -> treat as false for now
-                if (std.mem.eql(u8, name, "nil")) break :blk Expression{ .literal_bool = false };
-
+                // F-0775: `nil` is not a Rúnar value. It is an undefined name here,
+                // as in the other six tiers; it used to read as `false`.
                 break :blk Expression{ .identifier = goToCamelCase(self.allocator, name) };
             },
             else => blk: {

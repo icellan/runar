@@ -154,7 +154,12 @@
     {
       "job": "conformance",
       "check": "Conformance Tests",
-      "reason": "Runs nightly only (ci.yml `schedule`, plus manual workflow_dispatch), guarded by `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`, so it never reports on a pull request and cannot be a required status check. Moved off PRs by the maintainer's decision (2026-12-08): the job takes ~170 min. A regression it would catch reaches main and fails the next nightly run."
+      "reason": "Runs nightly only (ci.yml `schedule`, plus manual workflow_dispatch), guarded by `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`, so it never reports on a pull request and cannot be a required status check. Moved off PRs by the maintainer's decision (2026-12-08): the job takes hours. A regression it would catch reaches main and fails the next nightly run."
+    },
+    {
+      "job": "conformance-rejection",
+      "check": "Conformance — cross-tier rejection parity",
+      "reason": "Split out of the `conformance` job, which exceeded the 6-hour job limit, and nightly only for the same reason: it is guarded by the same `if:` (schedule and workflow_dispatch), so it never reports on a pull request and cannot be a required status check."
     },
     {
       "workflow": "dependency-audit.yml",

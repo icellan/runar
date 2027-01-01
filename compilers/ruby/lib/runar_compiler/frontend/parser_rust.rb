@@ -13,8 +13,8 @@
 #   - `pub fn` = public spending entry point, `fn` = private helper
 #   - `#[readonly]` attribute for readonly struct fields
 #   - `fn method_name(&self, param: Type) -> ReturnType { ... }`
-#   - `fn init(...) -> Self { Self { field: value } }` for property initializers
-#   - Type mapping: i64/i128 -> bigint, bool -> boolean, Vec<u8>/runar::ByteString -> ByteString
+#   - `fn init(&mut self) { self.field = value; }` for property initializers
+#   - Type mapping: i64/i128 -> bigint, bool -> boolean, runar::ByteString -> ByteString (`Vec<u8>` is refused)
 #   - `runar::assert(...)` -> assert(...)
 #   - `self.property` -> PropertyAccessExpr
 #   - snake_case -> camelCase conversion
@@ -217,9 +217,9 @@ module RunarCompiler
       # represent. A different Rust runtime type, the same Script primitive:
       # reaching for it must not change one emitted byte. R-RustBigint.
       "BigintBig" => "bigint",
-      "i64" => "bigint", "u64" => "bigint",
-      "i128" => "bigint", "u128" => "bigint",
-      "i256" => "bigint", "u256" => "bigint",
+      "i64" => "bigint",
+      "i128" => "bigint",
+      "i256" => "bigint",
       "bigint" => "bigint",
       "Bool" => "boolean", "bool" => "boolean", "boolean" => "boolean",
       "ByteString" => "ByteString",
@@ -614,7 +614,7 @@ module RunarCompiler
       def expect(kind)
         tok = advance
         if tok.kind != kind
-          add_error("line #{tok.line}: expected token kind #{kind}, got #{tok.kind} (#{tok.value.inspect})")
+          @errors << Frontend.expected_token(RustTokens, kind, tok, @file_name)
         end
         tok
       end
@@ -1089,7 +1089,12 @@ module RunarCompiler
         end
 
         if check(TOK_IDENT) || check(TOK_SELF)
+          type_loc = loc
           type_name = advance.value
+          if (unsigned = Frontend.unsigned_type_message(type_name))
+            @errors << Diagnostic.new(message: unsigned, severity: Severity::ERROR, loc: type_loc)
+            return PrimitiveType.new(name: "bigint")
+          end
           mapped = Frontend.map_rust_type(type_name)
           return Frontend.rust_parse_type_name(mapped)
         end
@@ -1233,7 +1238,7 @@ module RunarCompiler
             type: param_type
           )
 
-          match_tok(TOK_COMMA)
+          expect(TOK_COMMA) unless check(TOK_RPAREN)
         end
         expect(TOK_RPAREN)
 

@@ -33,7 +33,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, GO_GLUED_STATEMENTS, GO_LINE_BREAK, GO_LOCAL_CONST, GO_RETURN_LINE_BREAK, GO_VAR_GROUP, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { identifierCollisionMessage } from './snake-to-camel.js';
 import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
@@ -692,8 +692,41 @@ class GoParser extends ParserCore<GoToken> {
     }
   }
 
+  /**
+   * F-0717: refuse a line that starts by continuing the line above, and a
+   * statement on the line of the `}` before it. F-0793, F-0038: refuse `const`
+   * and `var (` inside a method.
+   */
+  private checkLineBreaks(): void {
+    const ends = ['ident', 'number', 'hexstring', 'string', 'true', 'false', ')', ']', '}'];
+    const goesOn = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '!=', '<', '<=', '>', '>=', '.', ',', '(', '[', '{', '=', ':=', '+=', '-=', '*=', '/=', '%=', '++', '--'];
+    let depth = 0;
+    const calls: boolean[] = []; // per open `(` or `[`: is it a call's, whose missing `,` parseArguments refuses
+    for (let i = 0; i < this.tokens.length; i++) {
+      const t = this.tokens[i]!;
+      const prev = this.tokens[i - 1];
+      if (t.type === '(' || t.type === '[') calls.push(t.type === '(' && prev?.type === 'ident');
+      const closes = (t.type === ')' || t.type === ']') && calls.pop() !== true && depth > 0;
+      if (prev !== undefined && t.line > prev.line && ends.includes(prev.type) && (goesOn.includes(t.type) || closes)) {
+        this.errors.push(makeDiagnostic(GO_LINE_BREAK, 'error', { file: this.file, line: t.line, column: t.column }));
+      }
+      const word = /^[a-z]+$/.test(t.type) && !['number', 'string', 'hexstring', 'backtick', 'eof'].includes(t.type);
+      const refused = prev?.type === 'return' && t.line > prev.line && !['}', ';', 'eof'].includes(t.type) ? GO_RETURN_LINE_BREAK
+        : depth > 0 && t.type === 'ident' && t.value === 'const' ? GO_LOCAL_CONST
+        : depth > 0 && prev?.type === 'var' && t.type === '(' ? GO_VAR_GROUP
+        : prev?.type === '}' && t.line === prev.line && word && t.type !== 'else' ? GO_GLUED_STATEMENTS
+        : undefined;
+      if (refused !== undefined) {
+        this.errors.push(makeDiagnostic(refused, 'error', { file: this.file, line: t.line, column: t.column }));
+      }
+      if (t.type === '{') depth++;
+      else if (t.type === '}') depth--;
+    }
+  }
+
   parse(): ParseResult {
     this.checkPackageScopePredeclared();
+    this.checkLineBreaks();
     // Skip `package contract`
     if (this.current().type === 'package') {
       this.advance();
@@ -1348,6 +1381,12 @@ class GoParser extends ParserCore<GoToken> {
    * statements of a block, never in a `for` header.
    */
   private skipStatementSeparators(): void {
+    const before = this.tokens[this.pos - 1];
+    const next = this.current();
+    if (before !== undefined && before.line === next.line && !['{', '}', ';'].includes(before.type)
+      && !['}', ';', 'eof'].includes(next.type)) {
+      this.errors.push(makeDiagnostic(GO_GLUED_STATEMENTS, 'error', this.loc()));
+    }
     while (this.current().type === ';') {
       const prev = this.tokens[this.pos - 1];
       const separates = prev !== undefined && prev.type !== '{' && prev.type !== ';' && prev.line === this.current().line;
@@ -1396,11 +1435,12 @@ class GoParser extends ParserCore<GoToken> {
       return this.parseForStatement();
     }
 
-    // var declaration: var name Type = expr
-    if (this.current().type === 'var') {
+    // var declaration: var name Type = expr, or var name = expr. A `const` was
+    // refused by checkLineBreaks and is read as a `var`.
+    if (this.current().type === 'var' || (this.current().type === 'ident' && this.current().value === 'const')) {
       this.advance();
       const varName = this.declareLocal(this.bindingName());
-      const varType = this.parseGoType();
+      const varType = this.current().type === '=' ? undefined : this.parseGoType();
       this.expect('=');
       const init = this.parseExpression();
       return {
@@ -1755,10 +1795,6 @@ class GoParser extends ParserCore<GoToken> {
     if (this.current().type === '-') {
       this.advance();
       return { kind: 'unary_expr', op: '-', operand: this.nest.nested(this.loc(), () => this.parseUnary()), sourceLocation: at };
-    }
-    if (this.current().type === '~') {
-      this.advance();
-      return { kind: 'unary_expr', op: '~', operand: this.nest.nested(this.loc(), () => this.parseUnary()), sourceLocation: at };
     }
     if (this.current().type === '^') {
       // Go uses ^ as bitwise NOT (complement) when used as unary prefix

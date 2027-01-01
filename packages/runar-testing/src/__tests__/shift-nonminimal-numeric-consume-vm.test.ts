@@ -55,13 +55,17 @@ describe('a shift result that is a non-minimal zero', () => {
     // `1 >> 1` -> [0x00]; OP_NUMEQUAL rejects the non-minimal operand.
     it(`>> producing [0x00] agrees between interpreter and Spend (${mode})`, () => {
       const r = run('(this.n >> 1n) === 0n', 1n, fold);
-      expect(r.interpreterAccepted).toBe(r.spendAccepted);
+      // Both abort: the consuming opcode refuses the non-minimal operand.
+      expect(r.spendAccepted).toBe(false);
+      expect(r.interpreterAccepted).toBe(false);
     });
 
     // `1 << 64` also leaves a length-preserved zero.
     it(`<< producing [0x00] agrees between interpreter and Spend (${mode})`, () => {
       const r = run('(this.n << 64n) === 0n', 1n, fold);
-      expect(r.interpreterAccepted).toBe(r.spendAccepted);
+      // Both abort: the consuming opcode refuses the non-minimal operand.
+      expect(r.spendAccepted).toBe(false);
+      expect(r.interpreterAccepted).toBe(false);
     });
 
     // Controls — a shift whose result is MINIMAL must keep working, so the fix
@@ -96,17 +100,23 @@ describe('a non-minimal shift result consumed by a UNARY op or numeric builtin',
 
     it(`bool() of a non-minimal shift agrees with Spend (${mode})`, () => {
       const r = run('bool(this.n >> 1n) === false', 1n, fold);
-      expect(r.interpreterAccepted).toBe(r.spendAccepted);
+      // Both abort: the consuming opcode refuses the non-minimal operand.
+      expect(r.spendAccepted).toBe(false);
+      expect(r.interpreterAccepted).toBe(false);
     });
 
     it(`! of a non-minimal shift agrees with Spend (${mode})`, () => {
       const r = run('!bool(this.n >> 1n)', 1n, fold);
-      expect(r.interpreterAccepted).toBe(r.spendAccepted);
+      // Both abort: the consuming opcode refuses the non-minimal operand.
+      expect(r.spendAccepted).toBe(false);
+      expect(r.interpreterAccepted).toBe(false);
     });
 
     it(`abs() of a non-minimal shift agrees with Spend (${mode})`, () => {
       const r = run('abs(this.n >> 1n) === 0n', 1n, fold);
-      expect(r.interpreterAccepted).toBe(r.spendAccepted);
+      // Both abort: the consuming opcode refuses the non-minimal operand.
+      expect(r.spendAccepted).toBe(false);
+      expect(r.interpreterAccepted).toBe(false);
     });
 
     // Control: the same builtins over a MINIMAL shift result must still work.

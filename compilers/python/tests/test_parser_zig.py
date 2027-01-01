@@ -899,7 +899,7 @@ pub const Test = struct {
         assert isinstance(val_decl.init, Identifier)
         assert val_decl.init.name == "a"
 
-    def test_shl_exact_builtin(self):
+    def test_shl_exact_builtin_is_refused(self):
         source = """\
 const runar = @import("runar");
 
@@ -919,11 +919,7 @@ pub const Test = struct {
 };
 """
         result = parse_source(source, "Test.runar.zig")
-        assert result.contract is not None
-        verify = next(m for m in result.contract.methods if m.name == "verify")
-        shifted = next(s for s in verify.body if isinstance(s, VariableDeclStmt) and s.name == "shifted")
-        assert isinstance(shifted.init, BinaryExpr)
-        assert shifted.init.op == "<<"
+        assert any("Unsupported Zig builtin '@shlExact'" in e.message for e in result.errors)
 
 
 # ---------------------------------------------------------------------------
@@ -1162,7 +1158,7 @@ pub const P2PKH = struct {
         assert result.contract is not None
         assert result.contract.name == "P2PKH"
 
-    def test_block_comment_skipped(self):
+    def test_block_comment_refused(self):
         source = """\
 const runar = @import("runar");
 
@@ -1182,8 +1178,8 @@ pub const P2PKH = struct {
 };
 """
         result = parse_source(source, "P2PKH.runar.zig")
-        assert len(result.errors) == 0
-        assert result.contract is not None
+        # F-0717: Zig has no block comments.
+        assert "Zig has no block comments: use // on each line" in [e.message for e in result.errors]
 
 
 # ---------------------------------------------------------------------------

@@ -44,7 +44,7 @@ class R189PrivateCallArityTest < Minitest::Test
       }
 
       public go(x: bigint, y: bigint) {
-        min(x, y);
+        const r = min(x, y);
       }
     }
   TS
@@ -66,7 +66,7 @@ class R189PrivateCallArityTest < Minitest::Test
       }
 
       public go(x: bigint, y: bigint) {
-        min(x, y);
+        const r = min(x, y);
       }
     }
   TS

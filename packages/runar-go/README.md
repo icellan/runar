@@ -171,7 +171,7 @@ func (c *Counter) Decrement() {
 
 ## 5. Compiling
 
-The Go compiler lives in `compilers/go`. The Go SDK exposes a thin **frontend wrapper** that runs `parse → validate → typecheck` against a `.runar.go` source file — useful in unit tests to catch contract-level errors before deployment:
+The Go compiler lives in `compilers/go`. The Go SDK exposes a thin **frontend wrapper** that runs `parse → validate → typecheck → expand fixed arrays → ANF lowering` against a `.runar.go` source file — useful in unit tests to catch contract-level errors before deployment:
 
 ```go
 import runar "github.com/icellan/runar/packages/runar-go"
@@ -185,7 +185,7 @@ func TestCounter_Compile(t *testing.T) {
 
 The test package also needs `func TestMain(m *testing.M) { runar.TestMain(m) }`; `CompileCheck` returns an error without it. See [Off-chain testing](#111-off-chain-testing).
 
-`CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, call `compiler.CompileFromSource(path)` from [`compilers/go/compiler`](../../compilers/go/compiler), which runs the whole pipeline (parse, validate, typecheck, fixed-array expansion, ANF lowering, constant folding, stack lowering, emit). It returns the compiler's own `*compiler.Artifact`; serialize it with `compiler.ArtifactToJSON` and unmarshal into `runar.RunarArtifact` to hand it to the SDK, as [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) does. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
+`CompileCheck` only verifies the contract is **valid Rúnar**: it stops after ANF lowering, so the few refusals of stack lowering (a stack deeper than the limit, for example) only show in a full compile. To produce a `RunarArtifact` for deployment, call `compiler.CompileFromSource(path)` from [`compilers/go/compiler`](../../compilers/go/compiler), which runs the whole pipeline (parse, validate, typecheck, fixed-array expansion, ANF lowering, constant folding, stack lowering, emit). It returns the compiler's own `*compiler.Artifact`; serialize it with `compiler.ArtifactToJSON` and unmarshal into `runar.RunarArtifact` to hand it to the SDK, as [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) does. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
 
 ---
 
@@ -268,6 +268,7 @@ Important details:
 - `PrepareCall` already signs the **funding** P2PKH inputs and the **additional contract inputs** (when present) using the provided signer. Only the primary contract input's `Sig` parameters are left as 72-byte placeholders — those are the slots in `prepared.SigIndices`.
 - `Sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(Preimage)` only when the method's covenant preimage is itself ALL|FORKID and the method checks the `Sig` against the same part of the locking script as the preimage. A stateless method that calls `checkSig` before `checkPreimage` checks it against the whole script. The compiler records the part for each param in the artifact's `scriptCodeParams`, and the SDK signs that part; a call is refused before anything is built when every path through the method checks two SDK-signed `Sig` params against different parts. When only some paths do (signatures in different branches, some of them passed by the caller), `Call` signs each `Sig` over its own part, and `Sighash` covers the part that the remaining paths need. When those need different parts, it is the digest over the part after the `OP_CODESEPARATOR`, because one value cannot serve both and the SDK does not know the branch. When the part depends on which branch runs, the compiler records nothing for the method, and the SDK behaves as it does for an artifact without the field. An artifact without the field (compiled before it existed) behaves as it did before, so recompile it if a spend is rejected. A stateless `Sig` method without `checkPreimage` has an empty `Preimage` but still gets a `Sighash` (over the full locking script). `Sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage and the artifact has no `scriptCodeParams`: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign `Sighash` **directly**, with no further hashing.
 - `PreparedCall` has no `OpPushTxSig` field: post-BUG-100 the OP_PUSH_TX signature over the preimage is derived ON-CHAIN (against the well-known `k=1` generator-point key), so there is no spender-supplied signature to inspect.
+- Each value of the `signatures` map is hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`). `FinalizeCall` refuses any other value before the broadcast, and `prepared` can be finalized again.
 - `FinalizeCall` re-injects the real signatures, broadcasts, and returns the same `(txid, *TransactionData, error)` tuple as `Call`.
 
 ### 7.3. BRC-100 wallet signing (`WalletProvider` + `WalletSigner`)
@@ -913,7 +914,7 @@ Returns `value` clamped to `[lo, hi]`. [runar.go](runar.go).
 func CompileCheck(contractFile string) error
 ```
 
-Run the Rúnar frontend (parse → validate → typecheck) on a contract source file. Auto-dispatches on extension across all nine `.runar.{ts,sol,move,go,rs,py,zig,rb,java}` formats. Returns `error` on any frontend failure with a colon-joined list of issues. [compile_check.go](compile_check.go).
+Run the Rúnar compiler up to ANF lowering (parse → validate → typecheck → expand fixed arrays → ANF lowering) on a contract source file. Auto-dispatches on extension across all nine `.runar.{ts,sol,move,go,rs,py,zig,rb,java}` formats. Returns `error` on any frontend failure with a colon-joined list of issues. [compile_check.go](compile_check.go).
 
 `CompileCheck` has no vk.json. A method that calls `AssertGroth16WitnessAssistedWithMSM` and needs `pinnedPublicInputs` in the vk.json to bind its statement is therefore refused here ("does not bind the proved statement"), even though the compiler accepts it with `--groth16-wa-vk` / `CompileOptions.Groth16WAVKey`. Check such a contract with `CompileCheckWithGroth16VK`.
 
@@ -1099,7 +1100,7 @@ func ExtractSequence(p SigHashPreimage) int64
 func ExtractVersion(p SigHashPreimage) int64
 ```
 
-Test-mode preimage accessors. They ignore the preimage and return fixed mock values (`ExtractAmount` 10000, `ExtractVersion` 1, `ExtractLocktime` 0, `ExtractSequence` 0xfffffffe, `ExtractOutpoint` 36 zero bytes, `ExtractScriptCode` and `ExtractPrevOutputScript` empty, and fixed hashes for `ExtractHashPrevouts` / `ExtractHashSequence`), with one exception: `ExtractOutputHash` reads the 32-byte hashOutputs field from the end of the preimage you pass, and returns 32 zero bytes when the preimage is shorter than 40 bytes. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
+Test-mode preimage accessors. They ignore the preimage and return placeholder values, not those of a real transaction (`ExtractAmount` 10000, `ExtractVersion` 1, `ExtractLocktime` 0 or what `SetMockLocktime` set, `ExtractSequence` 0xfffffffe or what `SetMockSequence` set, `ExtractOutpoint` 36 zero bytes, `ExtractScriptCode` empty, and fixed hashes for `ExtractHashPrevouts` / `ExtractHashSequence`), with one exception: `ExtractOutputHash` reads the 32-byte hashOutputs field from the end of the preimage you pass, and returns 32 zero bytes when the preimage is shorter than 40 bytes. `ExtractPrevOutputScript` returns the script set with `SetMockPrevOutputScript` and panics when it does not hash to the expected value. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
 
 #### `ExtractConstructorArgs`
 

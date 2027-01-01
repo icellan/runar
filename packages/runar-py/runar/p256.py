@@ -11,6 +11,8 @@ This matches the Point convention used for secp256k1.
 import hashlib
 import secrets
 
+from runar._nist_point import PointOps
+
 # P-256 curve parameters (NIST FIPS 186-4)
 _P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 _N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
@@ -137,3 +139,13 @@ def p256_sign(msg: bytes, sk: int) -> bytes:
             continue
         sig = r.to_bytes(32, 'big') + s.to_bytes(32, 'big')
         return sig
+
+
+# The point builtins (p256Add, p256Mul, ...) a contract calls.
+_OPS = PointOps("p256", 32, _P, _B, (_GX, _GY), _point_add, _point_mul)
+p256_add = _OPS.add
+p256_mul = _OPS.mul
+p256_mul_gen = _OPS.mul_gen
+p256_negate = _OPS.negate
+p256_on_curve = _OPS.on_curve
+p256_encode_compressed = _OPS.encode_compressed

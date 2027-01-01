@@ -1601,4 +1601,13 @@ RSpec.describe 'Runar::SDK::ANFInterpreter' do
       end
     end
   end
+
+  it 'does not read a property for a missing argument of the same name' do
+    anf = JSON.parse(File.read(File.expand_path(
+      '../../../../conformance/anf-interpreter/programs/param-named-like-state.anf.json', __dir__
+    )))
+    state = mod.compute_new_state(anf, 'add', { 'count' => 10 }, {}, constructor_args: [10])
+    # (10 + 0 + 0) * 10 + 0, as in the Python SDK.
+    expect(state['count']).to eq(100)
+  end
 end

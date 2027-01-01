@@ -73,6 +73,10 @@ const cases = [_]Case{
     .{ .arg = "safediv-min", .expected = "minInt(i64) / -1 does not fit i64" },
     .{ .arg = "divmod-min", .expected = "minInt(i64) / -1 does not fit i64" },
     .{ .arg = "muldiv-min", .expected = "minInt(i64) / -1 does not fit i64" },
+    .{ .arg = "merkle-depth", .expected = "merkleRootSha256: depth must be between 1 and 64, got 65" },
+    .{ .arg = "merkle-index", .expected = "merkleRootSha256: index 4 is outside [0, 2^2)" },
+    .{ .arg = "merkle-negative-index", .expected = "merkleRootHash256: index -1 is outside [0, 2^2)" },
+    .{ .arg = "merkle-proof", .expected = "merkleRootHash256: proof is 65 bytes, expected exactly 64 (32 * depth)" },
     .{ .arg = "num2bin-size", .expected = "num2bin: size is negative" },
 };
 

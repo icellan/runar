@@ -36,9 +36,9 @@
 //! - `runar.builtin(...)` — strips `runar.` prefix
 //! - `==`/`!=` -> StrictEq/StrictNe
 //! - `and`/`or` -> And/Or
-//! - `@divTrunc(a,b)` -> `/`, `@mod(a,b)` -> `%`
-//! - `@shlExact(a,b)` -> `<<`, `@shrExact(a,b)` -> `>>`
-//! - `@intCast(e)`, `@truncate(e)`, `@as(T, e)` -> inner expression
+//! - `@divTrunc(a,b)` -> `/`, `@mod(a,b)` -> `((a % b) + b) % b`
+//! - `@intCast(e)`, `@as(T, e)` -> inner expression
+//! - any other `@builtin` is refused (F-0548)
 //! - `while (cond) : (update) { body }` -> ForStatement
 //! - `.{ ... }` -> ArrayLiteral
 //! - Compound assignment desugaring (`+=`, `-=`, etc.)
@@ -49,7 +49,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, host_precedence_message, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
+use super::diagnostic::{char_index_positions, host_precedence_message, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_BLOCK_COMMENT, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
@@ -137,7 +137,6 @@ fn zig_bare_string_literal_message(lit: &str) -> String {
 fn map_zig_type(name: &str) -> &str {
     match name {
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => "bigint",
-        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => "bigint",
         "comptime_int" => "bigint",
         "Bigint" | "BigintBig" => "bigint",
         "bool" => "boolean",
@@ -340,8 +339,9 @@ fn tokenize(
             continue;
         }
 
-        // Block comment: /* ... */
+        // F-0717: Zig has no block comments. Skipped after the error.
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
+            errors.push(lex_error_at_index(ZIG_BLOCK_COMMENT, file, &chars, pos));
             pos += 2;
             while pos + 1 < chars.len() {
                 if chars[pos] == '*' && chars[pos + 1] == '/' {
@@ -532,6 +532,9 @@ struct ZigParser<'a> {
     /// N-448: token indexes of string literals whose bare use is legal (the
     /// argument of `runar.hexToBytes`, the body of `runar.asm`).
     bare_literal_ok: HashSet<usize>,
+    /// F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+    /// which must hold neither.
+    call_count: usize,
 }
 
 impl<'a> ZigParser<'a> {
@@ -554,6 +557,7 @@ impl<'a> ZigParser<'a> {
             stateful_context_names: HashSet::new(),
             nest: NestingCounter::new(),
             bare_literal_ok: HashSet::new(),
+            call_count: 0,
         }
     }
 
@@ -1018,7 +1022,12 @@ impl<'a> ZigParser<'a> {
 
         // Plain identifier type
         if matches!(self.peek(), Token::Ident(_)) {
+            let l = self.loc();
             let name = self.expect_ident();
+            if let Some(msg) = super::diagnostic::unsigned_type_message(&name) {
+                self.errors.push(format!("{}:{}:{}: {}", l.file, l.line, l.column, msg));
+                return (TypeNode::Primitive(PrimitiveTypeName::Bigint), false, false);
+            }
             let mapped = map_zig_type(&name);
             return (make_type_node(mapped), false, false);
         }
@@ -1457,7 +1466,7 @@ impl<'a> ZigParser<'a> {
             self.advance(); // _
             self.advance(); // =
             let expression = self.parse_expression();
-            self.match_tok(&Token::Semicolon);
+            self.expect(&Token::Semicolon);
             if matches!(expression, Expression::Identifier { .. }) {
                 return None;
             }
@@ -1488,7 +1497,7 @@ impl<'a> ZigParser<'a> {
         if *self.peek() == Token::Eq {
             self.advance();
             let value = self.parse_expression();
-            self.match_tok(&Token::Semicolon);
+            self.expect(&Token::Semicolon);
             return Some(Statement::Assignment {
                 target,
                 value,
@@ -1499,7 +1508,7 @@ impl<'a> ZigParser<'a> {
         // Compound assignment: +=, -=, *=, /=, %=
         if let Some(bin_op) = self.parse_compound_op() {
             let rhs = self.parse_expression();
-            self.match_tok(&Token::Semicolon);
+            self.expect(&Token::Semicolon);
             return Some(Statement::Assignment {
                 target: target.clone(),
                 value: Expression::BinaryExpr {
@@ -1513,7 +1522,7 @@ impl<'a> ZigParser<'a> {
             });
         }
 
-        self.match_tok(&Token::Semicolon);
+        self.expect(&Token::Semicolon);
         Some(Statement::ExpressionStatement {
             expression: target,
             source_location: self.loc(),
@@ -1530,7 +1539,7 @@ impl<'a> ZigParser<'a> {
         } else {
             None
         };
-        self.match_tok(&Token::Semicolon);
+        self.expect(&Token::Semicolon);
         Statement::ReturnStatement {
             value,
             source_location: self.loc(),
@@ -1589,7 +1598,7 @@ impl<'a> ZigParser<'a> {
 
         self.expect(&Token::Eq);
         let init = self.parse_expression();
-        self.match_tok(&Token::Semicolon);
+        self.expect(&Token::Semicolon);
 
         Statement::VariableDecl {
             name,
@@ -2218,7 +2227,7 @@ impl<'a> ZigParser<'a> {
             return Expression::ArrayLiteral { elements };
         }
 
-        // @builtin: @divTrunc, @mod, @shlExact, @shrExact, @intCast, @truncate, @as, etc.
+        // @builtin: @divTrunc, @mod, @intCast, @as, etc.
         if *self.peek() == Token::At {
             self.advance(); // @
             let builtin_name = self.expect_ident();
@@ -2306,29 +2315,38 @@ impl<'a> ZigParser<'a> {
     fn parse_at_builtin(&mut self, name: &str) -> Expression {
         match name {
             // Binary operator builtins
-            "divTrunc" | "mod" | "shlExact" | "shrExact" => {
+            "divTrunc" | "mod" => {
                 self.expect(&Token::LParen);
                 let left = self.parse_expression();
                 self.expect(&Token::Comma);
+                let calls_before = self.call_count;
                 let right = self.parse_expression();
                 self.expect(&Token::RParen);
-                let op = match name {
-                    "divTrunc" => BinaryOp::Div,
-                    "mod" => BinaryOp::Mod,
-                    "shlExact" => BinaryOp::Shl,
-                    "shrExact" => BinaryOp::Shr,
-                    _ => unreachable!(),
-                };
-                Expression::BinaryExpr {
+                let binary = |op, left, right| Expression::BinaryExpr {
                     operand_type: Default::default(),
                     op,
                     left: Box::new(left),
                     right: Box::new(right),
                     source_location: None,
+                };
+                if name == "divTrunc" {
+                    return binary(BinaryOp::Div, left, right);
                 }
+                // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that
+                // of the dividend. ((a % b) + b) % b is @mod(a, b) for either
+                // sign of b.
+                if self.call_count != calls_before {
+                    self.errors.push("the divisor of @mod must not contain a call or another @mod: assign it to a const first".to_string());
+                    // The divisor is not repeated: refused @mods nested in it
+                    // would grow the tree exponentially.
+                    return binary(BinaryOp::Mod, left, right);
+                }
+                self.call_count += 1;
+                let sum = binary(BinaryOp::Add, binary(BinaryOp::Mod, left, right.clone()), right.clone());
+                binary(BinaryOp::Mod, sum, right)
             }
             // Cast builtins: return inner expression
-            "intCast" | "truncate" => {
+            "intCast" => {
                 self.expect(&Token::LParen);
                 let inner = self.parse_expression();
                 self.expect(&Token::RParen);
@@ -2353,14 +2371,9 @@ impl<'a> ZigParser<'a> {
                     source_location: None,
                 }
             }
-            // @embedFile -> return arg
-            "embedFile" => {
-                self.expect(&Token::LParen);
-                let arg = self.parse_expression();
-                self.expect(&Token::RParen);
-                arg
-            }
-            // Unknown @builtin
+            // Unknown @builtin. F-0548: @truncate drops high bits and
+            // @shlExact / @shrExact trap on lost bits; the script would do
+            // neither, so they are refused here with the rest.
             _ => {
                 if *self.peek() == Token::LParen {
                     self.advance(); // (
@@ -2470,6 +2483,7 @@ impl<'a> ZigParser<'a> {
                     }
                     let arg_refs: Vec<&Expression> = args.iter().collect();
                     if !self.grow(&mut dt, &expr, &arg_refs) { break; }
+                    self.call_count += 1;
                     expr = Expression::CallExpr {
                         callee: Box::new(expr),
                         args,
@@ -2856,7 +2870,7 @@ mod tests {
     #[test]
     fn test_type_mapping() {
         assert_eq!(map_zig_type("i64"), "bigint");
-        assert_eq!(map_zig_type("u32"), "bigint");
+        assert_eq!(map_zig_type("i32"), "bigint");
         assert_eq!(map_zig_type("bool"), "boolean");
         assert_eq!(map_zig_type("void"), "void");
         assert_eq!(map_zig_type("Addr"), "Addr");

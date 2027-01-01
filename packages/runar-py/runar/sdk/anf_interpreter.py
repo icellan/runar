@@ -99,11 +99,16 @@ class OnChainCryptoContext:
 
     Construct with either a 64-character hex string (with or without ``0x``
     prefix) or a 32-byte ``bytes`` / ``bytearray`` value.
+
+    ``artifact`` is the :class:`RunarArtifact` the ANF belongs to. It is needed
+    when the method calls ``checkPreimage``, as every stateful method does: with
+    the constructor args it gives the script the preimage must carry. Without
+    it such a call is refused.
     """
 
-    __slots__ = ("sighash",)
+    __slots__ = ("sighash", "artifact")
 
-    def __init__(self, sighash: Union[str, bytes, bytearray]) -> None:
+    def __init__(self, sighash: Union[str, bytes, bytearray], artifact: Any = None) -> None:
         if isinstance(sighash, str):
             s = sighash[2:] if sighash.startswith("0x") or sighash.startswith("0X") else sighash
             try:
@@ -125,6 +130,7 @@ class OnChainCryptoContext:
                 f"got {len(b)}"
             )
         self.sighash: bytes = b
+        self.artifact = artifact
 
 
 class OnChainUnverifiableError(AssertionFailureError):
@@ -195,33 +201,176 @@ def _extract_from_preimage(func: str, preimage_val: Any) -> Any:
     return field.hex()
 
 
+def _script_code_script(script_code: bytes) -> Optional[bytes]:
+    """The script in a ``scriptCode``, or ``None`` when its CompactSize length
+    is wrong."""
+    first = script_code[0] if script_code else 0
+    size = {0xfd: 2, 0xfe: 4, 0xff: 8}.get(first, 0)
+    script = script_code[1 + size:]
+    length = int.from_bytes(script_code[1:1 + size], 'little') if size else first
+    return script if length == len(script) else None
+
+
+def _state_section(script_code: bytes) -> Optional[bytes]:
+    """The bytes after the OP_RETURN that separates code from state, or ``None``."""
+    from runar.sdk.state import find_last_op_return
+
+    script = _script_code_script(script_code)
+    if script is None:
+        return None
+    at = find_last_op_return(script.hex())
+    return None if at < 0 else script[at // 2 + 1:]
+
+
 def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
-                          strict: '_StrictCtx', binding_name: str) -> None:
-    """Refuse unless the preimage's scriptCode ends with the serialization of
-    the mutable properties the interpreter is running with."""
+                          strict: '_StrictCtx', binding_name: str) -> bytes:
+    """Refuse unless the state section of the preimage's scriptCode is the
+    serialization of the mutable properties the interpreter is running with.
+    The whole section is compared: with a variable-length field, another
+    state's bytes can end with the caller's. Returns the section."""
     from runar.sdk.state import serialize_state
     from runar.sdk.types import StateField
 
-    pre = _to_byte_array(preimage_val)
-    if pre is None:
-        raise ValueError('deserialize_state: on-chain mode needs the preimage as hex or bytes')
-    script_code = _preimage_slice('extractScriptCode', pre)
+    script_code = _preimage_slice('extractScriptCode', _to_byte_array(preimage_val))
     fields = [
         StateField(name=p['name'], type=p['type'], index=i)
         for i, p in enumerate(anf.get('properties', []))
         if not p.get('readonly', False)
     ]
     try:
-        tail = bytes.fromhex(serialize_state(fields, {f.name: env.get(f.name) for f in fields}))
+        state = bytes.fromhex(serialize_state(fields, {f.name: env.get(f.name) for f in fields}))
     except (ValueError, TypeError) as exc:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name, f'the current state cannot be serialized: {exc}',
         ) from exc
-    if not script_code.endswith(tail):
+    if _state_section(script_code) != state:
         raise OnChainUnverifiableError(
             strict.method_name, binding_name,
             "the preimage's scriptCode does not carry the state the call runs with",
         )
+    return state
+
+
+def _check_preimage_script(preimage_val: Any, state: Optional[bytes], constructor_args: list,
+                           strict: '_StrictCtx', binding_name: str) -> None:
+    """Refuse unless the preimage's scriptCode is the script of the artifact
+    with ``constructor_args`` and ``state``, from after the OP_CODESEPARATOR the
+    method checks its preimage at. An inscription in it is data, not code: it is
+    taken over."""
+    from runar.sdk.contract import RunarContract
+    from runar.sdk.ordinals import parse_inscription_envelope
+
+    script = _script_code_script(_preimage_slice('extractScriptCode', _to_byte_array(preimage_val)))
+    artifact = strict.real_crypto.artifact
+    if artifact is None:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            "the artifact is needed to compare the preimage's scriptCode with the contract's script",
+        )
+    try:
+        contract = RunarContract(artifact, constructor_args)
+        inscription = parse_inscription_envelope((script or b'').hex())
+        if inscription is not None:
+            contract.with_inscription(inscription)
+        tail = '' if state is None else '6a' + state.hex()
+        expected = bytes.fromhex(contract._preimage_script(strict.method_name, binding_name, tail))
+    except Exception as exc:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, f"the contract's script cannot be built: {exc}",
+        ) from exc
+    if script != expected:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, "the preimage's scriptCode is not the script of this contract",
+        )
+
+
+class _BoundPreimage(bytes):
+    """The ``script_bytes`` entry of a preimage argument that ``_bind_preimage``
+    has checked. It is a ByteString, never a script number."""
+
+
+def _param_slot(anf: Optional[dict], name: str) -> str:
+    """The ``env`` / ``script_bytes`` key of parameter ``name``. A property and a
+    parameter of one name are two values on chain, so the parameter gets a key of
+    its own: ``load_param`` and ``load_prop`` must not read each other's value."""
+    if any(p['name'] == name for p in (anf or {}).get('properties', [])):
+        return f'{name}@param'
+    return name
+
+
+def _bind_preimage(strict: '_StrictCtx', method: dict, anf: dict, env: Dict[str, Any],
+                   constructor_args: list, script_bytes: Dict[str, bytes]) -> None:
+    """Refuse unless the scriptCode of every SigHashPreimage argument whose
+    hash256 is the sighash is this contract's: the state of the call, and the
+    code the artifact and ``constructor_args`` give, from where the method checks
+    that argument. Each one gets an entry in ``script_bytes``, which follows the
+    value through aliases, branches and helpers."""
+    for param in method.get('params', []):
+        name = param['name']
+        slot = _param_slot(anf, name)
+        if param.get('type') != 'SigHashPreimage' or not _verify_preimage(env.get(slot), strict.real_crypto.sighash):
+            continue
+        has_state = any(not p.get('readonly', False) for p in anf.get('properties', []))
+        state = _check_preimage_state(env[slot], anf, env, strict, name) if has_state else None
+        _check_preimage_script(env[slot], state, constructor_args, strict, name)
+        strict.preimage = _to_byte_array(env[slot])
+        script_bytes[slot] = _BoundPreimage(strict.preimage)
+
+
+_OTHER_DIGEST = (
+    'a signature covers another digest than the supplied sighash: '
+    'it is checked at another point of the script than the preimage, or has another sighash type'
+)
+
+
+def _check_signature_digest(sigs: Any, strict: '_StrictCtx', binding_name: str) -> None:
+    """On chain each check hashes the transaction with the script from the last
+    OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode has
+    one digest: that of the preimage, where the method checks it. Refuse a
+    non-empty signature that has another one, before that check or of another type.
+    Without a preimage the type is unknown and is not checked."""
+    for sig in sigs if isinstance(sigs, list) else [sigs]:
+        sig_bytes = _to_byte_array(sig)
+        if not sig_bytes:
+            continue
+        strict.signed = True
+        if strict.preimage is not None and not (
+            strict.preimage_checked and _has_sighash_type(strict.preimage, sig_bytes[-1])
+        ):
+            raise OnChainUnverifiableError(strict.method_name, binding_name, _OTHER_DIGEST)
+
+
+def _has_sighash_type(preimage: Any, sighash_type: int) -> bool:
+    """The last four bytes of a BIP-143 preimage are its sighash type, little-endian."""
+    return bytes(preimage[-4:]) == bytes([sighash_type, 0, 0, 0])
+
+
+def _check_bound_preimage(preimage_val: Any, bound: bool, strict: '_StrictCtx', binding_name: str,
+                          sighash_type: int = 0x41, binding_variant: Optional[str] = None) -> bool:
+    """``checkPreimage`` on chain: ``False`` when the hash differs, or the sighash
+    type is not the one the script appends to its signature. ``bound``: the
+    operand is an argument that ``_bind_preimage`` compared with the contract's
+    script. Equal bytes from elsewhere are not enough: this check may cover
+    another part of it."""
+    if strict.signed:
+        raise OnChainUnverifiableError(strict.method_name, binding_name, _OTHER_DIGEST)
+    if not _verify_preimage(preimage_val, strict.real_crypto.sighash):
+        return False
+    if not bound:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            'the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked',
+        )
+    raw = _to_byte_array(preimage_val)
+    if not _has_sighash_type(raw, sighash_type):
+        return False
+    if binding_variant == 'all' and int.from_bytes(bytes(raw[:4]), 'little', signed=True) <= 1:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            'the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1',
+        )
+    strict.preimage_checked = True
+    return True
 
 
 class _StrictCtx:
@@ -234,7 +383,9 @@ class _StrictCtx:
     authoritative mode used by :func:`execute_on_chain_authoritative`).
     """
 
-    __slots__ = ("method_name", "real_crypto", "mocked_prologue_asserts")
+    __slots__ = (
+        "method_name", "real_crypto", "mocked_prologue_asserts", "preimage", "preimage_checked", "signed",
+    )
 
     def __init__(
         self,
@@ -252,6 +403,13 @@ class _StrictCtx:
         # for ``execute_on_chain_authoritative``, which keeps enforcing
         # both for real.
         self.mocked_prologue_asserts: set = set()
+        # The argument whose hash256 is the sighash, once ``_bind_preimage``
+        # has checked its scriptCode.
+        self.preimage: Optional[bytes] = None
+        # A ``checkPreimage`` of that argument has passed in this run.
+        self.preimage_checked = False
+        # A non-empty signature has been checked in this run.
+        self.signed = False
 
 
 def _detect_auto_injected_prologue_asserts(body: List[dict]) -> set:
@@ -494,6 +652,12 @@ def execute_on_chain_authoritative(
 
     Raises :class:`AssertionFailureError` when any ``assert(...)`` (including
     the implicit one wrapping a failed crypto built-in) fires.
+
+    F-0227: pass the BIP-143 preimage as the ``txPreimage`` argument, as hex or
+    bytes. The state in its scriptCode must be ``current_state``, and the code
+    in it must be that of ``ctx.artifact`` with ``constructor_args``, from after
+    the OP_CODESEPARATOR the method checks the preimage at; anything else raises
+    :class:`OnChainUnverifiableError`.
 
     The ``ctx`` parameter is mandatory and carries the sighash, so it is
     impossible to call this entry point accidentally without supplying the
@@ -761,7 +925,13 @@ def _run_method(
             ci += 1
     for prop in anf.get('properties', []):
         name = prop['name']
-        if name in current_state:
+        # A readonly property is part of the script, so on chain the state cannot
+        # set it: its initial value or constructor arg wins.
+        fixed = (
+            strict is not None and strict.real_crypto is not None and prop.get('readonly', False)
+            and (prop.get('initialValue') is not None or ctor_idx.get(name, 0) < len(constructor_args))
+        )
+        if name in current_state and not fixed:
             env[name] = current_state[name]
         elif prop.get('initialValue') is not None:
             # F-0290: an integer is written as "<n>n", as in load_const below.
@@ -796,7 +966,7 @@ def _run_method(
         if pname in implicit_params and not caller_bound:
             continue
         if pname in args:
-            env[pname] = args[pname]
+            env[_param_slot(anf, pname)] = args[pname]
         elif pname.endswith('@local') and pname[: -len('@local')] in args:
             # N-360: a property-named public param the method reassigns is
             # bound in the ANF under its ``<name>@local`` slot; the caller's
@@ -816,17 +986,20 @@ def _run_method(
     # both prologue asserts for real, unchanged). Each _StrictCtx is
     # freshly constructed per top-level call (execute_strict et al.), so
     # mutating it here is safe.
+    script_bytes: Dict[str, bytes] = {}
     if strict is not None and strict.real_crypto is None:
         strict.mocked_prologue_asserts = _detect_auto_injected_prologue_asserts(
             method.get('body', []),
         )
+    elif strict is not None:
+        _bind_preimage(strict, method, anf, env, constructor_args, script_bytes)
 
     # Walk bindings. In strict mode an AssertionFailureError raised from any
     # nested if/loop/private-method call propagates up out of this function
     # to the caller — there is no special unwind logic needed in Python.
     _eval_bindings(
         method.get('body', []), env, state_delta, data_outputs, raw_outputs,
-        anf, strict, intent, state_outputs, ordered_outputs=ordered_outputs,
+        anf, strict, intent, state_outputs, script_bytes=script_bytes, ordered_outputs=ordered_outputs,
     )
 
     return {**current_state, **state_delta}, data_outputs, raw_outputs
@@ -873,6 +1046,9 @@ def _eval_bindings(
             ordered_outputs=ordered_outputs,
         )
         env[binding['name']] = val
+        # A ByteString that an operation makes is not the argument whose name it takes.
+        if isinstance(val, str) and binding['value'].get('kind') in ('call', 'bin_op', 'unary_op'):
+            script_bytes.pop(binding['name'], None)
         # Track lineage through ``computeStateOutput`` -- the synthetic call
         # the compiler inserts when lowering stateful-contract state
         # outputs. Any binding that consumes a continuation-tainted ref is
@@ -996,8 +1172,9 @@ def _eval_value(
         # item, so its raw bytes (seeded under the param name by
         # ``_eval_method_call``) follow the load. A public method's params have
         # no entry: this clears.
-        _alias_script_bytes(script_bytes, pname, binding_name)
-        return env.get(pname)
+        slot = _param_slot(anf, pname)
+        _alias_script_bytes(script_bytes, slot, binding_name)
+        return env.get(slot)
 
     if kind == 'load_prop':
         # F-0488: the property slot keeps the exact bytes update_prop left there.
@@ -1117,9 +1294,9 @@ def _eval_value(
         # `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its operands
         # through. Only a NUMERIC byte-op result ever carries threaded bytes,
         # and a bigint argument is exactly what those builtins decode with
-        # fRequireMinimal on chain -- a ByteString argument can never carry an
-        # entry here, so gating every argument costs nothing and cannot miss a
-        # builtin.
+        # fRequireMinimal on chain -- the only ByteString with an entry here is
+        # the bound preimage, which the gate skips, so gating every argument
+        # costs nothing and cannot miss a builtin.
         # `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
         if value.get('func') != 'pack':
             for arg_ref in value.get('args', []):
@@ -1138,6 +1315,13 @@ def _eval_value(
                 raise AssertionFailureError(strict.method_name, binding_name)
             return None
         real_crypto = strict.real_crypto if strict is not None else None
+        if real_crypto is not None and value.get('func') == 'checkPreimage':
+            return _check_bound_preimage(
+                call_args[0] if call_args else None, bool(call_args) and value['args'][0] in script_bytes,
+                strict, binding_name,
+            )
+        if real_crypto is not None and value.get('func') in ('checkSig', 'checkMultiSig'):
+            _check_signature_digest(call_args[0] if call_args else None, strict, binding_name)
         return _eval_call(
             value['func'], call_args, real_crypto=real_crypto, intent=intent,
         )
@@ -1318,19 +1502,20 @@ def _eval_value(
     # mode; only ``execute_on_chain_authoritative`` performs real
     # verification.
     if kind == 'check_preimage':
-        real_crypto = strict.real_crypto if strict is not None else None
-        if real_crypto is None:
+        if strict is None or strict.real_crypto is None:
             return True
-        pre_ref = value.get('preimage', '')
-        return _verify_preimage(env.get(pre_ref), real_crypto.sighash)
-    if kind == 'deserialize_state' and strict is not None and strict.real_crypto is not None:
-        # F-0227 round 2: the script reads the contract's state from the
-        # preimage's scriptCode; the interpreter reads it from current_state.
-        # Refuse unless the two agree byte for byte.
-        _check_preimage_state(env.get(value.get('preimage', '')), anf, env, strict, binding_name)
-        return None
+        ref = value.get('preimage', '')
+        return _check_bound_preimage(
+            env.get(ref), ref in script_bytes, strict, binding_name,
+            value.get('sighashFlag', 0x41), value.get('bindingVariant'),
+        )
+    # ``_bind_preimage`` has compared the state in the preimage with current_state.
     if kind in ('deserialize_state', 'get_state_script'):
         return None
+    if kind == 'raw_script' and strict is not None and strict.real_crypto is not None:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, 'an asm() span of the method cannot be checked off-chain',
+        )
     # N-259: the element values, in order. Its only consumer is
     # ``checkMultiSig``, which lenient mode mocks to ``True`` and on-chain mode
     # verifies over these lists; returning ``None`` made on-chain
@@ -1585,10 +1770,7 @@ def _eval_call(
         pks = args[1] if len(args) > 1 else None
         return _verify_multi_sig(sigs, pks, real_crypto.sighash)
     if func == 'checkPreimage':
-        if real_crypto is None:
-            return True
-        pre = args[0] if len(args) > 0 else None
-        return _verify_preimage(pre, real_crypto.sighash)
+        return True  # on-chain mode answers it in ``_eval_value``
 
     # Crypto -- real hashes
     if func == 'sha256':
@@ -1911,12 +2093,13 @@ def _eval_method_call(
                         method_script_bytes[prop['name']] = caller_script_bytes[prop['name']]
                 params = m.get('params', [])
                 for i, param in enumerate(params):
+                    slot = _param_slot(anf, param['name'])
                     if i < len(args):
-                        new_env[param['name']] = args[i]
+                        new_env[slot] = args[i]
                     if i < len(arg_names) and arg_names[i] in caller_script_bytes:
-                        method_script_bytes[param['name']] = caller_script_bytes[arg_names[i]]
+                        method_script_bytes[slot] = caller_script_bytes[arg_names[i]]
                     else:
-                        method_script_bytes.pop(param['name'], None)
+                        method_script_bytes.pop(slot, None)
                 # Evaluate method body (strict mode propagates into the callee)
                 body = m.get('body', [])
                 child_delta: Dict[str, Any] = {}
@@ -2224,7 +2407,7 @@ def _assert_minimal_numeric_operand(
         ValueError: mirroring the other opcode-abort helpers in this module.
     """
     raw = script_bytes.get(ref)
-    if raw is None:
+    if raw is None or isinstance(raw, _BoundPreimage):
         return
     decoded = _bin2num_int(raw.hex())
     minimal = _snum_encode(decoded)

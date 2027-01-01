@@ -23,6 +23,17 @@ export function isStrictDerSignature(der: ArrayLike<number>): boolean {
   return isCanonicalDerInteger(der, 4, rLen) && isCanonicalDerInteger(der, 6 + rLen, sLen);
 }
 
+/**
+ * Whether `finalizeCall` takes `sigHex`: an empty signature (what OP_CHECKSIG
+ * needs to push false under NULLFAIL), or strict DER followed by exactly one
+ * sighash-type byte. The type itself and a high S are not judged.
+ */
+export function isChecksigFormatOrEmpty(sigHex: unknown): boolean {
+  if (sigHex === '') return true;
+  if (typeof sigHex !== 'string' || !/^(?:[0-9a-fA-F]{2})+$/.test(sigHex)) return false;
+  return isStrictDerSignature((sigHex.match(/../g) as string[]).slice(0, -1).map((b) => parseInt(b, 16)));
+}
+
 function isCanonicalDerInteger(der: ArrayLike<number>, at: number, len: number): boolean {
   if ((der[at]! & 0x80) !== 0) return false;
   if (len > 1 && der[at] === 0x00 && (der[at + 1]! & 0x80) === 0) return false;

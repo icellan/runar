@@ -116,12 +116,20 @@ c.HighestBidder = bidder
 
 Go's `++` and `--` statements and assignment work as expected for mutable properties.
 
+### Line Breaks
+
+As in Go, a line break ends a statement that could end there. Put a binary operator, a `.` or a `(` at the end of the
+line above. A line that starts with one is a compile error, and so are two statements on one line without a `;`, also
+after a `}`. The value of a `return` starts on the same line.
+
 ### Variable Declarations
 
 ```go
 msg := runar.Num2Bin(price, 8)     // short variable declaration (let)
 var msg runar.ByteString = expr     // explicit type (const if never reassigned)
 ```
+
+A `const` declaration or a `var ( ... )` group inside a method is a compile error. Use `:=` or one `var` per name.
 
 Short variable declarations (`:=`) map to `let` bindings. The compiler infers mutability: if the variable is never reassigned, it is treated as `const`.
 
@@ -264,6 +272,8 @@ port of both (N-093).
 | `runar.RabinSig` | `RabinSig` |
 | `runar.RabinPubKey` | `RabinPubKey` |
 | `runar.Point` | `Point` |
+
+The script does not check that an `int64` parameter fits 64 bits: every integer is the unbounded signed `bigint`.
 
 Integer literals are plain Go integers (`0`, `42`, `50000`). The parser treats them as `bigint` values (no `n` suffix needed).
 

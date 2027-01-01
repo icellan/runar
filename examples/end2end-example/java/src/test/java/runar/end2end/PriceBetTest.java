@@ -25,9 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <p>Two layers of coverage:
  *
  * <ol>
- *   <li>Business logic via {@link ContractSimulator} (mocked Rabin/ECDSA
- *       crypto — every branch of {@code settle} and {@code cancel} is
- *       exercised).</li>
+ *   <li>Business logic via {@link ContractSimulator}: real Rabin
+ *       verification, but {@code checkSig} is a null check, so these tests
+ *       show which signature is asked for, never that it is valid. The
+ *       compiled script runs with real signatures in
+ *       {@code ../PriceBet.script.test.ts}.</li>
  *   <li>Compiler frontend via {@link CompileCheck} (the contract parses,
  *       validates, and typechecks through the real Rúnar pipeline).</li>
  * </ol>
@@ -143,6 +145,39 @@ class PriceBetTest {
                 ALICE_SIG, BOB_SIG
             )
         );
+    }
+
+    // F-1186: the simulator's checkSig is a null check, so a null signature is
+    // the only one it refuses. Passing null in the other slot shows which
+    // signature the contract asked for.
+    @Test
+    void settleAsksOnlyForTheWinnersSignature() {
+        long[] prices = {60_000, 30_000, 50_000};
+        boolean[] aliceWins = {true, false, false};
+        for (int i = 0; i < prices.length; i++) {
+            BigInteger[] sigAndPad = sign(priceMsg(prices[i]));
+            Object[] args = {
+                Bigint.of(prices[i]), new RabinSig(sigAndPad[0]),
+                new ByteString(unsignedToLE(sigAndPad[1])),
+                aliceWins[i] ? ALICE_SIG : null,
+                aliceWins[i] ? null : BOB_SIG,
+            };
+            ContractSimulator.stateless(makeBet()).call("settle", args);
+
+            args[3] = aliceWins[i] ? null : ALICE_SIG;
+            args[4] = aliceWins[i] ? BOB_SIG : null;
+            assertThrows(AssertionError.class, () ->
+                ContractSimulator.stateless(makeBet()).call("settle", args),
+                "the loser's signature alone settled at " + args[0]);
+        }
+    }
+
+    @Test
+    void cancelRequiresEachSignature() {
+        assertThrows(AssertionError.class, () ->
+            ContractSimulator.stateless(makeBet()).call("cancel", null, BOB_SIG));
+        assertThrows(AssertionError.class, () ->
+            ContractSimulator.stateless(makeBet()).call("cancel", ALICE_SIG, null));
     }
 
     @Test

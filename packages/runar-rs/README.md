@@ -325,7 +325,7 @@ fn compile_to_sdk_artifact(
 ```
 
 If you want to run **only the frontend** (parse → validate → typecheck →
-expand-fixed-arrays) — for example inside a `#[test]` that asserts a contract
+expand-fixed-arrays → ANF lowering) — for example inside a `#[test]` that asserts a contract
 compiles without producing the full artifact — use [`runar::compile_check`](src/lib.rs):
 
 ```rust
@@ -581,6 +581,10 @@ signing are `sighash`, `preimage`, `tx_hex`, and `sig_indices`. There is no
 `op_push_tx_sig` field: post-BUG-100 the OP_PUSH_TX signature is derived
 ON-CHAIN, so there is no spender-supplied signature to expose. The remaining
 fields are opaque — `finalize_call` consumes them.
+
+Each signature is hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`).
+`finalize_call` returns `Err` for any other value before the broadcast, and
+`prepared` can be finalized again.
 
 `prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest —
 `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's
@@ -1293,7 +1297,7 @@ Section 4.
 
 #### `pub fn compile_check(source: &str, file_name: &str) -> Result<(), String>`
 
-Run the Rúnar frontend (parse → validate → typecheck → expand-fixed-arrays)
+Run the Rúnar frontend (parse → validate → typecheck → expand-fixed-arrays → ANF lowering)
 against a contract source string. Returns `Ok(())` if the contract is valid
 Rúnar; `Err(String)` describes the first failing pass.
 

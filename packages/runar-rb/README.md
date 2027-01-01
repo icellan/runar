@@ -68,7 +68,7 @@ gem install runar-lang
 
 | Gem               | Required for                                                                                    |
 |-------------------|-------------------------------------------------------------------------------------------------|
-| `runar_compiler`  | `Runar.compile_check` — running the Rúnar frontend (parse → validate → typecheck) from Ruby     |
+| `runar_compiler`  | `Runar.compile_check` — running the Rúnar frontend (parse → validate → typecheck → ANF lowering) from Ruby     |
 
 If you only intend to write contracts, test them off-chain, and have someone else compile + deploy them, no optional gems are needed. The deployment SDK, `LocalSigner` included, needs none either.
 
@@ -276,7 +276,7 @@ The Ruby gem itself does **not** ship the full compiler. Two complementary tools
 
 ### 5.1 `Runar.compile_check` — frontend validation only
 
-`Runar.compile_check(source_or_path, file_name = nil)` runs the frontend pipeline (Parse → Validate → TypeCheck) on a contract source and raises if the contract is not valid Rúnar. It does not produce a compiled artifact — use it from RSpec to keep contracts honest as you edit them.
+`Runar.compile_check(source_or_path, file_name = nil)` runs the compiler up to ANF lowering (Parse → Validate → TypeCheck → expand fixed arrays → ANF lowering) on a contract source and raises if the contract is not valid Rúnar. It does not produce a compiled artifact — use it from RSpec to keep contracts honest as you edit them.
 
 ```ruby
 require 'runar'
@@ -454,7 +454,7 @@ external_signatures = {
 txid, tx = contract.finalize_call(prepared, external_signatures, provider)
 ```
 
-The `signatures` hash maps user-arg index → hex DER-with-sighash signature.
+The `signatures` hash maps user-arg index → hex: strict DER (BIP66) followed by one sighash byte, or an empty string for a check that must fail (the other arm of `checkSig(a, A) || checkSig(b, B)`). Any other value raises `ArgumentError` before the broadcast, and `prepared` can be finalized again.
 
 `Runar::SDK::PreparedCall` is the canonical multi-signer hand-off shape — mirrors the `PreparedCall` types in the Go, Rust, Python, and Java SDKs. Public fields (`sighash`, `preimage`, `tx_hex`, `sig_indices`) are stable across SDKs; the rest are internal to `finalize_call`. There is no `op_push_tx_sig` field: post-BUG-100 the OP_PUSH_TX signature is derived ON-CHAIN, so there is no spender-supplied signature to expose.
 
@@ -1161,7 +1161,7 @@ Run the Rúnar frontend pipeline (Parse → Validate → TypeCheck) on a contrac
 
 - **Params:** `source_or_path` (String — either a path or inline source); `file_name` (optional, used in error messages).
 - **Returns:** `true` on success.
-- **Raises:** `LoadError` if the `runar_compiler` gem is not installed; `RuntimeError` with descriptive message on parse, validation, or type-check errors.
+- **Raises:** `LoadError` if the `runar_compiler` gem is not installed; `RuntimeError` with descriptive message on parse, validation, type-check, fixed-array, or ANF-lowering errors.
 - **Example:**
   ```ruby
   Runar.compile_check('Counter.runar.rb')   # => true

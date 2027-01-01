@@ -37,8 +37,10 @@ module RunarCompiler
     end
   end
 
-  ABIMethod = Struct.new(:name, :params, :is_public, :is_terminal, :uses_code_part, :sig_hash_type, keyword_init: true) do
-    def initialize(name: "", params: [], is_public: false, is_terminal: nil, uses_code_part: nil, sig_hash_type: nil)
+  ABIMethod = Struct.new(:name, :params, :is_public, :is_terminal, :uses_code_part, :sig_hash_type, :binding_variant,
+                         keyword_init: true) do
+    def initialize(name: "", params: [], is_public: false, is_terminal: nil, uses_code_part: nil, sig_hash_type: nil,
+                   binding_variant: nil)
       super
     end
   end
@@ -1241,6 +1243,29 @@ module RunarCompiler
   private_class_method :_pq_pub_key_params
 
   # Build the final output artifact from the compilation products.
+  def self._uses_all_variant?(program, body)
+    seen = {}
+    # N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+    pending = [body]
+    until pending.empty?
+      (pending.pop || []).each do |b|
+        v = b.value
+        case v.kind
+        when "check_preimage" then return true if v.binding_variant == "all"
+        when "if" then pending.push(v.then, v.else_)
+        when "loop" then pending.push(v.body)
+        when "method_call"
+          next if seen[v.method]
+
+          seen[v.method] = true
+          helper = program.methods.find { |m| m.name == v.method && !m.is_public }
+          pending.push(helper.body) unless helper.nil?
+        end
+      end
+    end
+    false
+  end
+
   def self._assemble_artifact(
     program,
     script_hex,
@@ -1370,7 +1395,10 @@ module RunarCompiler
         is_public: method.is_public,
         is_terminal: is_terminal,
         uses_code_part: uses_code_part,
-        sig_hash_type: sig_hash_type
+        sig_hash_type: sig_hash_type,
+        # F-0901: only a transaction with nVersion > 1 can satisfy the `all`
+        # construction, so the SDK builds version 2 for this method.
+        binding_variant: method.is_public && _uses_all_variant?(program, method.body) ? "all" : nil
       )
     end
 
@@ -1473,6 +1501,7 @@ module RunarCompiler
           md["usesCodePart"] = m.uses_code_part unless m.uses_code_part.nil?
           # Issue #123: BIP-143 sighash type for a non-default @sighash mode.
           md["sigHashType"] = m.sig_hash_type if m.respond_to?(:sig_hash_type) && !m.sig_hash_type.nil?
+          md["bindingVariant"] = m.binding_variant if m.binding_variant
           md
         end,
       },

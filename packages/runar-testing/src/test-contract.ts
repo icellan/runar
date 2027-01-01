@@ -3,7 +3,7 @@ import type { ContractNode, RunarArtifact, TypeNode } from 'runar-ir-schema';
 import { compile, expandFixedArrays } from 'runar-compiler';
 import { RunarInterpreter } from './interpreter/index.js';
 import type { RunarValue, InterpreterResult } from './interpreter/index.js';
-import { bytesToHex } from './vm/utils.js';
+import { bytesToHex, hexToBytes } from './vm/utils.js';
 import { executeContractCall, ScriptNotExecutedError } from './oracle/contract-call-execution.js';
 import type { CallOutput, ContractCallSpec, ScriptVerdict } from './oracle/contract-call-execution.js';
 
@@ -14,6 +14,8 @@ import type { CallOutput, ContractCallSpec, ScriptVerdict } from './oracle/contr
 export interface TestCallResult {
   success: boolean;
   error?: string;
+  /** The interpreter could not run the call: `success: false` is not a verdict. */
+  notModelled?: boolean;
   outputs: OutputSnapshot[];
   /** What the compiled script said. Absent only for an `interpreterOnly` call. */
   script?: ScriptVerdict;
@@ -75,12 +77,8 @@ function toRunarValue(val: unknown): RunarValue {
   if (typeof val === 'bigint') return { kind: 'bigint', value: val };
   if (typeof val === 'boolean') return { kind: 'boolean', value: val };
   if (typeof val === 'string') {
-    // Hex string -> bytes
-    const bytes = new Uint8Array(val.length / 2);
-    for (let i = 0; i < val.length; i += 2) {
-      bytes[i / 2] = parseInt(val.substring(i, i + 2), 16);
-    }
-    return { kind: 'bytes', value: bytes };
+    // Hex string -> bytes. Throws on anything else (F-0656).
+    return { kind: 'bytes', value: hexToBytes(val) };
   }
   if (val instanceof Uint8Array) return { kind: 'bytes', value: val };
   throw new Error(`Cannot convert ${typeof val} to RunarValue`);
@@ -342,6 +340,7 @@ export class TestContract {
     return {
       success: result.success,
       error: result.error,
+      ...(result.notModelled ? { notModelled: true } : {}),
       outputs,
       ...(script ? { script } : {}),
     };

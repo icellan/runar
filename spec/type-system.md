@@ -761,7 +761,11 @@ For each method:
   `< 500000000` pin at every call) against a lower bound without an
   asserted domain pin (`< 500000000n` for heights, `>= 500000000n` for
   timestamps) on the same path (docs/language-reference.md, "A locktime gate
-  without a domain pin"). The `--ir` path re-derives it from the ANF.
+  without a domain pin"). The `--ir` path re-derives it from the ANF. F-0459:
+  a path whose assert, branch or failing operation relies on a large locktime in
+  any other spelling (`!(lt < H)`, `within`, `max`), or that stores a locktime in
+  a property or commits it in an output, is refused the same way; a name or
+  property an equality ties to the locktime counts as derived from it.
 - #199 (warning only): a `StatefulSmartContract` none of whose public methods is
   terminal or calls `addOutput` / `addRawOutput` can never release its satoshis.
 

@@ -216,9 +216,13 @@ describe('F-0214: a script that cannot be run fails the call', () => {
     expectNotRun(() => c.call('set'), /no value for parameter 'v'/);
   });
 
-  it('a state the 8-byte state word cannot hold', () => {
+  it('a state the 8-byte state word cannot hold is a verdict: both engines reject (F-1683)', () => {
     const c = TestContract.fromSource(counter, { count: 0n });
-    expectNotRun(() => c.call('set', { v: 1n << 70n }), /does not fit/);
+    const r = c.call('set', { v: 1n << 70n });
+    expect(r).toMatchObject({ success: false, script: { accepted: false } });
+    expect(r.error).toMatch(/does not fit/);
+    expect(r.script!.error).toMatch(/OP_NUM2BIN/);
+    expect(c.state.count).toBe(0n);
   });
 
   it('a constructor value the test left out', () => {

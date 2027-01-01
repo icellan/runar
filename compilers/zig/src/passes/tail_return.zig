@@ -14,10 +14,10 @@ pub fn promoteTailReturns(stmts: []types.Statement, into_arms: bool) void {
             last.* = .{ .return_stmt = .{ .value = e.expr, .source_loc = e.source_loc } };
         },
         .if_stmt => |f| if (into_arms) {
-            if (f.else_body) |else_body| {
-                promoteTailReturns(f.then_body, true);
-                promoteTailReturns(else_body, true);
-            }
+            const else_body = f.else_body orelse return;
+            if (else_body.len == 0) return;
+            promoteTailReturns(f.then_body, true);
+            promoteTailReturns(else_body, true);
         },
         else => {},
     }

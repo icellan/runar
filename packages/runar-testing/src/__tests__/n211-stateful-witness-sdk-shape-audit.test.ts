@@ -29,7 +29,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { RunarContract } from 'runar-sdk';
+import { RunarContract, MockProvider } from 'runar-sdk';
+import { Transaction } from '@bsv/sdk';
 import { runStatefulSpend } from '../oracle/index.js';
 
 const CONFORMANCE = resolve(__dirname, '../../../../conformance/tests');
@@ -97,6 +98,26 @@ describe('N-211: stateful witness audits the SDK-built tx against its spec', () 
     await expect(runStatefulSpend({ ...deposit, lockTime: 500000 })).rejects.toThrow(
       /N-211 SDK tx-shape audit: .*nLockTime/,
     );
+  });
+
+  it('catches call() ignoring the requested nSequence', async () => {
+    dropOption('call', 'sequence');
+    await expect(runStatefulSpend({ ...deposit, lockTime: 500000, sequence: 0xfffffffd })).rejects.toThrow(
+      /N-211 SDK tx-shape audit: .*nSequence/,
+    );
+  });
+
+  it('catches a call tx whose input 0 spends another outpoint', async () => {
+    const orig = MockProvider.prototype.getBroadcastedTxs;
+    vi.spyOn(MockProvider.prototype, 'getBroadcastedTxs').mockImplementation(function (this: MockProvider) {
+      return orig.call(this).map((hex, i) => {
+        if (i !== 1) return hex;
+        const tx = Transaction.fromHex(hex);
+        tx.inputs[0]!.sourceOutputIndex = 1;
+        return tx.toHex();
+      });
+    });
+    await expect(runStatefulSpend(deposit)).rejects.toThrow(/N-211 SDK tx-shape audit: call input 0 spends/);
   });
 
   it('catches deploy() ignoring the requested contract-output amount', async () => {

@@ -274,7 +274,7 @@ describe('parseZigSource @builtin expressions', () => {
     }
   });
 
-  it('parses @shlExact as binary left shift', () => {
+  it('refuses @shlExact (F-0548)', () => {
     const source = `
       const runar = @import("runar");
 
@@ -289,14 +289,8 @@ describe('parseZigSource @builtin expressions', () => {
       };
     `;
 
-    const { direct, dispatch } = parseContract(source);
-
-    for (const contract of [direct, dispatch]) {
-      const verify = requireMethod(contract.methods.find(method => method.name === 'verify'));
-      const shiftedDecl = requireVariableDecl(
-        verify.body.find(s => s.kind === 'variable_decl' && s.name === 'shifted'),
-      );
-      expect(shiftedDecl.init).toMatchObject({ kind: 'binary_expr', op: '<<' });
+    for (const result of [parseZigSource(source, 'Contract.runar.zig'), parse(source, 'Contract.runar.zig')]) {
+      expect(result.errors.map(e => e.message)).toContain("Unsupported Zig builtin '@shlExact'");
     }
   });
 

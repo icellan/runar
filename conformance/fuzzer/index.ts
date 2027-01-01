@@ -328,7 +328,8 @@ Options:
   --render <ts|native>   IR mode only. 'ts' (default) renders a single TS source
                          that all compilers parse. 'native' renders each compiler's
                          native source (.runar.go / .runar.rs / .runar.py / …) to
-                         also stress each compiler's frontend.
+                         also stress each compiler's frontend, and feeds the
+                         .runar.sol and .runar.move source to every compiler.
   --stateful             IR mode only. Mix stateful contracts into the sample.
   --extra-kinds          IR mode only (N-400). Also draw addRawOutput /
                          addDataOutput (stateful contracts) and a call to a

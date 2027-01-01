@@ -622,7 +622,7 @@ describe('F-0088 (c): publish-all.sh publishes only the tagged commit', () => {
 describe('F-0086: the bumped tree passes --check before it is staged', () => {
   const VERTICAL = ['CodeSepMatrix', 'SlotBool', 'SlotMatrix'].map((n) => `conformance/sdk-vertical/artifacts/${n}.json`);
   const REPINNED = [
-    ...['array-outputs-then-call', 'change-pkh', 'merge-null-args', 'mutate-only-counter-without-outpoint-field',
+    ...['array-outputs-then-call', 'binding-variant-spend', 'change-pkh', 'merge-null-args', 'mutate-only-counter-without-outpoint-field',
       'mutate-only-counter', 'outputs-then-call', 'preimage-param-call', 'script-code-params',
       'sighash-single-stateful', 'stateful-merge-prepared', 'stateless-witness', 'terminal-call',
     ].map((n) => `conformance/sdk-call/${n}.json`),

@@ -258,6 +258,7 @@ const LOCKTIME_SRC =
     \\  constructor(count: bigint, owner: PubKey) { super(count, owner); this.count = count; this.owner = owner; }
     \\  public increment(sig: Sig) {
     \\    assert(checkSig(sig, this.owner));
+    \\    assert(extractLocktime(this.txPreimage) < 500000000n);
     \\    this.addOutput(extractLocktime(this.txPreimage) + extractSequence(this.txPreimage), this.count + 1n);
     \\  }
     \\}
@@ -335,7 +336,7 @@ test "F-0991: with new_state, a computed addOutput amount matches the TypeScript
     // inputs, both with and without `newState: { count: 6n }`.
     const cases = [_]struct { src: []const u8, options: types.CallOptions, ts_txid: []const u8 }{
         .{ .src = AMOUNT_SRC, .options = .{}, .ts_txid = "9087703de50beb91d56943a24848a5059ec269028145317f206b5a1e1d52827f" },
-        .{ .src = LOCKTIME_SRC, .options = .{ .locktime = 1500, .sequence = 100 }, .ts_txid = "4fe4ffe4dbb3d31ba765daad53183a97b075b243088af13e7006f213cb72e293" },
+        .{ .src = LOCKTIME_SRC, .options = .{ .locktime = 1500, .sequence = 100 }, .ts_txid = "af1f8968e0caae8fc3444f1348bc996c385130033efbc1ffcf63b39ac1750606" },
     };
     for (cases) |case| {
         for ([_]?[]const types.StateValue{ null, &six }) |new_state| {

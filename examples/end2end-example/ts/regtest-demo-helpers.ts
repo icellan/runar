@@ -5,6 +5,7 @@
  * offline (regtest-demo-helpers.test.ts); the demos themselves need a live
  * regtest node.
  */
+import { generatePrimeSync } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Price prompt (settle demo)
@@ -170,4 +171,77 @@ export async function mineBlocks(
     const addr = (await rpc('getnewaddress')) as string;
     await rpc('generatetoaddress', [nBlocks, addr]);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Transaction plan and checks
+// ---------------------------------------------------------------------------
+
+export interface PlannedOutput {
+  satoshis: number;
+  script: string;
+}
+
+/**
+ * The funding transaction's outputs: the contract takes `stake`, half from each
+ * party, and whatever a party's UTXO holds above that half goes back to that
+ * party instead of to the miner. Refuses a UTXO smaller than its half.
+ */
+export function fundingOutputs(
+  aliceSats: number,
+  bobSats: number,
+  stake: number,
+  scripts: { contract: string; alice: string; bob: string },
+): PlannedOutput[] {
+  const half = stake / 2;
+  const outputs: PlannedOutput[] = [{ satoshis: stake, script: scripts.contract }];
+  for (const [who, sats, script] of [
+    ['Alice', aliceSats, scripts.alice],
+    ['Bob', bobSats, scripts.bob],
+  ] as const) {
+    if (sats < half) throw new Error(`${who}'s UTXO holds ${sats} sats, less than the ${half} sats stake`);
+    if (sats > half) outputs.push({ satoshis: sats - half, script });
+  }
+  return outputs;
+}
+
+/** Refuse to report success unless the node's outputs are exactly the planned ones. */
+export function requireOutputs(
+  what: string,
+  planned: readonly PlannedOutput[],
+  vout: ReadonlyArray<{ value: number; n: number; scriptPubKey: { hex: string } }>,
+): void {
+  const actual = [...vout]
+    .sort((a, b) => a.n - b.n)
+    .map((v) => `${Math.round(v.value * 1e8)}:${v.scriptPubKey.hex}`);
+  const want = planned.map((o) => `${o.satoshis}:${o.script}`);
+  if (actual.join() !== want.join()) {
+    throw new Error(`${what} outputs differ from the plan: planned [${want.join(', ')}], on chain [${actual.join(', ')}]`);
+  }
+}
+
+/** Stop before building the spend when the oracle's own signature does not check. */
+export function requireAttestation(computed: bigint, expected: bigint): void {
+  if (computed !== expected) {
+    throw new Error('Offline Rabin check failed: (sig^2 + padding) mod n does not match SHA256(msg)');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Oracle key
+// ---------------------------------------------------------------------------
+
+export interface RabinKeyPair {
+  p: bigint;
+  q: bigint;
+  n: bigint;
+}
+
+/** Two fresh 1024-bit Blum primes (3 mod 4): a 2048-bit modulus. Never print p or q. */
+export function generateRabinKeyPair(): RabinKeyPair {
+  const blum = () => generatePrimeSync(1024, { add: 4n, rem: 3n, bigint: true });
+  const p = blum();
+  let q = blum();
+  while (q === p) q = blum();
+  return { p, q, n: p * q };
 }

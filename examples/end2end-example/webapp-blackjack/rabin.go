@@ -18,6 +18,10 @@ type RabinSignature struct {
 	Padding *big.Int
 }
 
+// rabinPrimeBits sizes each Blum prime. A party who factors the oracle modulus
+// signs any outcome, so it is 2048 bits (F-0542).
+const rabinPrimeBits = 1024
+
 func generateBlumPrime(bits int) (*big.Int, error) {
 	three := big.NewInt(3)
 	four := big.NewInt(4)
@@ -36,14 +40,14 @@ func generateBlumPrime(bits int) (*big.Int, error) {
 }
 
 func GenerateRabinKeyPair() (*RabinKeyPair, error) {
-	p, err := generateBlumPrime(130)
+	p, err := generateBlumPrime(rabinPrimeBits)
 	if err != nil {
 		return nil, err
 	}
 
 	var q *big.Int
 	for {
-		q, err = generateBlumPrime(130)
+		q, err = generateBlumPrime(rabinPrimeBits)
 		if err != nil {
 			return nil, err
 		}

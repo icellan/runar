@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { ScriptVM, decodeScriptNumber, hexToBytes, bytesToHex } from '../vm/index.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Node's digest, the reference the engine's hash opcodes are checked against. */
+const sha = (algorithm: 'sha256' | 'ripemd160', data: Buffer): Buffer =>
+  createHash(algorithm).update(data).digest();
 
 function stackTopNum(hex: string): bigint {
   const vm = new ScriptVM();
@@ -426,6 +431,7 @@ describe('ScriptVM: crypto operations', () => {
     const result = vm.executeHex('01aba8');
     expect(result.stack.length).toBe(1);
     expect(result.stack[0]!.length).toBe(32);
+    expect(bytesToHex(result.stack[0]!)).toBe(sha('sha256', Buffer.from([0xab])).toString('hex'));
   });
 
   it('OP_HASH160 produces 20-byte hash', () => {
@@ -434,6 +440,7 @@ describe('ScriptVM: crypto operations', () => {
     const result = vm.executeHex('01aba9');
     expect(result.stack.length).toBe(1);
     expect(result.stack[0]!.length).toBe(20);
+    expect(bytesToHex(result.stack[0]!)).toBe(sha('ripemd160', sha('sha256', Buffer.from([0xab]))).toString('hex'));
   });
 
   it('OP_HASH256 produces 32-byte hash', () => {
@@ -442,5 +449,6 @@ describe('ScriptVM: crypto operations', () => {
     const result = vm.executeHex('01abaa');
     expect(result.stack.length).toBe(1);
     expect(result.stack[0]!.length).toBe(32);
+    expect(bytesToHex(result.stack[0]!)).toBe(sha('sha256', sha('sha256', Buffer.from([0xab]))).toString('hex'));
   });
 });

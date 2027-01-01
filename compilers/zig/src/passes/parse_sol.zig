@@ -90,21 +90,38 @@ pub fn parseSol(allocator: Allocator, source: []const u8, file_name: []const u8)
     // is reported even where the parser stopped before reaching it.
     var t = Tokenizer.init(source);
     var guard: usize = 0;
+    var before = [_]enum { other, @"for", lparen, comma }{ .other, .other };
+    var trailing_comma: ?lex_diag.Pos = null;
+    var for_type: ?lex_diag.Pos = null;
     while (guard <= source.len) : (guard += 1) {
-        if (t.next().kind == .eof) break;
+        const tok = t.next();
+        if (tok.kind == .eof) break;
+        // F-0717, F-0793: a trailing comma and a `for` header without a type.
+        const at: lex_diag.Pos = .{ .line = tok.line, .col = tok.col };
+        if (before[1] == .comma and (tok.kind == .rparen or tok.kind == .rbracket) and trailing_comma == null) trailing_comma = at;
+        if (before[0] == .@"for" and before[1] == .lparen and for_type == null and tok.kind == .ident and
+            (std.mem.eql(u8, tok.text, "let") or std.mem.eql(u8, tok.text, "const"))) for_type = at;
+        const seen: @TypeOf(before[0]) = switch (tok.kind) {
+            .comma => .comma,
+            .lparen => .lparen,
+            .ident => if (std.mem.eql(u8, tok.text, "for")) .@"for" else .other,
+            else => .other,
+        };
+        before = .{ before[1], seen };
     }
     // N-019: a terminated quoted literal is refused as an unexpected character
     // (as the TS reference); the earlier of the two diagnostics comes first.
     const quoted_msg: []const u8 = if (t.quoted_char == '"') "Unexpected character '\"'" else "Unexpected character '''";
     const quoted_first = if (t.quoted) |q| (if (t.unterminated) |u| (q.line < u.line or (q.line == u.line and q.col < u.col)) else true) else false;
+    const later = lex_diag.prepend(allocator, lex_diag.prepend(allocator, r.errors, file_name, lex_diag.SOL_TRAILING_COMMA, trailing_comma), file_name, lex_diag.SOL_FOR_TYPE, for_type);
     const errs = if (quoted_first) blk: {
-        const e1 = lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+        const e1 = lex_diag.prepend(allocator, later, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
         break :blk lex_diag.prepend(allocator, e1, file_name, quoted_msg, t.quoted);
     } else blk: {
-        const e1 = lex_diag.prepend(allocator, r.errors, file_name, quoted_msg, t.quoted);
+        const e1 = lex_diag.prepend(allocator, later, file_name, quoted_msg, t.quoted);
         break :blk lex_diag.prepend(allocator, e1, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     };
-    return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, errs, file_name, t.unexpected) };
+    return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, t.unexpected) };
 }
 
 
@@ -179,6 +196,8 @@ const Tokenizer = struct {
     unterminated: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// F-0717: the first `/*` with no `*/`.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-019: the first TERMINATED quoted literal (this surface has none) and
     /// the quote character that opened it.
     quoted: ?lex_diag.Pos = null,
@@ -224,16 +243,22 @@ const Tokenizer = struct {
                 // Single-line comment
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Multi-line comment
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }
@@ -730,7 +755,7 @@ const Parser = struct {
             initializer = self.parseExpression();
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // F-0629: readonly is the `immutable` keyword, verbatim, for every base
         // class. A SmartContract property without `immutable` is refused by
@@ -1524,7 +1549,7 @@ const Parser = struct {
             _ = self.parseExpression();
         }
         _ = self.expect(.rparen);
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .assert_stmt = .{ .condition = cond, .source_loc = loc } };
     }
 
@@ -1534,7 +1559,7 @@ const Parser = struct {
         if (self.expect(.lparen) == null) return null;
         const cond = self.parseExpression() orelse return null;
         _ = self.expect(.rparen);
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .assert_stmt = .{ .condition = cond, .source_loc = loc } };
     }
 
@@ -1591,6 +1616,8 @@ const Parser = struct {
         // For now, parse C-style for loops: for (Type i = 0; i < N; i++)
         // Extract: var_name, init_value, bound
         var var_name: []const u8 = "_i";
+        var var_type: ?RunarType = null;
+        var var_type_name: []const u8 = "";
         var init_value: i64 = 0;
         // N-137: a start that is not a compile-time literal cannot be unrolled.
         var init_is_const: bool = true;
@@ -1612,10 +1639,11 @@ const Parser = struct {
         var big_bound_ep: ?loop_condition.Endpoint = null;
         var bound_oversize: ?[]const u8 = null;
 
-        // Initializer: Type varname = expr OR let/const varname = expr
+        // Initializer: Type varname = expr
         if (self.current.kind == .ident and self.isTypeStart()) {
             // Solidity style: int i = 0
-            _ = self.bump(); // skip type
+            var_type_name = self.bump().text;
+            var_type = resolveSolType(var_type_name);
             if (self.current.kind == .ident) {
                 const decl_loc = self.currentSourceLoc();
                 var_name = self.bump().text;
@@ -1640,37 +1668,11 @@ const Parser = struct {
                     }
                 }
             }
-        } else if (self.checkIdent("let") or self.checkIdent("const")) {
-            _ = self.bump();
-            if (self.current.kind == .ident) {
-                const decl_loc = self.currentSourceLoc();
-                var_name = self.bump().text;
-                // F-0260 round 2: `for (let i; ...)` / `for (const i; ...)`
-                // likewise used to unroll from 0 silently.
-                if (self.current.kind != .assign) {
-                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
-                }
-                if (self.current.kind == .assign) {
-                    _ = self.bump();
-                    if (self.current.kind == .number) {
-                        // F-0189: a start that does not fit in an i64 is
-                        // refused below; it used to be read as 0.
-                        const ep = loop_condition.readEndpoint(self.bump().text, 0, false);
-                        start_ep = ep;
-                        init_value = ep.value orelse 0;
-                    } else if (self.parseExpression()) |e| {
-                        // N-138: keep a negated literal instead of discarding it.
-                        if (loopStartLiteral(e)) |v| init_value = v else {
-                            init_is_const = false;
-                        }
-                    }
-                }
-            }
         } else {
             // Skip non-standard initializer
             while (self.current.kind != .semicolon and self.current.kind != .eof) _ = self.bump();
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // Condition: i < N
         if (self.current.kind != .semicolon) {
@@ -1706,7 +1708,7 @@ const Parser = struct {
                 }
             }
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // Update: `i++`, `i--`, … N-061: the clause used to be parsed and
         // discarded, so anything the unrolled loop model cannot represent was
@@ -1729,7 +1731,7 @@ const Parser = struct {
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
+        return .{ .for_stmt = .{ .var_name = var_name, .var_type = var_type, .var_type_name = var_type_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
@@ -1745,7 +1747,7 @@ const Parser = struct {
         }
 
         const expr = self.parseExpression();
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
     }
 
@@ -1772,7 +1774,7 @@ const Parser = struct {
             val = .{ .literal_int = 0 };
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
 
         // Solidity variables are mutable (let_decl)
         const ti = resolveSolType(type_name);
@@ -1790,7 +1792,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon);
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1799,13 +1801,13 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon);
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon);
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 

@@ -86,6 +86,34 @@ func TestAuction_Close_BeforeDeadline_Fails(t *testing.T) {
 	newAuction().Close(auctioneerSig)
 }
 
+// F-1190: a height at or above the deadline is not enough. close refuses an
+// nLockTime that is a timestamp, and a final input, for which consensus does not
+// enforce nLockTime at all.
+func TestAuction_Close_LocktimeAndSequence(t *testing.T) {
+	for _, tc := range []struct {
+		locktime, sequence int64
+		closes             bool
+	}{
+		{1000, 0xfffffffe, true},
+		{499999999, 0xfffffffe, true},
+		{999, 0xfffffffe, false},
+		{500000000, 0xfffffffe, false},
+		{1000, 0xffffffff, false},
+	} {
+		func() {
+			defer runar.SetMockLocktime(tc.locktime)()
+			defer runar.SetMockSequence(tc.sequence)()
+			defer func() {
+				if closed := recover() == nil; closed != tc.closes {
+					t.Errorf("nLockTime %d, nSequence %#x: closed = %v, want %v",
+						tc.locktime, tc.sequence, closed, tc.closes)
+				}
+			}()
+			newAuction().Close(runar.SignTestMessage(runar.Alice.PrivKey))
+		}()
+	}
+}
+
 func TestAuction_Compile(t *testing.T) {
 	if err := runar.CompileCheck("Auction.runar.go"); err != nil {
 		t.Fatalf("Rúnar compile check failed: %v", err)

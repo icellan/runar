@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/icellan/runar/compilers/go/ir"
+	"github.com/icellan/runar/compilers/go/frontend"
 )
 
 // R-048: /api/compile is a public playground endpoint that runs the full
@@ -53,9 +53,9 @@ func TestCompile_OversizeBodyRejectedWithoutFullRead(t *testing.T) {
 	maxCompileBodyBytes = 256
 
 	compiled := false
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
 		compiled = true
-		return "", "", nil, nil
+		return "", "", nil, nil, nil
 	}
 
 	// A body two orders of magnitude over the cap. The real endpoint has no
@@ -122,10 +122,10 @@ func TestCompile_AbandonsCompileThatOverrunsDeadline(t *testing.T) {
 	})
 
 	compileTimeout = 25 * time.Millisecond
-	compileSourceFn = func(src []byte, filename string) (string, string, *ir.ANFProgram, error) {
+	compileSourceFn = func(src []byte, filename string) (string, string, json.RawMessage, []frontend.Diagnostic, error) {
 		defer close(stubDone)
 		<-release // stands in for a pathological compile that never returns
-		return "", "", nil, nil
+		return "", "", nil, nil, nil
 	}
 
 	payload, _ := json.Marshal(map[string]string{"lang": "ts", "source": "class C {}"})
@@ -151,14 +151,10 @@ func TestCompile_AbandonsCompileThatOverrunsDeadline(t *testing.T) {
 
 // Guard against the cap or the deadline breaking ordinary use: the reference
 // PriceBet source is well under both and must still compile end to end.
-//
-// (The bundled PriceBet.runar.java is deliberately not used here -- it fails
-// typecheck through the Go tier's Java front end at this commit, which is a
-// pre-existing defect unrelated to R-048.)
 func TestCompile_NormalRequestStillSucceeds(t *testing.T) {
 	src, err := os.ReadFile("../ts/PriceBet.runar.ts")
 	if err != nil {
-		t.Skipf("reference TypeScript source unavailable: %v", err)
+		t.Fatalf("reference TypeScript source unavailable: %v", err)
 	}
 	if int64(len(src)) >= maxCompileBodyBytes {
 		t.Fatalf("reference source (%d bytes) exceeds the request cap (%d)", len(src), maxCompileBodyBytes)

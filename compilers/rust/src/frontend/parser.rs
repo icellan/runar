@@ -2072,11 +2072,13 @@ fn parse_expression(expr: &Expr, file: &str, errors: &mut Vec<Diagnostic>, cm: &
         }
 
         Expr::Assign(assign) => {
-            // Assignment expression in expression context -- should be handled
-            // at statement level, but in case it appears in an expression context
-            errors.push(Diagnostic::error("Assignment expressions in expression context are not recommended", None));
-            let value = parse_expression(&assign.right, file, errors, cm);
-            value
+            // An assignment is a statement: inside an expression, or as the
+            // update of a `for`, it is refused in the TS reference's words.
+            errors.push(Diagnostic::error(
+                format!("Unsupported binary operator: '{}'", assign.op.as_str()),
+                Some(real_loc(cm, file, assign.span.lo)),
+            ));
+            parse_expression(&assign.right, file, errors, cm)
         }
 
         Expr::Array(arr) => {

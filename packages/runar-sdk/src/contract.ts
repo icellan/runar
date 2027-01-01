@@ -11,7 +11,7 @@ import type { Signer } from './signers/signer.js';
 import type { TransactionData, UTXO, DeployOptions, CallOptions, PreparedCall, CallResult, CallContinuation } from './types.js';
 import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
-import { buildCallTransaction, resolveInputSequence, terminalFeeBound, TERMINAL_FEE_FLOOR_SATS } from './calling.js';
+import { buildCallTransaction, callTxVersion, resolveInputSequence, terminalFeeBound, TERMINAL_FEE_FLOOR_SATS } from './calling.js';
 import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
 import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
@@ -22,7 +22,9 @@ import { buildInscriptionEnvelope, parseInscriptionEnvelope } from './ordinals/e
 import { Utils, Hash, Transaction as BsvTransaction, LockingScript, UnlockingScript, Spend } from '@bsv/sdk';
 import { WalletProvider } from './providers/wallet-provider.js';
 import { detachUnlockingScript } from './spend-safety.js';
+import { isChecksigFormatOrEmpty } from './der.js';
 import { assertUnsoundPrimitivesAcknowledged } from './unsound-primitives.js';
+import { assertNoPublishedTestKey } from './test-key-guard.js';
 import { isSdkSuppliedParam } from './sdk-params.js';
 
 /**
@@ -763,6 +765,7 @@ export class RunarContract {
     const fundingSigner = options.fundingSigner ?? signer;
     const address = await fundingSigner.getAddress();
     const changeAddress = options.changeAddress ?? address;
+    assertNoPublishedTestKey(provider.getNetwork(), address, changeAddress, `${this.artifact.contractName}.deploy`);
     const deploySatoshis = options.satoshis ?? 1;
     const lockingScript = this.getLockingScript();
 
@@ -1062,7 +1065,9 @@ export class RunarContract {
         prepared._contractUtxo.satoshis,
       );
     }
-    return this.finalizeCall(prepared, signatures);
+    // Not finalizeCall: that one checks signatures made outside the SDK, and
+    // MockSigner returns a placeholder.
+    return this.finalizeCallOnce(prepared, signatures);
   }
 
   // -------------------------------------------------------------------------
@@ -1392,6 +1397,7 @@ export class RunarContract {
 
       const buildTerminalTx = (unlock: string): BsvTransaction => {
         const ttx = new BsvTransaction();
+        ttx.version = callTxVersion(this.artifact, methodName);
         // Terminal calls (auction close/claim/withdraw) typically assert
         // `extractLocktime(preimage) >= deadline`. Default 0 preserves legacy
         // behavior for contracts that don't check locktime.
@@ -1711,6 +1717,7 @@ export class RunarContract {
             locktime: BigInt(options?.locktime ?? 0),
             sequence: BigInt(resolveInputSequence(options?.locktime, options?.sequence)),
             outpoint: wireOutpointHex(contractUtxo.txid, contractUtxo.outputIndex),
+            version: BigInt(callTxVersion(this.artifact, methodName)),
           },
         );
         autoComputedState = computed;
@@ -2098,6 +2105,7 @@ export class RunarContract {
         // Thread CallOptions.sequence (issue #131): a non-zero locktime needs
         // non-final input sequences or consensus ignores nLockTime.
         sequence: options?.sequence,
+        version: callTxVersion(this.artifact, methodName),
       },
     );
 
@@ -2218,6 +2226,7 @@ export class RunarContract {
           // Same for sequence — the second-pass preimage must see the final
           // input sequences (issue #131).
           sequence: options?.sequence,
+          version: callTxVersion(this.artifact, methodName),
         },
       ));
       if (isTerminalMethod && !(changeAmount > 0) && resolvedDataOutputs.length === 0) {
@@ -2363,6 +2372,7 @@ export class RunarContract {
             dataOutputs: resolvedDataOutputs.length > 0 ? resolvedDataOutputs : undefined,
             locktime: options?.locktime,
             sequence: options?.sequence,
+            version: callTxVersion(this.artifact, methodName),
           },
         ));
         // buildCallTransaction above returned a FRESH Transaction whose P2PKH
@@ -2457,7 +2467,10 @@ export class RunarContract {
    *
    * @param prepared    — The `PreparedCall` returned by `prepareCall()`.
    * @param signatures  — Map from arg index to DER signature hex (with sighash byte).
-   *                      Each key must be one of `prepared.sigIndices`.
+   *                      Each key must be one of `prepared.sigIndices`. Anything
+   *                      but strict DER plus one sighash byte, or an empty
+   *                      signature, is refused before anything is consumed or
+   *                      broadcast.
    * @param lateArgs    — Optional map from arg index to hex, for byte-string
    *                      arguments whose value is only known after signing (for
    *                      example a WOTS+ signature over sha256 of the ECDSA
@@ -2482,6 +2495,15 @@ export class RunarContract {
     // with two outstanding PreparedCalls, the other one may already have
     // committed its state, and putting back this call's entry state would
     // clobber it.
+    for (const idx of prepared.sigIndices) {
+      const sig = signatures[idx];
+      if (sig === undefined || isEmptySig(sig) || isChecksigFormatOrEmpty(sig)) continue; // F-247 reports a missing one
+      throw new Error(
+        `RunarContract.finalizeCall: signature for argument ${idx} of method '${prepared._methodName}' is not ` +
+          'strict DER followed by one sighash-type byte (an empty signature is allowed). ' +
+          'OP_CHECKSIG aborts on it; nothing was broadcast.',
+      );
+    }
     return this.finalizeCallOnce(prepared, signatures, lateArgs);
   }
 
@@ -3146,6 +3168,32 @@ export class RunarContract {
     const separator = this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
     if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
     return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
+  }
+
+  /**
+   * The script the preimage param `param` of `methodName` carries: the code part
+   * and `tail`, from after the OP_CODESEPARATOR the method checks it at. Throws
+   * when the artifact does not say which one that is. The lookup by method index
+   * is for artifacts without `scriptCodeParams`. It can name the wrong separator
+   * when there are more than one per method (stateful) or one in all (stateless).
+   *
+   * @internal
+   */
+  preimageScript(methodName: string, param: string, tail: string): string {
+    const { abi, scriptCodeParams, codeSeparatorIndices, parentClass, stateFields } = this.artifact;
+    const methods = abi.methods.filter((m) => m.isPublic);
+    const index = methods.findIndex((m) => m.name === methodName);
+    if (index < 0) throw new Error(`the artifact has no public method '${methodName}'`);
+    const slots = [methods[index]!.params.findIndex((p) => p.name === param)];
+    const stateful = parentClass !== undefined ? parentClass === 'StatefulSmartContract' : !!stateFields?.length;
+    if (this.recordedSeparator(index, 'SigHashPreimage', slots) === undefined
+        && (scriptCodeParams?.length || (codeSeparatorIndices?.length ?? 0) > (stateful ? methods.length : 1))) {
+      throw new Error(
+        `the artifact does not record which part of the script '${methodName}' checks '${param}' against` +
+          '; compile the contract again with a current compiler',
+      );
+    }
+    return this.covenantSubscript(this.getCodePartHex() + tail, index, slots);
   }
 
   /**

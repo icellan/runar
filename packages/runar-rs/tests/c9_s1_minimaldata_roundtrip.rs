@@ -117,6 +117,7 @@ fn ctor_bytestring_artifact() -> RunarArtifact {
                 is_terminal: None,
                 uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
         },
         // Template: OP_CODESEPARATOR-ish filler byte, the ctor-slot OP_0

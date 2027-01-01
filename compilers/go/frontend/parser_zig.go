@@ -161,6 +161,10 @@ type zigParser struct {
 
 	// N-448: token indexes of string literals whose bare use is legal.
 	bareLiteralOK map[int]bool
+
+	// callCount (F-0548) counts the calls and `@mod`s parsed so far: `@mod`
+	// copies its divisor, which must hold neither.
+	callCount int
 }
 
 func (p *zigParser) addError(msg string) {
@@ -248,8 +252,9 @@ func (p *zigParser) tokenize(source string) []zigToken {
 			continue
 		}
 
-		// Block comment: /* ... */
+		// F-0717: Zig has no block comments. Skipped after the error.
 		if ch == '/' && peekN(1) == '*' {
+			p.errors = append(p.errors, lexDiag(ZigBlockCommentMsg, p.fileName, tokenLine, tokenCol))
 			advance()
 			advance()
 			for pos < len(source)-1 {
@@ -460,12 +465,6 @@ var zigTypeMap = map[string]string{
 	"i64":          "bigint",
 	"i128":         "bigint",
 	"isize":        "bigint",
-	"u8":           "bigint",
-	"u16":          "bigint",
-	"u32":          "bigint",
-	"u64":          "bigint",
-	"u128":         "bigint",
-	"usize":        "bigint",
 	"comptime_int": "bigint",
 	"Bigint":       "bigint",
 	"BigintBig":    "bigint",
@@ -527,10 +526,30 @@ func (p *zigParser) advance() zigToken {
 	return tok
 }
 
+// zigTokText is how a kind passed to expect is written in source (F-0944).
+var zigTokText = map[zigTokenKind]string{
+	zigTokAssign:    "=",
+	zigTokColon:     ":",
+	zigTokComma:     ",",
+	zigTokConst:     "const",
+	zigTokDot:       ".",
+	zigTokFn:        "fn",
+	zigTokIdent:     "identifier",
+	zigTokLBrace:    "{",
+	zigTokLParen:    "(",
+	zigTokNumber:    "number",
+	zigTokPub:       "pub",
+	zigTokRBrace:    "}",
+	zigTokRBracket:  "]",
+	zigTokRParen:    ")",
+	zigTokSemicolon: ";",
+	zigTokStruct:    "struct",
+}
+
 func (p *zigParser) expect(kind zigTokenKind) zigToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(zigTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }
@@ -619,7 +638,12 @@ func (p *zigParser) parseType() zigParsedType {
 
 	// Simple identifier type
 	if p.check(zigTokIdent) {
+		loc := p.loc()
 		name := p.advance().value
+		if msg := unsignedTypeMessage(name); msg != "" {
+			p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError, Loc: &loc})
+			return zigParsedType{typeNode: PrimitiveType{Name: "bigint"}, rawName: name}
+		}
 		mapped := zigMapType(name)
 		return zigParsedType{typeNode: zigMakePrimitiveOrCustom(mapped), rawName: name}
 	}
@@ -1280,7 +1304,7 @@ func (p *zigParser) parseStatementInner() Statement {
 		if !p.check(zigTokSemicolon) {
 			value = p.parseExpression()
 		}
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		return ReturnStmt{Value: value, SourceLocation: loc}
 	}
 
@@ -1303,7 +1327,7 @@ func (p *zigParser) parseStatementInner() Statement {
 		p.advance() // '_'
 		p.advance() // '='
 		expr := p.parseExpression()
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		if _, ok := expr.(Identifier); ok {
 			return nil
 		}
@@ -1328,7 +1352,7 @@ func (p *zigParser) parseStatementInner() Statement {
 	// Simple assignment: target = value
 	if p.match(zigTokAssign) {
 		value := p.parseExpression()
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 	}
 
@@ -1336,7 +1360,7 @@ func (p *zigParser) parseStatementInner() Statement {
 	compoundOp := p.parseCompoundAssignmentOp()
 	if compoundOp != "" {
 		rhs := p.parseExpression()
-		p.match(zigTokSemicolon)
+		p.expect(zigTokSemicolon)
 		return AssignmentStmt{
 			Target: target,
 			Value:  BinaryExpr{Op: compoundOp, Left: target, Right: rhs},
@@ -1344,7 +1368,7 @@ func (p *zigParser) parseStatementInner() Statement {
 		}
 	}
 
-	p.match(zigTokSemicolon)
+	p.expect(zigTokSemicolon)
 	return ExpressionStmt{Expr: target, SourceLocation: loc}
 }
 
@@ -1361,7 +1385,7 @@ func (p *zigParser) parseVariableDecl(loc SourceLocation) Statement {
 
 	p.expect(zigTokAssign)
 	init := p.parseExpression()
-	p.match(zigTokSemicolon)
+	p.expect(zigTokSemicolon)
 
 	return VariableDeclStmt{
 		Name:           name,
@@ -1787,7 +1811,7 @@ func (p *zigParser) parsePrimary() Expression {
 		return ArrayLiteralExpr{Elements: elements}
 	}
 
-	// Zig @builtins: @divTrunc, @mod, @shlExact, @shrExact, @intCast, @truncate, @as, ...
+	// Zig @builtins: @divTrunc, @mod, @intCast, @as, ...
 	if tok.kind == zigTokAt {
 		p.advance()
 		builtinName := p.expect(zigTokIdent).value
@@ -1848,30 +1872,34 @@ func (p *zigParser) parsePrimary() Expression {
 
 func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression {
 	// @divTrunc(a, b) -> a / b
-	// @mod(a, b) -> a % b
-	// @shlExact(a, b) -> a << b
-	// @shrExact(a, b) -> a >> b
+	// @mod(a, b) -> ((a % b) + b) % b
+	// F-0548: every builtin not listed here is refused. @truncate drops high
+	// bits and @shlExact / @shrExact trap on lost bits; the script would do
+	// neither.
 	switch name {
-	case "divTrunc", "mod", "shlExact", "shrExact":
+	case "divTrunc", "mod":
 		p.expect(zigTokLParen)
 		left := p.parseExpression()
 		p.expect(zigTokComma)
+		callsBefore := p.callCount
 		right := p.parseExpression()
 		p.expect(zigTokRParen)
-		var op string
-		switch name {
-		case "divTrunc":
-			op = "/"
-		case "mod":
-			op = "%"
-		case "shlExact":
-			op = "<<"
-		case "shrExact":
-			op = ">>"
+		if name == "divTrunc" {
+			return BinaryExpr{Op: "/", Left: left, Right: right}
 		}
-		return BinaryExpr{Op: op, Left: left, Right: right}
+		// F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of the
+		// dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+		if p.callCount != callsBefore {
+			p.addError(fmt.Sprintf("line %d: the divisor of @mod must not contain a call or another @mod: assign it to a const first", tokLine))
+			// The divisor is not repeated: refused @mods nested in it would
+			// grow the tree exponentially.
+			return BinaryExpr{Op: "%", Left: left, Right: right}
+		}
+		p.callCount++
+		sum := BinaryExpr{Op: "+", Left: BinaryExpr{Op: "%", Left: left, Right: right}, Right: right}
+		return BinaryExpr{Op: "%", Left: sum, Right: right}
 
-	case "intCast", "truncate":
+	case "intCast":
 		p.expect(zigTokLParen)
 		inner := p.parseExpression()
 		p.expect(zigTokRParen)
@@ -1891,12 +1919,6 @@ func (p *zigParser) parseZigBuiltin(name string, tokLine, tokCol int) Expression
 		p.parseExpression()
 		p.expect(zigTokRParen)
 		return Identifier{Name: "__import"}
-
-	case "embedFile":
-		p.expect(zigTokLParen)
-		arg := p.parseExpression()
-		p.expect(zigTokRParen)
-		return arg
 	}
 
 	// Unknown @builtin
@@ -1981,6 +2003,7 @@ func (p *zigParser) parsePostfixChain(expr Expression) Expression {
 				}
 				args = kept
 			}
+			p.callCount++
 			expr = CallExpr{Callee: expr, Args: args}
 			continue
 		}

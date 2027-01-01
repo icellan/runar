@@ -922,6 +922,11 @@ pub fn emitArtifactStamped(
                     if (st != sighash_directive.SIGHASH_DEFAULT) try w.print(",\"sigHashType\":{d}", .{st});
                 }
             }
+            // F-0901: only a transaction with nVersion > 1 can satisfy the `all`
+            // construction, so the SDK builds version 2 for this method.
+            if (method.is_public and usesAllVariant(anf_program, stack_lower.methodBindings(method))) {
+                try w.writeAll(",\"bindingVariant\":\"all\"");
+            }
             try w.writeByte('}');
         }
     }
@@ -1227,6 +1232,24 @@ pub fn pqPubKeyParams(
 // ---------------------------------------------------------------------------
 // ANF IR JSON serialization (for inclusion in artifact)
 // ---------------------------------------------------------------------------
+
+/// Whether a check_preimage in `body`, or in a private helper it calls, has the
+/// `@bindingVariant all` construction (F-0901). The validator rejects recursion.
+fn usesAllVariant(program: types.ANFProgram, body: []const types.ANFBinding) bool {
+    for (body) |b| {
+        switch (b.value) {
+            .check_preimage => |cp| if (cp.binding_variant_all) return true,
+            .@"if" => |iff| if (usesAllVariant(program, iff.then) or usesAllVariant(program, iff.@"else")) return true,
+            .loop => |lp| if (usesAllVariant(program, lp.body)) return true,
+            .method_call => |mc| for (program.methods) |h| {
+                if (!h.is_public and std.mem.eql(u8, h.name, mc.method) and
+                    usesAllVariant(program, stack_lower.methodBindings(h))) return true;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
 
 /// The `anf` of an artifact, which the SDK interpreters replay. F-0207: it
 /// carries every field `ir/json.zig` writes for --emit-ir, by the same omit

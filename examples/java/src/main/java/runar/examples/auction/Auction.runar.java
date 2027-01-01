@@ -18,9 +18,9 @@ import static runar.lang.Builtins.extractSequence;
  * Auction -- on-chain English auction.
  *
  * <p>Ports {@code examples/go/auction/Auction.runar.go} to Java.
- * Bidders compete by submitting progressively higher bids until a
- * block-height deadline. After the deadline, only the auctioneer can
- * close the auction.
+ * Bidders compete by submitting progressively higher bids until the
+ * auctioneer closes the auction, which is possible from block height
+ * {@code deadline} on.
  *
  * <p><b>Time enforcement — read this before copying the pattern.</b>
  * {@code nLockTime} is chosen by the <i>spender</i> and enforced by
@@ -85,7 +85,7 @@ class Auction extends StatefulSmartContract {
         this.highestBid = bidAmount;
     }
 
-    /** Finalise the auction after the deadline has passed. */
+    /** Finalise the auction, from block height {@code deadline} on. */
     @Public
     void close(Sig sig) {
         assertThat(checkSig(sig, this.auctioneer));

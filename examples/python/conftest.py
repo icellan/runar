@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import runar
+
 # Ensure `runar_compiler` (compilers/python) is importable for tests that
 # exercise `compile_check`, independent of what any other collected module
 # has already put on sys.path. Mirrors packages/runar-py/tests/conftest.py.
@@ -54,3 +56,10 @@ def load_contract(file_path: str):
             sys.modules[module_name] = previous
         raise
     return module
+
+
+@pytest.fixture(autouse=True)
+def _reset_runar_mocks():
+    """A mock value that one test sets does not reach the next test (F-0977)."""
+    yield
+    runar.reset_mocks()

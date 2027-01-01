@@ -354,6 +354,15 @@ public final class AnfInterpreter {
      * <p>{@code checkPreimage(preimage)} computes
      * {@code SHA256(SHA256(preimage))} and compares to {@code ctx.sighash}
      * — the on-chain {@code OP_PUSH_TX} semantic.
+     *
+     * <p>F-0227: pass the BIP-143 preimage as the {@code txPreimage} argument,
+     * as hex or {@code byte[]}. Every {@code extract*} builtin reads it. The
+     * state in its scriptCode must be {@code currentState}, and the code in it
+     * must be that of {@code ctx.artifact} with {@code constructorArgs}, from
+     * after the OP_CODESEPARATOR the method checks the preimage at; anything else
+     * throws {@link OnChainUnverifiableException}. So does a method that
+     * creates a continuation: its output scripts cannot be rebuilt here, so the
+     * preimage's hashOutputs cannot be checked.
      */
     public static ExecutionResult executeOnChainAuthoritative(
         Map<String, Object> anf,
@@ -374,17 +383,51 @@ public final class AnfInterpreter {
 
     /**
      * Required cryptographic context for {@link #executeOnChainAuthoritative}.
-     * The 32-byte BIP-143 sighash that crypto built-ins verify against.
+     * {@code sighash} is the 32-byte BIP-143 sighash that crypto built-ins verify
+     * against. {@code artifact} is the artifact the ANF belongs to. It is needed
+     * when the method calls {@code checkPreimage}, as every stateful method does:
+     * with the constructor args it gives the script the preimage must carry. A
+     * null artifact refuses such a call.
      */
-    public record OnChainCryptoContext(byte[] sighash) {
+    public record OnChainCryptoContext(byte[] sighash, RunarArtifact artifact) {
         public OnChainCryptoContext {
             if (sighash != null) sighash = sighash.clone();
         }
+
+        /** A context without the artifact, for methods without {@code checkPreimage}. */
+        public OnChainCryptoContext(byte[] sighash) {
+            this(sighash, null);
+        }
+
+        /** This context with the artifact set. */
+        public OnChainCryptoContext withArtifact(RunarArtifact artifact) {
+            return new OnChainCryptoContext(sighash, artifact);
+        }
+
         @Override public byte[] sighash() { return sighash == null ? null : sighash.clone(); }
 
         /** Convenience constructor accepting a hex-encoded sighash. */
         public static OnChainCryptoContext fromHex(String hex) {
             return new OnChainCryptoContext(HEX.parseHex(hex));
+        }
+    }
+
+    /**
+     * What on-chain mode verifies against. {@code preimage} is the argument whose
+     * hash256 is the sighash, after {@link #bindPreimage} has checked its
+     * scriptCode; null when there is none.
+     */
+    static final class RealCrypto {
+        final byte[] sighash;
+        final byte[] preimage;
+        /** A {@code checkPreimage} of that argument has passed in this run. */
+        boolean preimageChecked;
+        /** A non-empty signature has been checked in this run. */
+        boolean signed;
+
+        RealCrypto(byte[] sighash, byte[] preimage) {
+            this.sighash = sighash;
+            this.preimage = preimage;
         }
     }
 
@@ -398,7 +441,7 @@ public final class AnfInterpreter {
      * assert failed in <methodName>: binding '<bindingName>' evaluated to false
      * }</pre>
      */
-    public static final class AssertionFailureException extends RuntimeException {
+    public static class AssertionFailureException extends RuntimeException {
         private final String methodName;
         private final String bindingName;
 
@@ -426,6 +469,25 @@ public final class AnfInterpreter {
         private static String formatMessage(String methodName, String bindingName) {
             return "assert failed in " + (methodName == null ? "" : methodName)
                 + ": binding '" + (bindingName == null ? "" : bindingName) + "' evaluated to false";
+        }
+    }
+
+    /**
+     * Thrown by {@link #executeOnChainAuthoritative} when a check of the
+     * compiled script cannot be reproduced off chain, or the reproduction
+     * disagrees with the preimage. A refusal, like every
+     * {@link AssertionFailureException}.
+     */
+    public static final class OnChainUnverifiableException extends AssertionFailureException {
+        private final String reason;
+
+        public OnChainUnverifiableException(String methodName, String bindingName, String reason) {
+            super(methodName, bindingName);
+            this.reason = reason;
+        }
+
+        @Override public String getMessage() {
+            return "on-chain check refused in " + methodName() + " at binding '" + bindingName() + "': " + reason;
         }
     }
 
@@ -461,7 +523,7 @@ public final class AnfInterpreter {
         Map<String, Object> args,
         List<Object> constructorArgs,
         boolean strict,
-        OnChainCryptoContext realCrypto,
+        OnChainCryptoContext onChain,
         WitnessContext witness
     ) {
         if (anf == null) {
@@ -505,7 +567,11 @@ public final class AnfInterpreter {
         Map<String, Object> env = new LinkedHashMap<>();
         for (Map<String, Object> p : properties) {
             String pname = (String) p.get("name");
-            if (currentState.containsKey(pname)) {
+            // A readonly property is part of the script, so on chain the state cannot
+            // set it: its initial value or constructor arg wins.
+            boolean fixed = onChain != null && Boolean.TRUE.equals(p.get("readonly"))
+                && (p.get("initialValue") != null || ctorIdx.get(pname) < constructorArgs.size());
+            if (currentState.containsKey(pname) && !fixed) {
                 env.put(pname, currentState.get(pname));
             } else if (p.get("initialValue") != null) {
                 env.put(pname, p.get("initialValue"));
@@ -531,7 +597,10 @@ public final class AnfInterpreter {
             // `txPreimage` (a real preimage is bytes), which `extractAmount`
             // then returns.
             boolean callerBound = ("_newAmount".equals(pname) && args.containsKey(pname))
-                || ("txPreimage".equals(pname) && isInteger(args.get(pname)));
+                || ("txPreimage".equals(pname) && (isInteger(args.get(pname))
+                    // F-0227: on-chain mode takes the real preimage, as hex or bytes.
+                    || (onChain != null
+                        && (args.get(pname) instanceof String || args.get(pname) instanceof byte[]))));
             if (IMPLICIT_PARAMS.contains(pname) && !callerBound) continue;
             if (pname != null && pname.startsWith("_prevOutScript_")) {
                 int idx;
@@ -577,7 +646,7 @@ public final class AnfInterpreter {
                 continue;
             }
             if (args.containsKey(pname)) {
-                env.put(pname, args.get(pname));
+                env.put(paramSlot(anf, pname), args.get(pname));
             } else if (pname != null && pname.endsWith("@local")) {
                 // N-360: a property-named public param the method reassigns is
                 // bound in the ANF under its `<name>@local` slot; the caller's
@@ -607,7 +676,11 @@ public final class AnfInterpreter {
         // State-class outputs (state continuation + raw) in source order (finding G1).
         List<OrderedOutput> outputs = new ArrayList<>();
 
-        evalBindings(anf, listOfObjects(method.get("body")), env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName);
+        Map<String, byte[]> scriptBytes = new HashMap<>();
+        RealCrypto realCrypto = onChain == null ? null
+            : new RealCrypto(onChain.sighash(), bindPreimage(onChain, params, anf, env, constructorArgs, methodName, scriptBytes));
+
+        evalBindings(anf, listOfObjects(method.get("body")), env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, scriptBytes);
 
         Map<String, Object> newState = new LinkedHashMap<>();
         newState.putAll(currentState);
@@ -628,7 +701,7 @@ public final class AnfInterpreter {
         List<DataOutput> rawOutputs,
         List<OrderedOutput> outputs,
         boolean strict,
-        OnChainCryptoContext realCrypto,
+        RealCrypto realCrypto,
         WitnessContext witness,
         String methodName
     ) {
@@ -647,7 +720,7 @@ public final class AnfInterpreter {
         List<DataOutput> rawOutputs,
         List<OrderedOutput> outputs,
         boolean strict,
-        OnChainCryptoContext realCrypto,
+        RealCrypto realCrypto,
         WitnessContext witness,
         String methodName,
         Map<String, byte[]> scriptBytes
@@ -757,7 +830,7 @@ public final class AnfInterpreter {
         List<DataOutput> rawOutputs,
         List<OrderedOutput> outputs,
         boolean strict,
-        OnChainCryptoContext realCrypto,
+        RealCrypto realCrypto,
         WitnessContext witness,
         String methodName,
         java.util.Set<String> continuationTaint,
@@ -780,6 +853,10 @@ public final class AnfInterpreter {
             Map<String, Object> valueNode = asObject(binding.get("value"));
             Object val = evalValue(anf, valueNode, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, bindingName, continuationTaint, scriptBytes, mockedPrologueAsserts);
             env.put(bindingName, val);
+            // A ByteString that an operation makes is not the argument whose name it takes.
+            if (val instanceof String && List.of("call", "bin_op", "unary_op").contains(valueNode.get("kind"))) {
+                scriptBytes.remove(bindingName);
+            }
             if (isContinuationOrigin(valueNode) || refsTainted(valueNode, continuationTaint)) {
                 continuationTaint.add(bindingName);
             }
@@ -847,7 +924,7 @@ public final class AnfInterpreter {
         List<DataOutput> rawOutputs,
         List<OrderedOutput> outputs,
         boolean strict,
-        OnChainCryptoContext realCrypto,
+        RealCrypto realCrypto,
         WitnessContext witness,
         String methodName,
         String bindingName,
@@ -863,9 +940,9 @@ public final class AnfInterpreter {
                 // stack item, so its raw bytes (seeded under the param name by
                 // evalMethodCall) follow the load. A public method's params
                 // have no entry: this clears.
-                String pname = (String) value.get("name");
-                aliasScriptBytes(scriptBytes, pname, bindingName);
-                return env.get(pname);
+                String slot = paramSlot(anf, (String) value.get("name"));
+                aliasScriptBytes(scriptBytes, slot, bindingName);
+                return env.get(slot);
             }
             case "load_prop": {
                 // F-0488: the property slot keeps the exact bytes update_prop
@@ -992,11 +1069,10 @@ public final class AnfInterpreter {
                 }
                 // The single funnel every numeric builtin (`abs`, `min`, `max`,
                 // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-                // operands through. Only a NUMERIC byte-op result ever carries
-                // threaded bytes, and a bigint argument is exactly what those
-                // builtins decode with fRequireMinimal on chain — a ByteString
-                // argument can never carry an entry here, so gating every
-                // argument costs nothing and cannot miss a builtin.
+                // operands through. A bigint argument is exactly what those builtins
+                // decode with fRequireMinimal on chain. The only ByteString with an
+                // entry here is the bound preimage, which the gate skips, so gating
+                // every argument costs nothing and cannot miss a builtin.
                 // `pack` is exempt (#320): it opens with OP_BIN2NUM, which
                 // normalises.
                 if (!"pack".equals(func)) {
@@ -1014,6 +1090,15 @@ public final class AnfInterpreter {
                         throw new AssertionFailureException(methodName, bindingName);
                     }
                     return null;
+                }
+                if (realCrypto != null && "checkPreimage".equals(func)) {
+                    Object preimage = argVals.isEmpty() ? null : argVals.get(0);
+                    boolean bound = !argNames.isEmpty() && scriptBytes.containsKey(argNames.get(0));
+                    return checkBoundPreimage(preimage, bound, realCrypto, methodName, bindingName, Map.of());
+                }
+                if (realCrypto != null && !argVals.isEmpty()
+                    && ("checkSig".equals(func) || "checkMultiSig".equals(func))) {
+                    checkSignatureDigest(argVals.get(0), realCrypto, methodName, bindingName);
                 }
                 return evalCall(func, argVals, realCrypto, witness);
             }
@@ -1080,6 +1165,12 @@ public final class AnfInterpreter {
                     // (the previous taint heuristic misfired on them; see
                     // BUG-002).
                     if (Boolean.TRUE.equals(value.get("isAutoInjectedStateCheck"))) {
+                        // F-0227: on-chain mode must not skip a check it cannot make.
+                        if (realCrypto != null) {
+                            throw new OnChainUnverifiableException(methodName, bindingName,
+                                "the continuation outputs cannot be rebuilt off-chain, so their hash cannot be "
+                                    + "checked against the preimage hashOutputs");
+                        }
                         return null;
                     }
                     // F-164 (round 2): the auto-injected prologue's
@@ -1110,8 +1201,17 @@ public final class AnfInterpreter {
                 // is also present.
                 if (realCrypto == null) return Boolean.TRUE;
                 String preRef = (String) value.get("preimage");
-                return verifyPreimageReal(env.get(preRef), realCrypto.sighash());
+                return checkBoundPreimage(
+                    env.get(preRef), scriptBytes.containsKey(preRef), realCrypto, methodName, bindingName, value);
             }
+            case "raw_script": {
+                if (realCrypto == null) return null;
+                throw new OnChainUnverifiableException(methodName, bindingName,
+                    "an asm() span of the method cannot be checked off-chain");
+            }
+            // bindPreimage has compared the state in the preimage with currentState.
+            case "deserialize_state":
+                return null;
             case "update_prop": {
                 String pname = (String) value.get("name");
                 Object newVal = env.get((String) value.get("value"));
@@ -1191,6 +1291,18 @@ public final class AnfInterpreter {
         }
     }
 
+    /**
+     * The {@code env} / {@code scriptBytes} key of parameter {@code name}. A
+     * property and a parameter of one name are two values on chain, so the
+     * parameter gets a key of its own: {@code load_param} and {@code load_prop}
+     * must not read each other's value.
+     */
+    private static String paramSlot(Map<String, Object> anf, String name) {
+        boolean shadowed = anf != null && listOfObjects(anf.get("properties")).stream()
+            .anyMatch(p -> name.equals(p.get("name")));
+        return shadowed ? name + "@param" : name;
+    }
+
     private static Object evalMethodCall(
         Map<String, Object> anf,
         String methodName,
@@ -1201,7 +1313,7 @@ public final class AnfInterpreter {
         List<DataOutput> rawOutputs,
         List<OrderedOutput> outputs,
         boolean strict,
-        OnChainCryptoContext realCrypto,
+        RealCrypto realCrypto,
         WitnessContext witness,
         String callerMethodName,
         List<String> argNames,
@@ -1236,11 +1348,11 @@ public final class AnfInterpreter {
                 }
                 List<Map<String, Object>> params = listOfObjects(m.get("params"));
                 for (int i = 0; i < params.size() && i < argVals.size(); i++) {
-                    String pname = (String) params.get(i).get("name");
-                    callEnv.put(pname, argVals.get(i));
+                    String slot = paramSlot(anf, (String) params.get(i).get("name"));
+                    callEnv.put(slot, argVals.get(i));
                     byte[] raw = callerScriptBytes.get(argNames.get(i));
-                    if (raw != null) callScriptBytes.put(pname, raw);
-                    else callScriptBytes.remove(pname);
+                    if (raw != null) callScriptBytes.put(slot, raw);
+                    else callScriptBytes.remove(slot);
                 }
                 List<Map<String, Object>> body = listOfObjects(m.get("body"));
                 Map<String, Object> childDelta = new LinkedHashMap<>();
@@ -1586,7 +1698,8 @@ public final class AnfInterpreter {
         Map<String, byte[]> scriptBytes, String ref, Object val
     ) {
         byte[] raw = scriptBytes.get(ref);
-        if (raw == null) return;
+        // The bound preimage is a ByteString; a byte-op result is a BigInteger.
+        if (raw == null || !(val instanceof BigInteger)) return;
         if (!java.util.Arrays.equals(raw, MockCrypto.encodeScriptNumber(toBigInt(val)))) {
             throw new InterpreterException(
                 "non-minimally encoded script number: operand '" + ref + "' occupies "
@@ -1618,7 +1731,16 @@ public final class AnfInterpreter {
     // Built-in calls
     // ------------------------------------------------------------------
 
-    static Object evalCall(String func, List<Object> args, OnChainCryptoContext realCrypto, WitnessContext witness) {
+    static Object evalCall(String func, List<Object> args, RealCrypto realCrypto, WitnessContext witness) {
+        // F-0227: on-chain mode reads every field from the preimage, never a mock.
+        if (realCrypto != null && PREIMAGE_FIELDS.containsKey(func)) {
+            String field = HEX.formatHex(preimageField(func, args.isEmpty() ? null : args.get(0)));
+            return switch (PREIMAGE_FIELDS.get(func).kind()) {
+                case 'u' -> bin2numBigInt(field + "00");
+                case 's' -> bin2numBigInt(field);
+                default -> field;
+            };
+        }
         switch (func) {
             // Mocked crypto unless real-crypto context is supplied.
             case "checkSig": {
@@ -1632,7 +1754,7 @@ public final class AnfInterpreter {
                     throw new InterpreterException("checkSig: " + reason
                         + " \u2014 OP_CHECKSIG aborts the script on a malformed signature or public key encoding, it does not push false");
                 }
-                boolean ok = verifyEcdsaReal(args.get(0), args.get(1), realCrypto.sighash());
+                boolean ok = verifyEcdsaReal(args.get(0), args.get(1), realCrypto.sighash);
                 // N-198: NULLFAIL (BIP146). On a node, a NON-EMPTY signature
                 // that does not verify aborts the script; only an empty one
                 // pushes false. So the arm of `checkSig(a, A) || checkSig(b, B)`
@@ -1648,11 +1770,10 @@ public final class AnfInterpreter {
             }
             case "checkMultiSig": {
                 if (realCrypto == null) return Boolean.TRUE;
-                return verifyMultiSigReal(args.get(0), args.get(1), realCrypto.sighash());
+                return verifyMultiSigReal(args.get(0), args.get(1), realCrypto.sighash);
             }
             case "checkPreimage": {
-                if (realCrypto == null) return Boolean.TRUE;
-                return verifyPreimageReal(args.get(0), realCrypto.sighash());
+                return Boolean.TRUE; // on-chain mode answers it in evalValue
             }
 
             // Real hashes
@@ -2273,6 +2394,212 @@ public final class AnfInterpreter {
         } catch (NoSuchAlgorithmException e) {
             return false;
         }
+    }
+
+    /** Offset, length and kind of a preimage field; see {@link #PREIMAGE_FIELDS}. */
+    private record PreimageField(int offset, int length, char kind) {}
+
+    /**
+     * F-0227: where the compiled extractors split each field out of the
+     * BIP-143 preimage. A negative offset counts from the end; length 0 is
+     * scriptCode, which runs from byte 104 to 52 bytes before the end. Kind
+     * {@code u} is a zero-padded OP_BIN2NUM, {@code s} a plain one, {@code b}
+     * bytes.
+     */
+    private static final Map<String, PreimageField> PREIMAGE_FIELDS = Map.ofEntries(
+        Map.entry("extractVersion", new PreimageField(0, 4, 'u')),
+        Map.entry("extractHashPrevouts", new PreimageField(4, 32, 'b')),
+        Map.entry("extractHashSequence", new PreimageField(36, 32, 'b')),
+        Map.entry("extractOutpoint", new PreimageField(68, 36, 'b')),
+        Map.entry("extractInputIndex", new PreimageField(100, 4, 's')),
+        Map.entry("extractScriptCode", new PreimageField(104, 0, 'b')),
+        Map.entry("extractAmount", new PreimageField(-52, 8, 's')),
+        Map.entry("extractSequence", new PreimageField(-44, 4, 'u')),
+        Map.entry("extractOutputHash", new PreimageField(-40, 32, 'b')),
+        Map.entry("extractOutputs", new PreimageField(-40, 32, 'b')),
+        Map.entry("extractLocktime", new PreimageField(-8, 4, 'u')),
+        Map.entry("extractSigHashType", new PreimageField(-4, 4, 'u'))
+    );
+
+    /** The bytes {@code func} splits out; throws where the script's OP_SPLIT aborts. */
+    private static byte[] preimageField(String func, Object preimage) {
+        byte[] bytes = toBytes(preimage);
+        if (bytes == null) {
+            throw new InterpreterException(func + ": on-chain mode aborts: the preimage must be hex or bytes");
+        }
+        PreimageField f = PREIMAGE_FIELDS.get(func);
+        int start = f.offset() < 0 ? bytes.length + f.offset() : f.offset();
+        int end = f.length() == 0 ? bytes.length - 52 : start + f.length();
+        if (start < 0 || end < start || end > bytes.length) {
+            throw new InterpreterException(
+                func + ": preimage of " + bytes.length + " bytes is too short; OP_SPLIT aborts");
+        }
+        return Arrays.copyOfRange(bytes, start, end);
+    }
+
+    /**
+     * The script in a scriptCode, as hex, or null when its CompactSize length is
+     * wrong.
+     */
+    private static String scriptCodeScript(byte[] scriptCode) {
+        if (scriptCode.length == 0) return null;
+        int first = scriptCode[0] & 0xff;
+        int size = first == 0xfd ? 2 : first == 0xfe ? 4 : first == 0xff ? 8 : 0;
+        if (scriptCode.length < 1 + size) return null;
+        BigInteger length = size == 0
+            ? BigInteger.valueOf(first)
+            : unsignedLE(Arrays.copyOfRange(scriptCode, 1, 1 + size));
+        String script = HEX.formatHex(scriptCode, 1 + size, scriptCode.length);
+        return length.equals(BigInteger.valueOf(script.length() / 2)) ? script : null;
+    }
+
+    /**
+     * Refuse unless the scriptCode of every SigHashPreimage argument whose
+     * hash256 is the sighash is this contract's: the state of the call, and the
+     * code the artifact and {@code constructorArgs} give, from where the method
+     * checks that argument. Each one gets an entry in {@code scriptBytes}, which
+     * follows the value through aliases, branches and helpers; no other
+     * ByteString has one. Returns the preimage, or null.
+     */
+    private static byte[] bindPreimage(
+        OnChainCryptoContext ctx, List<Map<String, Object>> params, Map<String, Object> anf,
+        Map<String, Object> env, List<Object> constructorArgs, String methodName, Map<String, byte[]> scriptBytes
+    ) {
+        byte[] bound = null;
+        for (Map<String, Object> param : params) {
+            String name = (String) param.get("name");
+            String slot = paramSlot(anf, name);
+            Object preimage = env.get(slot);
+            if (!"SigHashPreimage".equals(param.get("type")) || !verifyPreimageReal(preimage, ctx.sighash())) continue;
+            String script = scriptCodeScript(preimageField("extractScriptCode", preimage));
+            boolean stateful = listOfObjects(anf.get("properties")).stream()
+                .anyMatch(p -> !Boolean.TRUE.equals(p.get("readonly")));
+            String tail = stateful ? "6a" + checkPreimageState(script, anf, env, methodName, name) : "";
+            checkPreimageScript(script, tail, constructorArgs, ctx.artifact(), methodName, name);
+            bound = toBytes(preimage);
+            scriptBytes.put(slot, bound);
+        }
+        return bound;
+    }
+
+    /**
+     * Refuse unless {@code script} is the script of the artifact with
+     * {@code constructorArgs} and the state in {@code tail}, from after the
+     * OP_CODESEPARATOR the method checks its preimage at. An inscription in it is
+     * data, not code: it is taken over.
+     */
+    private static void checkPreimageScript(
+        String script, String tail, List<Object> constructorArgs, RunarArtifact artifact,
+        String methodName, String bindingName
+    ) {
+        if (artifact == null) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the artifact is needed to compare the preimage's scriptCode with the contract's script");
+        }
+        String expected;
+        try {
+            RunarContract contract = new RunarContract(artifact, constructorArgs);
+            Inscription inscription = Inscription.parseEnvelope(script == null ? "" : script);
+            if (inscription != null) contract.withInscription(inscription);
+            expected = contract.preimageScript(methodName, bindingName, tail);
+        } catch (RuntimeException e) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the contract's script cannot be built: " + e.getMessage());
+        }
+        if (!expected.equalsIgnoreCase(script)) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the preimage's scriptCode is not the script of this contract");
+        }
+    }
+
+    /** Why {@link #checkSignatureDigest} and {@link #checkBoundPreimage} refuse. */
+    private static final String OTHER_DIGEST =
+        "a signature covers another digest than the supplied sighash: "
+            + "it is checked at another point of the script than the preimage, or has another sighash type";
+
+    /**
+     * On chain each check hashes the transaction with the script from the last
+     * OP_CODESEPARATOR on, and a signature brings its own sighash type. This mode
+     * has one digest: that of the preimage, where the method checks it. Refuse a
+     * non-empty signature that has another one, before that check or of another
+     * type. Without a preimage the type is unknown and is not checked.
+     */
+    private static void checkSignatureDigest(Object sigs, RealCrypto realCrypto, String methodName, String bindingName) {
+        for (Object sig : sigs instanceof List<?> list ? list : java.util.Collections.singletonList(sigs)) {
+            byte[] bytes = toBytes(sig);
+            if (bytes == null || bytes.length == 0) continue;
+            realCrypto.signed = true;
+            if (realCrypto.preimage != null
+                && !(realCrypto.preimageChecked && hasSighashType(realCrypto.preimage, bytes[bytes.length - 1]))) {
+                throw new OnChainUnverifiableException(methodName, bindingName, OTHER_DIGEST);
+            }
+        }
+    }
+
+    /** The last four bytes of a BIP-143 preimage are its sighash type, little-endian. */
+    private static boolean hasSighashType(byte[] preimage, byte type) {
+        return Arrays.equals(new byte[] {type, 0, 0, 0}, Arrays.copyOfRange(preimage, preimage.length - 4, preimage.length));
+    }
+
+    /**
+     * {@code checkPreimage} on chain: false when the hash differs, or the sighash
+     * type is not the one the script appends to its signature ({@code node}, the
+     * {@code check_preimage} value: {@code sighashFlag}, default 0x41).
+     * {@code bound}: the operand is an argument that {@link #bindPreimage}
+     * compared with the contract's script. Equal bytes from elsewhere are not
+     * enough: this check may cover another part of it.
+     */
+    private static boolean checkBoundPreimage(
+        Object preimage, boolean bound, RealCrypto realCrypto, String methodName, String bindingName,
+        Map<String, Object> node
+    ) {
+        if (realCrypto.signed) throw new OnChainUnverifiableException(methodName, bindingName, OTHER_DIGEST);
+        if (!verifyPreimageReal(preimage, realCrypto.sighash)) return false;
+        if (!bound) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked");
+        }
+        byte[] bytes = toBytes(preimage);
+        Object flag = node.get("sighashFlag");
+        if (!hasSighashType(bytes, flag == null ? (byte) 0x41 : toBigInt(flag).byteValue())) return false;
+        int version = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
+        if ("all".equals(node.get("bindingVariant")) && version <= 1) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1");
+        }
+        realCrypto.preimageChecked = true;
+        return true;
+    }
+
+    /**
+     * Refuse unless the state section of the script, after its last OP_RETURN, is
+     * the serialization of the mutable properties the interpreter runs with. The
+     * whole section is compared: with a variable-length field, another state's
+     * bytes can end with the caller's. Returns the section.
+     */
+    private static String checkPreimageState(
+        String script, Map<String, Object> anf, Map<String, Object> env, String methodName, String bindingName
+    ) {
+        int at = script == null ? -1 : ScriptUtils.findLastOpReturn(script);
+        String section = at < 0 ? null : script.substring(at + 2);
+        List<RunarArtifact.StateField> fields = new ArrayList<>();
+        for (Map<String, Object> p : listOfObjects(anf.get("properties"))) {
+            if (Boolean.TRUE.equals(p.get("readonly"))) continue;
+            fields.add(new RunarArtifact.StateField(
+                (String) p.get("name"), (String) p.get("type"), fields.size(), null, null));
+        }
+        String state;
+        try {
+            state = StateSerializer.serialize(fields, env);
+        } catch (RuntimeException e) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the current state cannot be serialized: " + e.getMessage());
+        }
+        if (section == null || !section.equalsIgnoreCase(state)) {
+            throw new OnChainUnverifiableException(methodName, bindingName,
+                "the preimage's scriptCode does not carry the state the call runs with");
+        }
+        return state;
     }
 
     // ------------------------------------------------------------------

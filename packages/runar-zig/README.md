@@ -423,7 +423,8 @@ Built-ins are documented in Section 15; see the `runar.<fn>` re-exports.
 
 The compiler is invoked from the `runar-compiler` package (TypeScript) or
 the standalone Zig compiler (`compilers/zig/`). The Zig SDK ships only
-the **frontend wrapper** that runs parse → validate → typecheck and
+the **frontend wrapper** that runs parse → validate → typecheck →
+expand fixed arrays → ANF lowering and
 returns whether the contract is acceptable Rúnar. It does not produce
 hex script — for that, run the Rúnar CLI or one of the language compilers
 and load the resulting JSON via `RunarArtifact.fromJson`.
@@ -466,7 +467,7 @@ pub const CompileCheckResult = struct {
     pub fn deinit(self: CompileCheckResult, allocator: std.mem.Allocator) void;
 };
 
-pub const CompileCheckStage = enum { parse, validate, typecheck };
+pub const CompileCheckStage = enum { parse, validate, typecheck, lower };
 ```
 
 Typical use inside a unit test:
@@ -786,7 +787,11 @@ defer allocator.free(txid);
 `signatures` must hold exactly one entry per element of
 `prepared.sig_indices`, in the same order; any other count fails with
 `error.SignatureCountMismatch`, and an entry that is not hex with
-`error.SignatureNotHex`. `prepareCall` supports stateless contracts and
+`error.SignatureNotHex`. Each entry is strict DER (BIP66) followed by one
+sighash byte, or an empty string for a check that must fail (the other arm of
+`checkSig(a, A) || checkSig(b, B)`); anything else fails with
+`error.SignatureNotStrictDer`. These errors come before the broadcast, and
+`prepared` can be finalized again. `prepareCall` supports stateless contracts and
 stateful contracts whose public methods take `Sig` parameters. BIP-143 leaves
 the input scripts out of the sighash, so a real DER signature that is a byte or
 two shorter than the placeholder does not invalidate the signature; the
@@ -1477,7 +1482,7 @@ each group.
 ### 15.1 Compilation
 
 ```zig
-pub const CompileCheckStage = enum { parse, validate, typecheck };
+pub const CompileCheckStage = enum { parse, validate, typecheck, lower };
 
 pub const CompileCheckResult = struct {
     stage: ?CompileCheckStage,         // null when ok()
@@ -1581,6 +1586,7 @@ pub const ContractError = error{
     InsufficientFunds,
     SignatureCountMismatch,
     SignatureNotHex,
+    SignatureNotStrictDer,
     RawOutputLayoutUnsupported,
     TerminalAdditionalContractInputsUnsupported,
     AdditionalContractInputsUnsupported,
@@ -1589,6 +1595,7 @@ pub const ContractError = error{
     StatelessChangeParamsUnsupported,
     SingleContinuationMergeUnsupported,
     NoSingleScriptCode, // no single digest covers the params the SDK signs; text in lastScriptCodeMessage()
+    ScriptCodeNotRecorded, // the artifact does not say which part of the script a preimage param is checked against
     CodeSeparatorNotFound, // scriptCodeParams names a separator the script does not have; same text
     ChangeAddressMismatch,
     FundingSignerNeedsChangeAddress, // funding_signer without change_address
@@ -2313,7 +2320,7 @@ failure modes without a catch-all.
 |-----------|--------|----------|
 | `ProviderError` | [src/sdk_provider.zig](src/sdk_provider.zig) | `NotFound`, `BroadcastFailed`, `NetworkError`, `OutOfMemory` |
 | `SignerError` | [src/sdk_signer.zig](src/sdk_signer.zig) | `InvalidKey`, `SigningFailed`, `OutOfMemory`, `InvalidEncoding`, `InvalidLength`, `InvalidTransaction` |
-| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `SignatureNotHex`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `FundingSignerNeedsChangeAddress`, `TerminalFeeTooHigh`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
+| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `SignatureNotHex`, `SignatureNotStrictDer`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `ScriptCodeNotRecorded`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `FundingSignerNeedsChangeAddress`, `TerminalFeeTooHigh`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
 | `OpPushTxError` | [src/sdk_oppushtx.zig](src/sdk_oppushtx.zig) | `InvalidKey`, `InvalidTransaction`, `SigningFailed`, `InvalidEncoding`, `OutOfMemory` |
 | `WalletError` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | `WalletUnavailable`, `ActionFailed`, `SigningFailed`, `KeyDerivationFailed`, `InsufficientFunds`, `OutOfMemory`, `InvalidOutpoint` |
 | `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed`, `InvalidFeeRate` |

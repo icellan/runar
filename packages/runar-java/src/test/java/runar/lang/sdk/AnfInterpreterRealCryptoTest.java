@@ -220,10 +220,16 @@ class AnfInterpreterRealCryptoTest {
 
     @Test
     void checkPreimagePassesWhenPreimageHashesToSighash() throws Exception {
-        byte[] preimage = HEX.parseHex("deadbeefcafebabef00d");
+        // The contract's whole code is OP_1; the state after it is value = 0.
+        RunarArtifact artifact = RunarArtifact.fromJson("""
+            {"contractName": "PreimageGuard", "script": "51", "abi": {"constructor": {"params": []},
+             "methods": [{"name": "unlock", "isPublic": true,
+                          "params": [{"name": "preimage", "type": "SigHashPreimage"}]}]}}""");
+        byte[] preimage = HEX.parseHex(
+            "00".repeat(104) + "0a516a" + "00".repeat(8) + "00".repeat(48) + "41000000");
         byte[] sighash = hash256(preimage);
         AnfInterpreter.OnChainCryptoContext ctx =
-            new AnfInterpreter.OnChainCryptoContext(sighash);
+            new AnfInterpreter.OnChainCryptoContext(sighash, artifact);
 
         AnfInterpreter.ExecutionResult result = AnfInterpreter.executeOnChainAuthoritative(
             preimageGuardAnf(), "unlock",

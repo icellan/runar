@@ -681,7 +681,7 @@ class C extends SmartContract {
             sum = sum + i;
         }
         Bigint pick = (n > BigInteger.ZERO) ? sum : BigInteger.ZERO;
-        Bigint[] xs = new Bigint[] { BigInteger.ONE, BigInteger.TWO };
+        FixedArray<Bigint, 2> xs = new Bigint[] { BigInteger.ONE, BigInteger.TWO };
         assertThat(xs[0] == BigInteger.ONE);
         assertThat(pick == sum);
     }

@@ -556,10 +556,8 @@ pub const Builtins = struct {
     pub fn check(self: Builtins) void {
         const a = @divTrunc(self.x, 2);
         const b = @mod(self.x, 3);
-        const c = @shlExact(self.x, 2);
-        const d = @shrExact(self.x, 1);
         const e = @intCast(self.x);
-        runar.assert(a + b + c + d + e > 0);
+        runar.assert(a + b + e > 0);
     }
 };
 `)
@@ -570,9 +568,9 @@ pub const Builtins = struct {
 	}
 
 	body := result.Contract.Methods[0].Body
-	// 5 const declarations + 1 assert
-	if len(body) < 6 {
-		t.Fatalf("expected at least 6 statements, got %d", len(body))
+	// 3 const declarations + 1 assert
+	if len(body) < 4 {
+		t.Fatalf("expected at least 4 statements, got %d", len(body))
 	}
 
 	// @divTrunc -> /
@@ -593,23 +591,6 @@ pub const Builtins = struct {
 		}
 	}
 
-	// @shlExact -> <<
-	if decl, ok := body[2].(VariableDeclStmt); ok {
-		if binExpr, ok := decl.Init.(BinaryExpr); ok {
-			if binExpr.Op != "<<" {
-				t.Errorf("expected '<<' for @shlExact, got %s", binExpr.Op)
-			}
-		}
-	}
-
-	// @shrExact -> >>
-	if decl, ok := body[3].(VariableDeclStmt); ok {
-		if binExpr, ok := decl.Init.(BinaryExpr); ok {
-			if binExpr.Op != ">>" {
-				t.Errorf("expected '>>' for @shrExact, got %s", binExpr.Op)
-			}
-		}
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -488,8 +488,12 @@ public record RunarArtifact(
         }
     }
 
+    /**
+     * @param bindingVariant {@code "all"} when the method verifies its preimage with the
+     *     {@code @bindingVariant all} construction, whose spends need nVersion 2 (F-0901); null otherwise
+     */
     public record ABIMethod(String name, List<ABIParam> params, boolean isPublic, Boolean isTerminal,
-                            Boolean usesCodePart, Integer sigHashType) {
+                            Boolean usesCodePart, Integer sigHashType, String bindingVariant) {
         public ABIMethod {
             params = params == null ? List.of() : Collections.unmodifiableList(params);
         }
@@ -510,7 +514,22 @@ public record RunarArtifact(
         /** Backwards-compatible constructor: default sighash (ALL|FORKID, 0x41). */
         public ABIMethod(String name, List<ABIParam> params, boolean isPublic, Boolean isTerminal,
                          Boolean usesCodePart) {
-            this(name, params, isPublic, isTerminal, usesCodePart, null);
+            this(name, params, isPublic, isTerminal, usesCodePart, null, null);
+        }
+
+        /** Backwards-compatible constructor: the default binding variant. */
+        public ABIMethod(String name, List<ABIParam> params, boolean isPublic, Boolean isTerminal,
+                         Boolean usesCodePart, Integer sigHashType) {
+            this(name, params, isPublic, isTerminal, usesCodePart, sigHashType, null);
+        }
+
+        /**
+         * The nVersion a call to this method needs. {@code bindingVariant} "all"
+         * derives a signature that nodes accept only above version 1 (F-0901);
+         * every other spend stays at version 1.
+         */
+        int callTxVersion() {
+            return "all".equals(bindingVariant) ? 2 : 1;
         }
 
         static ABIMethod fromMap(Map<String, Object> m) {
@@ -540,7 +559,8 @@ public record RunarArtifact(
             if (m.containsKey("sigHashType") && m.get("sigHashType") != null) {
                 sigHashType = Json.asInt(m.get("sigHashType"));
             }
-            return new ABIMethod(name, ps, isPublic, isTerminal, usesCodePart, sigHashType);
+            String bindingVariant = m.get("bindingVariant") instanceof String s ? s : null;
+            return new ABIMethod(name, ps, isPublic, isTerminal, usesCodePart, sigHashType, bindingVariant);
         }
     }
 

@@ -17,7 +17,8 @@ folding off, sourceLoc dropped) for::
     }
 
 What this proves: in on-chain mode a preimage given as hex, bytes or
-bytearray passes when ``hash256(preimage)`` equals the sighash, and a
+bytearray passes when ``hash256(preimage)`` equals the sighash and its
+scriptCode is the contract's script, and a
 different preimage, or none, raises AssertionFailureError; an integer
 ``txPreimage`` (F-024) still does not satisfy checkPreimage.
 
@@ -37,6 +38,7 @@ from runar.sdk.anf_interpreter import (
     OnChainCryptoContext,
     execute_on_chain_authoritative,
 )
+from runar.sdk.types import Abi, AbiMethod, AbiParam, RunarArtifact
 
 ANF = {
     'contractName': 'Pre',
@@ -62,12 +64,19 @@ ANF = {
     'parentClass': 'SmartContract',
 }
 
-PREIMAGE = bytes(range(40))
+# The interpreter compares the scriptCode with this script, whatever it is.
+ARTIFACT = RunarArtifact(
+    contract_name='Pre', script='51',
+    abi=Abi(constructor_params=[], methods=[
+        AbiMethod(name='unlock', params=[AbiParam(name='txPreimage', type='SigHashPreimage')], is_public=True),
+    ]),
+)
+PREIMAGE = bytes(range(104)) + b'\x01\x51' + bytes(48) + b'\x41\x00\x00\x00'
 SIGHASH = hashlib.sha256(hashlib.sha256(PREIMAGE).digest()).digest()
 
 
 def _run(args: dict):
-    return execute_on_chain_authoritative(ANF, 'unlock', {}, args, [], OnChainCryptoContext(SIGHASH))
+    return execute_on_chain_authoritative(ANF, 'unlock', {}, args, [], OnChainCryptoContext(SIGHASH, ARTIFACT))
 
 
 @pytest.mark.parametrize('preimage', [PREIMAGE.hex(), PREIMAGE, bytearray(PREIMAGE)],

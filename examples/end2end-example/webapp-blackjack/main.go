@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"context"
 	"embed"
 	"encoding/json"
@@ -117,9 +118,18 @@ type GameState struct {
 
 	Log       []LogEntry  `json:"log"`
 	LastAudit *AuditData  `json:"-"`
+	// AuditStatus says whether the round's audit reached the chain: empty
+	// before settlement, then "published", "failed" or "unknown" (F-0512).
+	AuditStatus string `json:"auditStatus"`
 }
 
-func main() {
+// maxBodyBytes caps every request body: they carry a few short fields.
+const maxBodyBytes = 1 << 16
+
+// newServer is the server main listens with: every route, with the body cap and
+// the connection deadlines the PriceBet webapp has (F-1744). The write deadline
+// is longer because one handler makes many node calls.
+func newServer(port string) *http.Server {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/new-game", handleNewGame)
@@ -143,12 +153,23 @@ func main() {
 		w.Write(data)
 	})
 
+	return &http.Server{
+		Addr:              ":" + port,
+		Handler:           http.MaxBytesHandler(mux, maxBodyBytes),
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 15 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       time.Minute,
+	}
+}
+
+func main() {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8081"
 	}
 
-	srv := &http.Server{Addr: ":" + port, Handler: mux}
+	srv := newServer(port)
 
 	go func() {
 		sigCh := make(chan os.Signal, 1)
@@ -205,6 +226,7 @@ func stateResponse(game *GameState) map[string]any {
 	}
 
 	return map[string]any{
+		"auditStatus":    game.AuditStatus,
 		"phase":          game.Phase,
 		"numPlayers":     game.NumPlayers,
 		"round":          game.Round,
@@ -217,6 +239,65 @@ func stateResponse(game *GameState) map[string]any {
 		"deckCommitHash": commitHash(game),
 		"deckCommitTxid": game.CommitTxid,
 		"log":            game.Log,
+	}
+}
+
+// publishAudit records the round's audit and broadcasts it as an OP_RETURN. The
+// outcome is put in the game state and, unless published, in the log: the round
+// stays settled either way (F-0512).
+func publishAudit(game *GameState) {
+	game.LastAudit = buildAuditData(game)
+	game.AuditStatus = "failed"
+
+	err := errors.New("the house has no spendable output")
+	var auditTxid, auditTxHex string
+	var auditInput *UTXO
+	sent := false
+	if len(game.HouseUTXOs) > 0 {
+		auditJSON, _ := json.Marshal(game.LastAudit)
+		auditInput, _ = takeFundingUTXO(game.HouseUTXOs, 0)
+		auditTxHex, err = buildOpReturnTx(game.House, auditInput, auditJSON)
+		if err == nil {
+			sent = true
+			auditTxid, err = broadcastTx(auditTxHex)
+		}
+	}
+	if err != nil {
+		outcome := "was NOT published on-chain"
+		var refused *rpcError
+		if sent && !errors.As(err, &refused) {
+			game.AuditStatus = "unknown"
+			outcome = "publication outcome unknown, the node may hold it"
+		}
+		game.Log = append(game.Log, LogEntry{
+			Message: fmt.Sprintf("Round %d: audit data %s: %v", game.Round, outcome, err),
+			Type:    "error",
+		})
+		return
+	}
+
+	game.AuditStatus = "published"
+	game.LastAudit.AuditTxid = auditTxid
+	game.Log = append(game.Log, LogEntry{
+		Message: fmt.Sprintf("Round %d: Audit data published", game.Round),
+		Txid:    auditTxid,
+		Type:    "commit",
+	})
+
+	// F-0220: the audit tx spends only auditInput; every other house output
+	// (settle payouts, extra funding) stays tracked. The change is read from
+	// the tx built above, so a failed lookup cannot drop the spent bankroll
+	// without replacing it.
+	changeUTXOs, _ := outputsPaying(auditTxHex, game.House.P2PKH)
+	game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, auditInput, changeUTXOs...)
+	game.House.Balance = sumUTXOs(game.HouseUTXOs)
+	game.HouseBal = game.House.Balance
+
+	if err := mine(1); err != nil {
+		game.Log = append(game.Log, LogEntry{
+			Message: fmt.Sprintf("Mine error: %v", err),
+			Type:    "error",
+		})
 	}
 }
 
@@ -297,6 +378,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 	game.Round = 0
 	game.Log = nil
 	game.LastAudit = nil
+	game.AuditStatus = ""
 
 	house, err := newWallet()
 	if err != nil {
@@ -899,40 +981,7 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	game.LastAudit = buildAuditData(game)
-
-	if len(game.HouseUTXOs) > 0 {
-		auditJSON, _ := json.Marshal(game.LastAudit)
-		auditInput, _ := takeFundingUTXO(game.HouseUTXOs, 0)
-		auditTxHex, err := buildOpReturnTx(game.House, auditInput, auditJSON)
-		if err == nil {
-			auditTxid, err := broadcastTx(auditTxHex)
-			if err == nil {
-				game.LastAudit.AuditTxid = auditTxid
-				game.Log = append(game.Log, LogEntry{
-					Message: fmt.Sprintf("Round %d: Audit data published", game.Round),
-					Txid:    auditTxid,
-					Type:    "commit",
-				})
-
-				// F-0220: the audit tx spends only auditInput; every other
-				// house output (settle payouts, extra funding) stays tracked.
-				// The change is read from the tx built above, so a failed
-				// lookup cannot drop the spent bankroll without replacing it.
-				changeUTXOs, _ := outputsPaying(auditTxHex, game.House.P2PKH)
-				game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, auditInput, changeUTXOs...)
-				game.House.Balance = sumUTXOs(game.HouseUTXOs)
-				game.HouseBal = game.House.Balance
-			}
-		}
-
-		if err := mine(1); err != nil {
-			game.Log = append(game.Log, LogEntry{
-				Message: fmt.Sprintf("Mine error: %v", err),
-				Type:    "error",
-			})
-		}
-	}
+	publishAudit(game)
 
 	game.Phase = "settlement"
 

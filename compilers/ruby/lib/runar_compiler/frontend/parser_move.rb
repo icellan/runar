@@ -499,7 +499,7 @@ module RunarCompiler
       def expect(kind)
         tok = advance
         if tok.kind != kind
-          add_error("line #{tok.line}: expected token kind #{kind}, got #{tok.kind} (#{tok.value.inspect})")
+          @errors << Frontend.expected_token(MoveTokens, kind, tok, @file_name)
         end
         tok
       end
@@ -752,8 +752,8 @@ module RunarCompiler
           return FixedArrayType.new(element: inner, length: size)
         end
 
-        # vector<T> => treat as ByteString
         if name == "vector" && check(TOK_LT)
+          @errors << Frontend.lex_error(MOVE_NO_VECTOR, @file_name, name_tok.line, name_tok.col)
           advance # <
           _inner = nested { parse_move_type }
           consume_generic_close
@@ -916,7 +916,7 @@ module RunarCompiler
             )
           end
 
-          match_tok(TOK_COMMA)
+          expect(TOK_COMMA) unless check(TOK_RPAREN)
         end
         expect(TOK_RPAREN)
 
@@ -1003,7 +1003,7 @@ module RunarCompiler
             end
           end
           expect(TOK_RPAREN)
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return ExpressionStmt.new(
             expr: CallExpr.new(
               callee: Identifier.new(name: "assert"),
@@ -1025,7 +1025,7 @@ module RunarCompiler
             parse_expression
           end
           expect(TOK_RPAREN)
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return ExpressionStmt.new(
             expr: CallExpr.new(
               callee: Identifier.new(name: "assert"),
@@ -1050,7 +1050,7 @@ module RunarCompiler
           end
           expect(TOK_ASSIGN)
           init = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           return VariableDeclStmt.new(
             name: var_name,
             type: var_type,
@@ -1092,7 +1092,7 @@ module RunarCompiler
         # Assignment: expr = value
         if match_tok(TOK_ASSIGN)
           value = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           target = convert_move_expr(expr)
           return AssignmentStmt.new(target: target, value: value, source_location: location)
         end
@@ -1100,7 +1100,7 @@ module RunarCompiler
         # Compound assignment: +=
         if match_tok(TOK_PLUSEQ)
           rhs = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           target = convert_move_expr(expr)
           return AssignmentStmt.new(
             target: target,
@@ -1112,7 +1112,7 @@ module RunarCompiler
         # Compound assignment: -=
         if match_tok(TOK_MINUSEQ)
           rhs = parse_expression
-          match_tok(TOK_SEMICOLON)
+          expect(TOK_SEMICOLON)
           target = convert_move_expr(expr)
           return AssignmentStmt.new(
             target: target,
@@ -1547,7 +1547,7 @@ module RunarCompiler
             args = []
             while !check(TOK_RPAREN) && !check(TOK_EOF)
               args << parse_expression
-              match_tok(TOK_COMMA)
+              expect(TOK_COMMA) unless check(TOK_RPAREN)
             end
             expect(TOK_RPAREN)
             # Free helper functions in Move take `contract: &Self` as the first
@@ -1625,7 +1625,7 @@ module RunarCompiler
           elements = []
           while !check(TOK_RBRACKET) && !check(TOK_EOF)
             elements << parse_expression
-            match_tok(TOK_COMMA)
+            expect(TOK_COMMA) unless check(TOK_RBRACKET)
           end
           expect(TOK_RBRACKET)
           return ArrayLiteralExpr.new(elements: elements)

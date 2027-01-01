@@ -855,10 +855,12 @@ func (c *RunarContract) Deploy(
 	if err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: getting address: %w", err)
 	}
-
 	changeAddress := options.ChangeAddress
 	if changeAddress == "" {
 		changeAddress = address
+	}
+	if err := assertNoPublishedTestKey(provider.GetNetwork(), address, changeAddress, c.Artifact.ContractName+".Deploy"); err != nil {
+		return "", nil, err
 	}
 	if err := checkFixedArrayShapes(c.Artifact.StateFields, c.state); err != nil {
 		return "", nil, fmt.Errorf("RunarContract.Deploy: %w", err)
@@ -1009,7 +1011,9 @@ func (c *RunarContract) Call(
 		signatures[idx] = sig
 	}
 
-	return c.FinalizeCall(prepared, signatures, provider)
+	// Not FinalizeCall: that one checks signatures made outside the SDK, and
+	// MockSignerImpl returns a placeholder.
+	return c.finalizeCallAndCommit(prepared, signatures, nil, provider)
 }
 
 // PrepareCall builds the transaction for a method call without signing the
@@ -1482,6 +1486,7 @@ func (c *RunarContract) prepareCallInner(
 		}
 		mockPreimage := MockPreimageAmount{
 			ScriptCode: writeVarIntHex(len(scriptCodeBody)/2) + scriptCodeBody,
+			Version:    big.NewInt(int64(callTxVersion(c.Artifact, methodName))),
 		}
 		// D2: extractLocktime / extractSequence / extractOutpoint read the
 		// fields of the transaction this call builds: the same locktime and
@@ -1898,7 +1903,7 @@ func (c *RunarContract) prepareCallInner(
 	}
 
 	// Build the BuildCallOptions
-	buildOpts := &BuildCallOptions{}
+	buildOpts := &BuildCallOptions{Version: callTxVersion(c.Artifact, methodName)}
 	if len(contractOutputs) > 0 {
 		buildOpts.ContractOutputs = contractOutputs
 	}
@@ -2069,7 +2074,7 @@ func (c *RunarContract) prepareCallInner(
 		}
 
 		// Rebuild TX with real unlocking scripts (sizes may differ from placeholders)
-		rebuildOpts := &BuildCallOptions{}
+		rebuildOpts := &BuildCallOptions{Version: callTxVersion(c.Artifact, methodName)}
 		if len(contractOutputs) > 0 {
 			rebuildOpts.ContractOutputs = contractOutputs
 		}
@@ -2247,7 +2252,7 @@ func (c *RunarContract) prepareCallInner(
 			// undersized estimate — otherwise the broadcast tx pays less than
 			// the fee floor even though its real byte size is larger than what
 			// fee/change were computed for.
-			rebuildOpts := &BuildCallOptions{}
+			rebuildOpts := &BuildCallOptions{Version: callTxVersion(c.Artifact, methodName)}
 			if len(contractOutputs) > 0 {
 				rebuildOpts.ContractOutputs = contractOutputs
 			}
@@ -2401,6 +2406,8 @@ func (c *RunarContract) prepareCallInner(
 
 // FinalizeCall completes a prepared call by injecting external signatures and
 // broadcasting. The signatures map keys must be from prepared.SigIndices.
+// Each signature is hex: strict DER plus one sighash-type byte, or empty.
+// Anything else is refused before anything is consumed or broadcast.
 func (c *RunarContract) FinalizeCall(
 	prepared *PreparedCall,
 	signatures map[int]string,
@@ -2429,6 +2436,28 @@ func (c *RunarContract) FinalizeCallWithLateArgs(
 			return "", nil, err
 		}
 	}
+	if prepared != nil {
+		for _, idx := range prepared.SigIndices {
+			sig, given := signatures[idx]
+			if !given || isChecksigFormatOrEmpty(sig) {
+				continue // F-247 reports a missing one
+			}
+			return "", nil, fmt.Errorf(
+				"RunarContract.FinalizeCall: signature for argument %d of method '%s' is not strict DER followed by "+
+					"one sighash-type byte (an empty signature is allowed). OP_CHECKSIG aborts on it; nothing was broadcast",
+				idx, prepared.methodName)
+		}
+	}
+	return c.finalizeCallAndCommit(prepared, signatures, lateArgs, provider)
+}
+
+// finalizeCallAndCommit is FinalizeCallWithLateArgs without its input checks.
+func (c *RunarContract) finalizeCallAndCommit(
+	prepared *PreparedCall,
+	signatures map[int]string,
+	lateArgs map[int]string,
+	provider Provider,
+) (string, *TransactionData, error) {
 	// Only a PreparedCall that still spends the tracked UTXO owns the state: a
 	// repeat of one that was already committed must not touch it.
 	ownsState := prepared != nil && prepared.stateAfter != nil && c.currentUtxo != nil &&
@@ -2671,7 +2700,7 @@ func (c *RunarContract) finalizeCallOnce(
 	if err != nil {
 		tx = &TransactionData{
 			Txid:    txid,
-			Version: 1,
+			Version: int(callTxVersion(c.Artifact, prepared.methodName)),
 			Raw:     finalTxHex,
 		}
 	}
@@ -3536,6 +3565,49 @@ func findCodesepOffsets(scriptHex string) []int {
 	return out
 }
 
+// preimageScript returns the script the preimage param of methodName carries: the
+// code part and tail, from after the OP_CODESEPARATOR the method checks it at. It
+// fails when the artifact does not say which one that is. The lookup by method
+// index is for artifacts without ScriptCodeParams. It can name the wrong separator
+// when there are more than one per method (stateful) or one in all (stateless).
+func (c *RunarContract) preimageScript(methodName, param, tail string) (string, error) {
+	methods := c.getPublicMethods()
+	index := c.findMethodIndex(methodName)
+	if index >= len(methods) || methods[index].Name != methodName {
+		return "", fmt.Errorf("the artifact has no public method '%s'", methodName)
+	}
+	slots := []int{}
+	for i, p := range methods[index].Params {
+		if p.Name == param {
+			slots = append(slots, i)
+		}
+	}
+	position, recorded, err := c.recordedSeparator(index, "SigHashPreimage", slots)
+	if err != nil {
+		return "", err
+	}
+	var separator int
+	if recorded {
+		if separator, err = c.separatorOffset(position); err != nil {
+			return "", err
+		}
+	} else {
+		stateful := len(c.Artifact.StateFields) > 0
+		if c.Artifact.ParentClass != "" {
+			stateful = c.Artifact.ParentClass == "StatefulSmartContract"
+		}
+		limit := 1
+		if stateful {
+			limit = len(methods)
+		}
+		if len(c.Artifact.ScriptCodeParams) > 0 || len(c.Artifact.CodeSeparatorIndices) > limit {
+			return "", fmt.Errorf("the artifact does not record which part of the script '%s' checks '%s' against; compile the contract again with a current compiler", methodName, param)
+		}
+		separator = c.codeSepIndexFor(index, slots)
+	}
+	return (c.getCodePartHex() + tail)[(separator+1)*2:], nil
+}
+
 // hasCodeSeparator returns true if the artifact has OP_CODESEPARATOR support.
 func (c *RunarContract) hasCodeSeparator() bool {
 	return c.Artifact.CodeSeparatorIndex != nil || len(c.Artifact.CodeSeparatorIndices) > 0
@@ -3767,6 +3839,7 @@ func (c *RunarContract) prepareCallTerminal(
 	// Build terminal transaction using go-sdk Transaction
 	buildTerminalTx := func(unlock string) *transaction.Transaction {
 		ttx := transaction.NewTransaction()
+		ttx.Version = callTxVersion(c.Artifact, methodName)
 		ttx.LockTime = terminalLocktime
 		unlockLS, _ := sdkscript.NewFromHex(unlock)
 		ttx.AddInput(&transaction.TransactionInput{

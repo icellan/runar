@@ -4,16 +4,16 @@ import runar "github.com/icellan/runar/packages/runar-go"
 
 // Auction is an on-chain English auction contract.
 //
-// Bidders compete by submitting progressively higher bids until a block-height
-// deadline. After the deadline, only the auctioneer can close the auction.
+// Bidders compete by submitting progressively higher bids until the auctioneer
+// closes the auction, which is possible from block height Deadline on.
 //
 // Lifecycle:
 //  1. The auctioneer deploys the contract with themselves as the initial highest
-//     bidder, a highest bid of 0, and a block-height deadline.
+//     bidder, a highest bid of 0, and the earliest close height.
 //  2. Anyone calls Bid to outbid the current leader. Each successful bid creates
 //     a new UTXO carrying the updated state. Bidding stays open for as long as
 //     that UTXO is unspent — see Time enforcement below.
-//  3. Once the deadline has passed, the auctioneer calls Close to finalize the
+//  3. From block height Deadline on, the auctioneer calls Close to finalize the
 //     auction and spend the UTXO.
 //
 // Stateful mechanics:
@@ -46,7 +46,7 @@ type Auction struct {
 	Auctioneer    runar.PubKey `runar:"readonly"` // Auction creator's public key. Immutable — baked into the script at deploy time.
 	HighestBidder runar.PubKey                     // Current highest bidder's public key. Mutable state persisted across transactions.
 	HighestBid    runar.Bigint                     // Current highest bid in satoshis. Mutable state persisted across transactions.
-	Deadline      runar.Bigint `runar:"readonly"`  // Block height after which no more bids are accepted. Immutable.
+	Deadline      runar.Bigint `runar:"readonly"`  // First block height at which Close can confirm. Immutable.
 }
 
 // Bid submits a new bid that outbids the current highest.
@@ -81,7 +81,7 @@ func (c *Auction) Bid(sig runar.Sig, bidder runar.PubKey, bidAmount runar.Bigint
 	c.HighestBid = bidAmount
 }
 
-// Close finalizes the auction after the deadline has passed.
+// Close finalizes the auction, from block height Deadline on.
 //
 // Non-mutating: the compiler auto-injects checkPreimage but does NOT append a
 // state-continuation output, so the UTXO is fully spent (no successor). Only
@@ -93,7 +93,7 @@ func (c *Auction) Close(sig runar.Sig) {
 	// Verify the caller is the auctioneer
 	runar.Assert(runar.CheckSig(sig, c.Auctioneer))
 
-	// Enforce that the deadline has passed: nLockTime must be >= Deadline
+	// Not before the close height: nLockTime must be >= Deadline
 	runar.Assert(runar.ExtractLocktime(c.TxPreimage) >= c.Deadline)
 	// ...and that the locktime is a block height: consensus reads an nLockTime of
 	// 500000000 or more as a Unix timestamp, which passes the height gate above at once.

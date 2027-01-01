@@ -251,7 +251,7 @@ const invalidate = (tx: Transaction): void => {
  * preimage is recomputed, and the claimed code part is what the unlocking
  * script pushes. Only the on-chain script judges it.
  */
-async function poisonedPost(s: Session): Promise<Step & { trueLen: number; claimedLen: number; tx?: Transaction }> {
+async function poisonedPost(s: Session, claimTrueCode = false): Promise<Step & { trueLen: number; claimedLen: number; tx?: Transaction }> {
   const next = '42'.repeat(48) + '75'.repeat(8) + '6851';
   const stranger = new LocalSigner(STRANGER.privKey);
   s.contract.connect(s.provider, stranger);
@@ -263,7 +263,7 @@ async function poisonedPost(s: Session): Promise<Step & { trueLen: number; claim
   const trueCode = s.contract.getCodePartHex();
   const cut = trueCode.indexOf(s.tag) / 2 + TAG_CUT;
   if (trueCode.slice(cut * 2, cut * 2 + 2) !== '6a') throw new Error('test setup: cut is not at the tag\'s 0x6a');
-  const claimedCode = trueCode.slice(0, cut * 2);
+  const claimedCode = claimTrueCode ? trueCode : trueCode.slice(0, cut * 2);
   const poisonedScript = claimedCode + '6a' + encodePushData(next);
   first.tx.outputs[0]!.lockingScript = LockingScript.fromHex(poisonedScript);
   invalidate(first.tx);
@@ -344,6 +344,18 @@ for (const tier of TIERS) {
           r.accepted,
           `poisoned continuation committed (true code ${r.trueLen} B, claimed ${r.claimedLen} B)`,
         ).toBe(false);
+      }, 120_000);
+
+      // F-1546: the control. The same transaction surgery with the true code
+      // part is an honest continuation, so a rejection above is the script's
+      // and not a defect in the surgery.
+      it('the same surgery with the TRUE code part is ACCEPTED', async () => {
+        const s = await deploy(artifact);
+        const shape = await call(s, 'post', [SHAPED_MESSAGE, s.tag], STRANGER, { newState: { message: SHAPED_MESSAGE } });
+        expect(shape.accepted, `shaping post must be accepted: ${shape.error}`).toBe(true);
+        const r = await poisonedPost(s, true);
+        expect(r.claimedLen).toBe(r.trueLen);
+        expect(r.accepted, `the surgery itself was rejected: ${r.error}`).toBe(true);
       }, 120_000);
 
       it('honest value-preserving post ACCEPTED; then stranger burn REJECTED, owner burn ACCEPTED', async () => {

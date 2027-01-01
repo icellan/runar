@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, SOL_FOR_TYPE, SOL_REQUIRE_ARGS, SOL_SECOND_VISIBILITY, SOL_TRAILING_COMMA, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -125,8 +125,6 @@ enum Token {
     Percent,
     EqEq,       // == (maps to ===)
     NotEq,      // != (maps to !==)
-    EqEqEq,     // ===
-    NotEqEq,    // !==
     Lt,
     Le,
     Gt,
@@ -206,27 +204,22 @@ fn tokenize(
 
         // Block comments
         if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
+            let open = i;
             i += 2;
             while i + 1 < len && !(chars[i] == '*' && chars[i + 1] == '/') {
                 i += 1;
             }
             if i + 1 < len {
                 i += 2;
+            } else {
+                // F-0717: never closed.
+                errors.push(lex_error_at_index(UNTERMINATED_BLOCK_COMMENT, file, &chars, open));
+                i = len;
             }
             continue;
         }
 
         // Multi-character operators (order matters: longest match first)
-        if ch == '=' && i + 2 < len && chars[i + 1] == '=' && chars[i + 2] == '=' {
-            tokens.push(Token::EqEqEq);
-            i += 3;
-            continue;
-        }
-        if ch == '!' && i + 2 < len && chars[i + 1] == '=' && chars[i + 2] == '=' {
-            tokens.push(Token::NotEqEq);
-            i += 3;
-            continue;
-        }
         if ch == '=' && i + 1 < len && chars[i + 1] == '=' {
             tokens.push(Token::EqEq);
             i += 2;
@@ -550,7 +543,25 @@ impl<'a> SolParser<'a> {
     // Top-level contract
     // -----------------------------------------------------------------------
 
+    /// F-0717, F-0793: refuse a trailing comma and a `for` header without a type.
+    fn check_tokens(&mut self) {
+        for i in 1..self.tokens.len() {
+            let (prev, t) = (&self.tokens[i - 1], &self.tokens[i]);
+            let refused = if *prev == Token::Comma && matches!(t, Token::RParen | Token::RBracket) {
+                SOL_TRAILING_COMMA
+            } else if i > 1 && self.tokens[i - 2] == Token::For && *prev == Token::LParen && matches!(t, Token::Let | Token::Const) {
+                SOL_FOR_TYPE
+            } else {
+                continue;
+            };
+            let (line, column) = self.positions[i];
+            let loc = SourceLocation { file: self.file.to_string(), line, column };
+            self.errors.push(Diagnostic::error(refused, Some(loc)));
+        }
+    }
+
     fn parse_contract(&mut self) -> Option<ContractNode> {
+        self.check_tokens();
         // Skip to 'contract'. F-0424: only one pragma may stand there. An
         // import is refused, because the compilers do not read the file it names.
         let mut outside: Option<SourceLocation> = None;
@@ -1156,7 +1167,7 @@ impl<'a> SolParser<'a> {
         }
 
         match self.peek().clone() {
-            Token::Let | Token::Const => Some(self.parse_var_decl()),
+            Token::Let => Some(self.parse_var_decl()),
             Token::If => Some(self.parse_if()),
             Token::For => Some(self.parse_for()),
             Token::Return => Some(self.parse_return()),
@@ -1274,29 +1285,12 @@ impl<'a> SolParser<'a> {
         }
     }
 
+    /// `let Type name = expr;`. F-0793: `const` and the untyped or
+    /// `name: Type` spellings are not on this surface.
     fn parse_var_decl(&mut self) -> Statement {
-        let is_const = *self.peek() == Token::Const;
-        self.advance(); // consume let/const
-
-        // Solidity style: might be "Type name = expr;" or "name = expr;"
-        // We support both: "let name = expr;" and "let Type name = expr;" and "let name: Type = expr;"
-
-        // Look ahead: if the next-next token is also an ident (before = or ;), it's "Type name"
-        let (name, var_type) = if self.is_type_then_name() {
-            let type_node = self.parse_type();
-            let name = self.expect_ident();
-            (name, Some(type_node))
-        } else {
-            let name = self.expect_ident();
-            // Check for ": Type"
-            let var_type = if *self.peek() == Token::Colon {
-                self.advance();
-                Some(self.parse_type())
-            } else {
-                None
-            };
-            (name, var_type)
-        };
+        self.advance(); // consume let
+        let var_type = Some(self.parse_type());
+        let name = self.expect_ident();
 
         self.expect(&Token::Eq);
         let init = self.parse_expression();
@@ -1305,7 +1299,7 @@ impl<'a> SolParser<'a> {
         Statement::VariableDecl {
             name,
             var_type,
-            mutable: !is_const,
+            mutable: true,
             init,
             source_location: self.loc(),
         }
@@ -1412,11 +1406,8 @@ impl<'a> SolParser<'a> {
         self.advance(); // consume 'for'
         self.expect(&Token::LParen);
 
-        // Init: accept `let Type name = expr;`, `const ... = expr;`, or
-        // Solidity-style `Type name = expr;` (no leading keyword).
-        let init = if *self.peek() == Token::Let || *self.peek() == Token::Const {
-            self.parse_var_decl()
-        } else if self.is_type_then_name() {
+        // Init: `Type name = expr;`
+        let init = if self.is_type_then_name() {
             self.parse_typed_var_decl()
         } else {
             self.errors
@@ -1608,7 +1599,7 @@ impl<'a> SolParser<'a> {
         let mut dt = DepthTracker::new();
         loop {
             match self.peek() {
-                Token::EqEq | Token::EqEqEq => {
+                Token::EqEq => {
                     self.advance();
                     let right = self.parse_comparison();
                     if !self.grow(&mut dt, &left, &[&right]) { break; }
@@ -1620,7 +1611,7 @@ impl<'a> SolParser<'a> {
                         source_location: Some(start.clone()),
                     };
                 }
-                Token::NotEq | Token::NotEqEq => {
+                Token::NotEq => {
                     self.advance();
                     let right = self.parse_comparison();
                     if !self.grow(&mut dt, &left, &[&right]) { break; }
@@ -2482,6 +2473,8 @@ contract Test is SmartContract {
             } else {
                 panic!("Expected CallExpr for assert");
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -2498,7 +2491,7 @@ contract Loop is SmartContract {
 
     function run() public {
         let bigint sum = 0;
-        for (let bigint i = 0; i < this.n; i++) {
+        for (bigint i = 0; i < this.n; i++) {
             sum += i;
         }
         require(sum > 0);

@@ -95,6 +95,7 @@ public final class SolParser {
         if (!lex.isEmpty()) throw new ParseException(String.join("; ", lex));
         p.pos = 0;
         // F-213: measures (A) and (B) — before the recursive prop rewrite.
+        p.checkTokens();
         ContractNode contract = SourceNesting.guard(p::parseContract, ParseException::new);
         rewriteContractProps(contract);
         if (!p.errors.isEmpty()) {
@@ -278,12 +279,16 @@ public final class SolParser {
 
             // Multi-line comment /* ... */
             if (i + 1 < n && ch == '/' && source.charAt(i + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
+                boolean closed = false;
                 i += 2;
                 col += 2;
                 while (i + 1 < n) {
                     if (source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
                         i += 2;
                         col += 2;
+                        closed = true;
                         break;
                     }
                     if (source.charAt(i) == '\n') {
@@ -293,6 +298,9 @@ public final class SolParser {
                         col++;
                     }
                     i++;
+                }
+                if (!closed) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
                 continue;
             }
@@ -488,11 +496,28 @@ public final class SolParser {
             return tok;
         }
 
+        /** The name of a kind passed to {@link #expect}, for LexDiag.expected (F-0944). */
+        private static String tokenText(int kind) {
+            return switch (kind) {
+                case TOK_ASSIGN -> "ASSIGN";
+                case TOK_COLON -> "COLON";
+                case TOK_IDENT -> "IDENT";
+                case TOK_LBRACE -> "LBRACE";
+                case TOK_LBRACKET -> "LBRACKET";
+                case TOK_LPAREN -> "LPAREN";
+                case TOK_NUMBER -> "NUMBER";
+                case TOK_RBRACE -> "RBRACE";
+                case TOK_RBRACKET -> "RBRACKET";
+                case TOK_RPAREN -> "RPAREN";
+                case TOK_SEMICOLON -> "SEMICOLON";
+                default -> "token";
+            };
+        }
+
         Token expect(int kind) {
             Token tok = advance();
             if (tok.kind != kind) {
-                addError("line " + tok.line + ": expected token kind " + kind
-                    + ", got " + tok.kind + " ('" + tok.value + "')");
+                errors.add(LexDiag.expected(fileName, tok.line, tok.col, tokenText(kind), tok.value));
             }
             return tok;
         }
@@ -536,6 +561,20 @@ public final class SolParser {
         }
 
         // ---- Contract parsing -----------------------------------------
+
+        /** F-0717, F-0793: refuse a trailing comma and a {@code for} header without a type. */
+        void checkTokens() {
+            for (int i = 1; i < tokens.size(); i++) {
+                Token prev = tokens.get(i - 1);
+                Token tok = tokens.get(i);
+                if (prev.kind == TOK_COMMA && (tok.kind == TOK_RPAREN || tok.kind == TOK_RBRACKET)) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.SOL_TRAILING_COMMA));
+                } else if (i > 1 && prev.kind == TOK_LPAREN && "for".equals(tokens.get(i - 2).value)
+                    && ("let".equals(tok.value) || "const".equals(tok.value))) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.SOL_FOR_TYPE));
+                }
+            }
+        }
 
         ContractNode parseContract() throws ParseException {
             // Skip pragma

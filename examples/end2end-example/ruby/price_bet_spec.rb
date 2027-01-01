@@ -41,9 +41,9 @@ def chinese_remainder(a1, m1, a2, m2)
 end
 
 # DEMO ONLY -- DO NOT USE IN PRODUCTION.
-# These are 130-bit test primes (~65-bit security). For production, use
-# OpenSSL::BN.generate_prime(512, true) for each prime (512-bit primes give
-# roughly 128-bit security against factoring attacks).
+# These are 130-bit test primes, trivially factored. For production, use a
+# modulus of at least 3072 bits (1536-bit primes) for roughly 128-bit security
+# against factoring.
 #
 # Generate the deterministic Rabin test keypair.
 # Uses 130-bit primes matching the TypeScript and Go helpers.
@@ -205,6 +205,36 @@ RSpec.describe PriceBet do
         make_bet.settle(30_000, signed[:rabin_sig_hex], signed[:padding_hex], dummy_sig, BOB_SIG)
       end.not_to raise_error
     end
+
+    # F-1128: each case below breaks one guard and keeps every other input
+    # valid. CHARLIE's signature is well formed but by the wrong key.
+    [[60_000, :alice], [30_000, :bob], [STRIKE_PRICE, :bob]].each do |price, winner|
+      it "rejects a settlement at #{price} without a valid #{winner} signature" do
+        signed = sign_price(price, RABIN_KP)
+        wrong  = Runar::TestKeys::CHARLIE.test_sig
+        sigs   = winner == :alice ? [wrong, BOB_SIG] : [ALICE_SIG, wrong]
+
+        expect do
+          make_bet.settle(price, signed[:rabin_sig_hex], signed[:padding_hex], *sigs)
+        end.to raise_error(RuntimeError, 'runar: assertion failed')
+      end
+    end
+
+    it 'rejects a zero price that the oracle attested' do
+      signed = sign_price(0, RABIN_KP)
+
+      expect do
+        make_bet.settle(0, signed[:rabin_sig_hex], signed[:padding_hex], ALICE_SIG, BOB_SIG)
+      end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
+
+    it 'rejects an attestation of a different price' do
+      signed = sign_price(70_000, RABIN_KP)
+
+      expect do
+        make_bet.settle(60_000, signed[:rabin_sig_hex], signed[:padding_hex], ALICE_SIG, BOB_SIG)
+      end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
   end
 
   describe 'compile check' do
@@ -230,6 +260,14 @@ RSpec.describe PriceBet do
 
       expect do
         make_bet.cancel(wrong_sig, BOB_SIG)
+      end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
+
+    it 'fails when the bob signature is wrong' do
+      wrong_sig = Runar::TestKeys::CHARLIE.test_sig
+
+      expect do
+        make_bet.cancel(ALICE_SIG, wrong_sig)
       end.to raise_error(RuntimeError, 'runar: assertion failed')
     end
   end
@@ -695,5 +733,22 @@ RSpec.describe 'regtest demo RPC transport (F-0697)' do
 
       expect(started).to be_empty
     end
+  end
+end
+
+# F-0542: the demo deployed PriceBet with a 260-bit modulus whose primes are
+# committed in this repository, so anyone could attest any price. Proves the
+# size and freshness of the key the runner generates, nothing about the node.
+RSpec.describe 'regtest demo oracle key (F-0542)' do
+  before(:all) { require_relative 'regtest_demo' }
+
+  it 'is a fresh 2048-bit key from two Blum primes' do
+    first  = RegtestDemo.generate_demo_rabin_key_pair
+    second = RegtestDemo.generate_demo_rabin_key_pair
+
+    expect(first[:n].bit_length).to be >= 2047
+    expect([first[:p] % 4, first[:q] % 4]).to eq([3, 3])
+    expect(first[:n]).to eq(first[:p] * first[:q])
+    expect(second[:n]).not_to eq(first[:n])
   end
 end

@@ -52,6 +52,9 @@ output on error — print full output on stdout only after a successful run.
   (an exact `args["<name>@local"]` entry, if present, wins). Positional
   binding is not used because the ANF and ABI param lists do not align
   1:1 — a FixedArray param is one ABI entry but several ANF params.
+  A property-named param that the method does NOT reassign keeps its name in
+  the ANF. It and the property are still two values: `load_param` reads the
+  argument, `load_prop` the property (`param-named-like-state`).
   Two compiler-implicit params may be supplied (F-024): `_newAmount` (the
   continuation's satoshis, what `continuationAmount()` reads) and an
   INTEGER `txPreimage`, meaning the satoshis of the UTXO being spent — what
@@ -165,8 +168,18 @@ non-zero with a stderr message.
     `checkSig` channels, with `OP_CHECKMULTISIG aborts` in the message (Rust:
     an `AssertionFailureError` at the `checkMultiSig` call binding). Pinned by
     `../checkmultisig-onchain.test.ts` over `../checkmultisig-onchain/vectors.json`.
+    Where a preimage is bound (below), a non-empty signature whose last byte is
+    not its sighash type aborts `checkSig` and `checkMultiSig`.
+  - A readonly property takes its initial value or constructor arg, not the
+    value in `currentState`.
   - `checkPreimage(preimage)` → `hash256(preimage) == sighash`
     byte-equal.
+  - A hex `txPreimage` arg is bound, every `extract*` builtin reads it, and the
+    auto-injected continuation check is refused (F-0227). Each
+    `SigHashPreimage` argument whose hash256 is the sighash must carry `currentState` and the script of the
+    compiled artifact with the constructor args. The drivers take no artifact, so
+    they refuse a method that calls `checkPreimage`. Each SDK's own tests replay
+    `../../sdk-preimage/vectors.json`; the drivers do not.
 
   Required input field: `sighash` (32-byte hex string). Drivers exit
   non-zero with stderr if it's missing or malformed.

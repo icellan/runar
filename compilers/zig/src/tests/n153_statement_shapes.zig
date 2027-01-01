@@ -5,8 +5,8 @@
 //! Pre-fix the Zig tier alone:
 //!   - skipped an empty statement `;` on .runar.rs and .runar.sol (TS refuses
 //!     both with "Unexpected token in expression: ';'");
-//!   - compiled .runar.move `abort 0;` as assert(false) (TS refuses `abort`:
-//!     "Undefined variable 'abort'");
+//!   - compiled .runar.move `abort 0;` as assert(false) (TS refuses `abort`
+//!     as a value without an effect);
 //!   - dropped .runar.go `_ = y` when `y` was a bare name, so
 //!     `y := c.check(x); _ = y` compiled to 76009d5177 where TS bound `_`
 //!     and emitted 76009d76517777. Both are 76009d5177 now, since a private
@@ -152,8 +152,8 @@ test "N-153: .runar.sol `;` is refused with the TS diagnostic" {
 }
 
 test "N-153: .runar.move `abort` is refused with the TS diagnostic" {
-    try expectRefused(MOVE_HEAD, "        abort 0;", MOVE_TAIL, "Disc.runar.move", "Undefined variable 'abort'");
-    try expectRefused(MOVE_HEAD, "        if (x != contract.t) { abort 0; };", MOVE_TAIL, "Disc.runar.move", "Undefined variable 'abort'");
+    try expectRefused(MOVE_HEAD, "        abort 0;", MOVE_TAIL, "Disc.runar.move", "expression value has no effect");
+    try expectRefused(MOVE_HEAD, "        if (x != contract.t) { abort 0; };", MOVE_TAIL, "Disc.runar.move", "expression value has no effect");
 }
 
 test "N-153: .runar.go `_ = <local>` binds `_` like the TS reference" {

@@ -63,6 +63,8 @@ export { toSnakeCase, toPascalCase, collectUsedFunctions, collectUsedTypes } fro
 // Multi-format renderers
 export {
   renderTypeScript,
+  renderSolidity,
+  renderMove,
   renderGo,
   renderRust,
   renderPython,

@@ -1,0 +1,191 @@
+{
+  "vector_version": 1,
+  "notes": "Signatures given to finalizeCall in the seven SDKs. ok = finalizeCall must take it: an empty signature (what OP_CHECKSIG needs to push false under NULLFAIL), or strict DER (BIP66) followed by one sighash-type byte. The value of that byte and a high S are not judged here. The Java SDK takes the signature without the sighash-type byte and appends it, so there drop the last byte, and skip odd-length-hex and not-hex. The first vectors are those of vectors.json in this form. packages/runar-sdk/src/__tests__/finalizecall-strict-der.test.ts compares every verdict with the encoding check of @bsv/sdk Spend.",
+  "vectors": [
+    {
+      "id": "canonical",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": true
+    },
+    {
+      "id": "trailing-byte-inside-sequence",
+      "sig": "3046022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb644170041",
+      "ok": false
+    },
+    {
+      "id": "extra-integer-inside-sequence",
+      "sig": "3048022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441702010141",
+      "ok": false
+    },
+    {
+      "id": "trailing-bytes-after-sequence",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb64417000041",
+      "ok": false
+    },
+    {
+      "id": "extra-zero-r",
+      "sig": "304602220000e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "extra-zero-s",
+      "sig": "3046022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df0022100607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "long-form-sequence-length",
+      "sig": "308145022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "long-form-integer-length",
+      "sig": "304602812100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "trailing-byte-inside-sequence-plus-sighash-byte",
+      "sig": "3046022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb644170041",
+      "ok": false
+    },
+    {
+      "id": "unprefixed-high-bit-r",
+      "sig": "30440220e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "pad-r-control",
+      "sig": "304402200087486a792e17047bedcc4da9abb9edb9e56b51964bb6a2f58963352ad63fbb022072bafeeff11a8c39ec6b3b33a18f58b4a972945b6757a4f7e12fa674c7f065a341",
+      "ok": true
+    },
+    {
+      "id": "unprefixed-high-bit-short-r",
+      "sig": "3043021f87486a792e17047bedcc4da9abb9edb9e56b51964bb6a2f58963352ad63fbb022072bafeeff11a8c39ec6b3b33a18f58b4a972945b6757a4f7e12fa674c7f065a341",
+      "ok": false
+    },
+    {
+      "id": "pad-s-control",
+      "sig": "3045022100b2af37ead7ca7f0b67e28e642fc379c91ce1bd5e6af3cdcdec4296442debede8022000e1b0c00dd57d309f37040c3838114e514cda44f6714bee169467bc6379458241",
+      "ok": true
+    },
+    {
+      "id": "unprefixed-high-bit-short-s",
+      "sig": "3044022100b2af37ead7ca7f0b67e28e642fc379c91ce1bd5e6af3cdcdec4296442debede8021fe1b0c00dd57d309f37040c3838114e514cda44f6714bee169467bc6379458241",
+      "ok": false
+    },
+    {
+      "id": "short-r-control",
+      "sig": "3043021f33bc3e119f928e076097556ac379d2e73810e7d0dac4a65d037ff96126ecb9022026f601b12d12f3cae3049b7606b13b156c3ff7c471420fde166d1668e8b382e941",
+      "ok": true
+    },
+    {
+      "id": "non-minimal-zero-short-r",
+      "sig": "304402200033bc3e119f928e076097556ac379d2e73810e7d0dac4a65d037ff96126ecb9022026f601b12d12f3cae3049b7606b13b156c3ff7c471420fde166d1668e8b382e941",
+      "ok": false
+    },
+    {
+      "id": "short-s-control",
+      "sig": "3044022100b2a2fc3f6883e04e1a5c321836c4f7db7c769d6abcc7e62f1f94e9509272e16d021f705466fae49aabb31d81bd23fad3c17947f83cb36edfd00f16e2a45c72125941",
+      "ok": true
+    },
+    {
+      "id": "non-minimal-zero-short-s",
+      "sig": "3045022100b2a2fc3f6883e04e1a5c321836c4f7db7c769d6abcc7e62f1f94e9509272e16d022000705466fae49aabb31d81bd23fad3c17947f83cb36edfd00f16e2a45c72125941",
+      "ok": false
+    },
+    {
+      "id": "empty",
+      "sig": "",
+      "ok": true
+    },
+    {
+      "id": "sighash-type-42",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441742",
+      "ok": true
+    },
+    {
+      "id": "sighash-type-43",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441743",
+      "ok": true
+    },
+    {
+      "id": "sighash-type-c1",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb64417c1",
+      "ok": true
+    },
+    {
+      "id": "sighash-type-c2",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb64417c2",
+      "ok": true
+    },
+    {
+      "id": "sighash-type-c3",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb64417c3",
+      "ok": true
+    },
+    {
+      "id": "shortest",
+      "sig": "300602010102010141",
+      "ok": true
+    },
+    {
+      "id": "no-sighash-byte",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb64417",
+      "ok": false
+    },
+    {
+      "id": "two-sighash-bytes",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb644174141",
+      "ok": false
+    },
+    {
+      "id": "truncated",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb641",
+      "ok": false
+    },
+    {
+      "id": "wrong-sequence-tag",
+      "sig": "3145022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "wrong-integer-tag",
+      "sig": "3045032100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb6441741",
+      "ok": false
+    },
+    {
+      "id": "empty-r",
+      "sig": "300602000202010141",
+      "ok": false
+    },
+    {
+      "id": "empty-s",
+      "sig": "300602020101020041",
+      "ok": false
+    },
+    {
+      "id": "mock-signer",
+      "sig": "300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000041",
+      "ok": false
+    },
+    {
+      "id": "placeholder",
+      "sig": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "ok": false
+    },
+    {
+      "id": "upper-case-hex",
+      "sig": "3045022100E2AA1265CE57F54B981FFC6A5F3D229E908D7772FCEB75A50C8C2D6076313DF00220607DBCA2F9F695438B49EEFEA4E445664C740163AF8B62B1373F87D50EB6441741",
+      "ok": true
+    },
+    {
+      "id": "odd-length-hex",
+      "sig": "3045022100e2aa1265ce57f54b981ffc6a5f3d229e908d7772fceb75a50c8c2d6076313df00220607dbca2f9f695438b49eefea4e445664c740163af8b62b1373f87d50eb644174",
+      "ok": false
+    },
+    {
+      "id": "not-hex",
+      "sig": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "ok": false
+    }
+  ]
+}

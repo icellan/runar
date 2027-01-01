@@ -274,6 +274,10 @@ const RECEIVER: [Row, Row][] = [
 /** The undefined name, an unknown `self.m`, or (.rb) a write or read through it. */
 const REFUSAL = /'self'|self\.|Invalid assignment target|on a value other than the contract/;
 
+/** F-0717 refuses this row's first statement before `self` is looked up. */
+const NO_EFFECT_BODY = 'self.count\n@count = x';
+const NO_EFFECT = 'expression value has no effect; assert it or remove it';
+
 const label = ([ext, body, param, recv]: Row) =>
   `.${ext}${param === 'self' ? ' (parameter self)' : ''}${recv ? ` (receiver ${recv})` : ''}: ${body.replace(/\n/g, ' / ')}`;
 const all = (v: string) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
@@ -304,7 +308,7 @@ describe('F-0466: self is the contract only where the surface says so', () => {
         got[tier.id] =
           r.verdict !== 'rejected'
             ? 'ACCEPTED'
-            : REFUSAL.test(r.diag)
+            : (row[1] === NO_EFFECT_BODY ? r.diag.includes(NO_EFFECT) : REFUSAL.test(r.diag))
               ? 'refused'
               : `refused with wrong diagnostic: ${r.diag.slice(-240)}`;
       }

@@ -37,7 +37,7 @@ import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.j
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL, unsignedTypeMessage } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { INIT_STATEMENT_MESSAGE } from './constructor-writes.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
@@ -379,8 +379,8 @@ function mapRustBuiltin(name: string): string {
 // ---------------------------------------------------------------------------
 
 const RUST_TYPE_MAP: Record<string, string> = {
-  Bigint: 'bigint', Int: 'bigint', i64: 'bigint', u64: 'bigint',
-  i128: 'bigint', u128: 'bigint', i256: 'bigint', u256: 'bigint',
+  Bigint: 'bigint', Int: 'bigint', i64: 'bigint',
+  i128: 'bigint', i256: 'bigint',
   // `BigintBig` is packages/runar-rs's num_bigint::BigInt, the wide half of a
   // pair whose narrow half (`Bigint` = i64) REFUSES what it cannot represent.
   // A different Rust runtime type, the same Script primitive: reaching for it
@@ -877,7 +877,13 @@ class RustParser extends ParserCore<RustToken> {
     }
 
     if (this.current().type === 'ident' || this.current().type === 'self') {
+      const loc = this.loc();
       const typeName = this.advance().value;
+      const unsigned = unsignedTypeMessage(typeName);
+      if (unsigned) {
+        this.errors.push(makeDiagnostic(unsigned, 'error', loc));
+        return makePrimitiveOrCustom('bigint');
+      }
       const mapped = mapRustType(typeName);
       return makePrimitiveOrCustom(mapped);
     }
@@ -1033,7 +1039,7 @@ class RustParser extends ParserCore<RustToken> {
         type: paramType,
       });
 
-      if (this.current().type === ',') this.advance();
+      if (this.current().type !== ')') this.expect(',');
     }
     this.expect(')');
 
@@ -1405,7 +1411,7 @@ class RustParser extends ParserCore<RustToken> {
             if (this.current().type === 'mut') this.advance();
           }
           args.push(this.parseExpression());
-          if (this.current().type === ',') this.advance();
+          if (this.current().type !== ')') this.expect(',');
         }
         this.expect(')');
         expr = { kind: 'call_expr', callee: expr, args, sourceLocation: at };
@@ -1525,7 +1531,7 @@ class RustParser extends ParserCore<RustToken> {
       const elements: Expression[] = [];
       while (this.current().type !== ']' && this.current().type !== 'eof') {
         elements.push(this.parseExpression());
-        if (this.current().type === ',') this.advance();
+        if (this.current().type !== ']') this.expect(',');
       }
       this.expect(']');
       return { kind: 'array_literal', elements };

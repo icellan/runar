@@ -63,9 +63,8 @@ import runar.compiler.passes.SighashDirective;
  *       {@code const}/{@code var}, assignments, expressions, {@code _ = expr;}</li>
  *   <li>Operators: arithmetic, bitwise, shift, comparison, logical
  *       ({@code and}/{@code or} mapped to {@code &&}/{@code ||})</li>
- *   <li>Zig builtins: {@code @divTrunc}, {@code @mod}, {@code @shlExact},
- *       {@code @shrExact}, {@code @intCast}, {@code @truncate}, {@code @as},
- *       {@code @import}, {@code @embedFile}</li>
+ *   <li>Zig builtins: {@code @divTrunc}, {@code @mod}, {@code @intCast},
+ *       {@code @as}, {@code @import}; any other is refused (F-0548)</li>
  * </ul>
  */
 public final class ZigParser {
@@ -192,12 +191,6 @@ public final class ZigParser {
         ZIG_TYPE_MAP.put("i64", "bigint");
         ZIG_TYPE_MAP.put("i128", "bigint");
         ZIG_TYPE_MAP.put("isize", "bigint");
-        ZIG_TYPE_MAP.put("u8", "bigint");
-        ZIG_TYPE_MAP.put("u16", "bigint");
-        ZIG_TYPE_MAP.put("u32", "bigint");
-        ZIG_TYPE_MAP.put("u64", "bigint");
-        ZIG_TYPE_MAP.put("u128", "bigint");
-        ZIG_TYPE_MAP.put("usize", "bigint");
         ZIG_TYPE_MAP.put("comptime_int", "bigint");
         ZIG_TYPE_MAP.put("bool", "boolean");
         ZIG_TYPE_MAP.put("void", "void");
@@ -293,8 +286,9 @@ public final class ZigParser {
                 }
                 continue;
             }
-            // Block comment
+            // F-0717: Zig has no block comments. Skipped after the error.
             if (ch == '/' && pos + 1 < n && source.charAt(pos + 1) == '*') {
+                lex.add(LexDiag.at(filename, line, col, LexDiag.ZIG_BLOCK_COMMENT));
                 pos += 2;
                 col += 2;
                 while (pos < n - 1) {
@@ -461,6 +455,8 @@ public final class ZigParser {
         final List<String> errors = new ArrayList<>();
         /** N-448: token indexes of string literals whose bare use is legal. */
         final Set<Integer> bareLiteralOk = new HashSet<>();
+        /** F-0548: calls and {@code @mod}s parsed so far; {@code @mod} copies its divisor, which must hold neither. */
+        int callCount = 0;
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
         /** N-344: the declarations read as {@code const} (the AST keeps no mutability). */
@@ -950,7 +946,7 @@ public final class ZigParser {
             if (current().kind == Kind.LBRACKET) {
                 advance();
                 Token len = expect(Kind.NUMBER, "array length");
-                int length = parseLongLiteral(len.value).intValueExact();
+                int length = len.kind == Kind.NUMBER ? parseLongLiteral(len.value).intValueExact() : 0;
                 expect(Kind.RBRACKET, "]");
                 ParsedType elem = nest.nested(this::parseType);
                 return new ParsedType(new FixedArrayType(elem.type, length), elem.rawName, false);
@@ -988,7 +984,13 @@ public final class ZigParser {
 
             // Bare ident
             if (current().kind == Kind.IDENT) {
-                String n = advance().value;
+                Token t = advance();
+                String n = t.value;
+                String unsigned = LexDiag.unsignedType(n);
+                if (unsigned != null) {
+                    errors.add(LexDiag.at(file, t.line, t.col, unsigned));
+                    return new ParsedType(makeTypeNode("bigint"), n, false);
+                }
                 String mapped = mapZigType(n);
                 return new ParsedType(makeTypeNode(mapped), n, false);
             }
@@ -1117,7 +1119,7 @@ public final class ZigParser {
                 if (current().kind != Kind.SEMICOLON) {
                     value = parseExpression();
                 }
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 return new ReturnStatement(value, l);
             }
             if (current().kind == Kind.IF) {
@@ -1136,7 +1138,7 @@ public final class ZigParser {
                 advance(); // _
                 advance(); // =
                 Expression discarded = parseExpression();
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 if (discarded instanceof Identifier) {
                     return null;
                 }
@@ -1157,19 +1159,19 @@ public final class ZigParser {
             if (current().kind == Kind.ASSIGN) {
                 advance();
                 Expression value = parseExpression();
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 return new AssignmentStatement(target, value, l);
             }
             Expression.BinaryOp compound = parseCompoundAssignmentOperator();
             if (compound != null) {
                 Expression rhs = parseExpression();
-                match(Kind.SEMICOLON);
+                expect(Kind.SEMICOLON, ";");
                 return new AssignmentStatement(
                     target,
                     new BinaryExpr(compound, target, rhs),
                     l);
             }
-            match(Kind.SEMICOLON);
+            expect(Kind.SEMICOLON, ";");
             return new ExpressionStatement(target, l);
         }
 
@@ -1189,7 +1191,7 @@ public final class ZigParser {
 
             expect(Kind.ASSIGN, "=");
             Expression init = parseExpression();
-            match(Kind.SEMICOLON);
+            expect(Kind.SEMICOLON, ";");
 
             VariableDeclStatement decl = new VariableDeclStatement(name, typeNode, init, l);
             if (isConst) constDecls.add(decl);
@@ -1584,29 +1586,36 @@ public final class ZigParser {
                 expect(Kind.RBRACKET, "]");
                 return new ArrayLiteralExpr(elements);
             }
-            // Zig @builtins
+            // Zig @builtins. F-0548: @truncate drops high bits and @shlExact /
+            // @shrExact trap on lost bits; the script would do neither, so
+            // they are refused with every other builtin not handled here.
             if (tok.kind == Kind.AT) {
                 advance();
                 String builtinName = expect(Kind.IDENT, "builtin name").value;
 
-                if ("divTrunc".equals(builtinName) || "mod".equals(builtinName)
-                        || "shlExact".equals(builtinName) || "shrExact".equals(builtinName)) {
+                if ("divTrunc".equals(builtinName) || "mod".equals(builtinName)) {
                     expect(Kind.LPAREN, "(");
                     Expression left = parseExpression();
                     expect(Kind.COMMA, ",");
+                    int callsBefore = callCount;
                     Expression right = parseExpression();
                     expect(Kind.RPAREN, ")");
-                    Expression.BinaryOp op = switch (builtinName) {
-                        case "divTrunc" -> Expression.BinaryOp.DIV;
-                        case "mod" -> Expression.BinaryOp.MOD;
-                        case "shlExact" -> Expression.BinaryOp.SHL;
-                        case "shrExact" -> Expression.BinaryOp.SHR;
-                        default -> throw new IllegalStateException();
-                    };
-                    return new BinaryExpr(op, left, right);
+                    if ("divTrunc".equals(builtinName)) return new BinaryExpr(Expression.BinaryOp.DIV, left, right);
+                    // F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that of
+                    // the dividend. ((a % b) + b) % b is @mod(a, b) for either sign of b.
+                    if (callCount != callsBefore) {
+                        errors.add(file + ":" + tok.line + ":" + tok.col
+                            + ": the divisor of @mod must not contain a call or another @mod: assign it to a const first");
+                        // The divisor is not repeated: refused @mods nested in it would
+                        // grow the tree exponentially.
+                        return new BinaryExpr(Expression.BinaryOp.MOD, left, right);
+                    }
+                    callCount++;
+                    Expression sum = new BinaryExpr(Expression.BinaryOp.ADD,
+                        new BinaryExpr(Expression.BinaryOp.MOD, left, right), right);
+                    return new BinaryExpr(Expression.BinaryOp.MOD, sum, right);
                 }
-                if ("intCast".equals(builtinName) || "truncate".equals(builtinName)
-                        || "as".equals(builtinName)) {
+                if ("intCast".equals(builtinName) || "as".equals(builtinName)) {
                     expect(Kind.LPAREN, "(");
                     if ("as".equals(builtinName)) {
                         parseType();
@@ -1621,12 +1630,6 @@ public final class ZigParser {
                     parseExpression();
                     expect(Kind.RPAREN, ")");
                     return new Identifier("__import");
-                }
-                if ("embedFile".equals(builtinName)) {
-                    expect(Kind.LPAREN, "(");
-                    Expression arg = parseExpression();
-                    expect(Kind.RPAREN, ")");
-                    return arg;
                 }
                 // Unknown builtin — try parsing args.
                 if (current().kind == Kind.LPAREN) {
@@ -1747,6 +1750,7 @@ public final class ZigParser {
                         }
                         args = kept;
                     }
+                    callCount++;
                     expr = new CallExpr(expr, args);
                     continue;
                 }

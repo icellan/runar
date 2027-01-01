@@ -14,7 +14,8 @@ import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
  * needs 1 placeholder push(es)", which names no mistake in the source.
  *
  * What this proves: on all nine surfaces every tier refuses the call with one
- * sentence that names the method, in every position listed here. The same contract
+ * sentence that names the method, in every position listed here; a guarded call
+ * (`&&`, `? :`) gets F-0717's sentence instead. The same contract
  * without the call, whose constructor has the `super(...)` of its surface, compiles
  * to one script in the seven tiers.
  *
@@ -45,12 +46,14 @@ const write = (ext: string, text: string) => {
   return file;
 };
 
-const refused = (ext: string, text: string, method = 'go') => {
+const GUARDED = "a call guarded by '&&', '||' or '? :' is not a statement; use an if statement";
+
+const refused = (ext: string, text: string, want = sentence('go')) => {
   const file = write(ext, text);
   const verdicts = Object.fromEntries(TIERS.map((t) => {
     const r = judge(t, file);
     if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
-    return [t.id, flat(r.diag).includes(sentence(method)) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
+    return [t.id, flat(r.diag).includes(want) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
   }));
   expect(verdicts).toEqual(all('refused'));
 };
@@ -64,14 +67,14 @@ class P extends SmartContract {
 }
 `;
 
-const POSITIONS: { name: string; go: string; helper?: string; method?: string }[] = [
+const POSITIONS: { name: string; go: string; helper?: string; method?: string; want?: string }[] = [
   { name: 'a statement', go: 'super(x);' },
   { name: 'no arguments', go: 'super();' },
   { name: 'the then branch', go: 'if (x > 1n) { super(x); }' },
   { name: 'the else branch', go: 'if (x > 1n) { assert(x > 2n); } else { super(x, x); }' },
   { name: 'a loop body', go: 'for (let i = 0n; i < 2n; i++) { super(x); }' },
-  { name: 'a ternary', go: 'x > 1n ? super(x) : super(x);' },
-  { name: 'the right side of &&', go: 'x > 1n && super(x);' },
+  { name: 'a ternary', go: 'x > 1n ? super(x) : super(x);', want: GUARDED },
+  { name: 'the right side of &&', go: 'x > 1n && super(x);', want: GUARDED },
   { name: 'an unused value', go: 'const q = super(x);' },
   { name: 'an argument', go: 'assert(super(x));' },
   { name: 'an array element', go: 'const q = [super(x)];' },
@@ -250,7 +253,7 @@ describe('super(...) in a method (seven tiers)', () => {
   });
 
   for (const c of POSITIONS) {
-    it(`refused: ${c.name}`, () => refused('ts', ts(c.go, c.helper), c.method), 900_000);
+    it(`refused: ${c.name}`, () => refused('ts', ts(c.go, c.helper), c.want ?? sentence(c.method ?? 'go')), 900_000);
   }
 
   it('refused: a stateful method', () => {

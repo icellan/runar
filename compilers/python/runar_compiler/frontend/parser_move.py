@@ -28,12 +28,14 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     MOVE_ASSERT_CODE,
     MOVE_ASSERT_EQ_CODE,
     MOVE_MUT_PARAM,
+    MOVE_NO_VECTOR,
     MOVE_SECOND_STRUCT,
     MOVE_UNKNOWN_ITEM,
     OUTSIDE_CONTRACT,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
+    expected_token,
     lex_error,
     with_lex_errors,
 )
@@ -520,9 +522,7 @@ class _MoveParser:
     def expect(self, kind: int) -> Token:
         tok = self.advance()
         if tok.kind != kind:
-            self.add_error(
-                f"line {tok.line}: expected token kind {kind}, got {tok.kind} ({tok.value!r})"
-            )
+            self.errors.append(expected_token(globals(), kind, tok, self.file_name))
         return tok
 
     def expect_ident(self, value: str) -> Token:
@@ -737,6 +737,11 @@ class _MoveParser:
             next_tok = self.expect(TOK_IDENT)
             name = next_tok.value  # use the final component
 
+        if name != "FixedArray" and self.check(TOK_LT):
+            message = MOVE_NO_VECTOR if name == "vector" else f"type '{name}' takes no type arguments"
+            self.errors.append(Diagnostic(message=message, severity=Severity.ERROR,
+                                          loc=SourceLocation(file=self.file_name, line=name_tok.line, column=name_tok.col)))
+
         # Handle generic types: Type<T> — balance nested generics, accepting
         # `>>` as a two-`>` close so `FixedArray<FixedArray<T, N>, M>` parses
         # via the legacy name-only path too.
@@ -795,14 +800,18 @@ class _MoveParser:
             return FixedArrayType(element=inner, length=length)
 
         if name == "vector" and self.check(TOK_LT):
+            self.errors.append(Diagnostic(message=MOVE_NO_VECTOR, severity=Severity.ERROR, loc=SourceLocation(file=self.file_name, line=name_tok.line, column=name_tok.col)))
             self.advance()
             with self._nest.nested(self.loc):
                 self._parse_move_type_node()  # discard inner type
             self._consume_move_generic_close()
             return PrimitiveType(name="ByteString")
 
-        # Generic type we don't model: skip the arg list, balancing generics.
-        if self.match(TOK_LT):
+        # F-0723: no other type takes arguments. Skip them after the error.
+        if self.check(TOK_LT):
+            self.errors.append(Diagnostic(message=f"type '{name}' takes no type arguments", severity=Severity.ERROR,
+                                          loc=SourceLocation(file=self.file_name, line=name_tok.line, column=name_tok.col)))
+            self.advance()
             depth = 1
             while depth > 0 and not self.check(TOK_EOF):
                 if self.check(TOK_LT):

@@ -22,18 +22,6 @@ let busy = false;
 // compiles on every round, so a template that stops working is a broken
 // example contract rather than a stale string in a script tag.
 
-const LANG_FILENAMES = {
-  ts: 'P2PKH.runar.ts',
-  sol: 'P2PKH.runar.sol',
-  move: 'P2PKH.runar.move',
-  go: 'P2PKH.runar.go',
-  rs: 'P2PKH.runar.rs',
-  py: 'P2PKH.runar.py',
-  rb: 'P2PKH.runar.rb',
-  zig: 'P2PKH.runar.zig',
-  java: 'P2PKH.runar.java',
-};
-
 function selectedInitLang() {
   const el = document.getElementById('lang-select');
   return (el && el.value) || 'ts';
@@ -128,13 +116,13 @@ async function compileSource() {
     const data = await api('POST', '/api/compile', {
       source,
       lang,
-      filename: LANG_FILENAMES[lang] || '',
     });
     while (resultEl.firstChild) resultEl.removeChild(resultEl.firstChild);
     const ok = document.createElement('div');
     ok.className = 'pg-ok';
     ok.textContent = 'Compiled ' + data.filename;
     resultEl.appendChild(ok);
+    pgResultAppendDiagnostics(resultEl, data.diagnostics);
     pgResultAppendLabel(resultEl, 'Script hex (' + (data.scriptHex.length / 2) + ' bytes)');
     pgResultAppendPre(resultEl, data.scriptHex, 'pg-hex');
     pgResultAppendLabel(resultEl, 'Script asm');
@@ -146,6 +134,19 @@ async function compileSource() {
     err.className = 'pg-err';
     err.textContent = 'Compile failed: ' + e.message;
     resultEl.appendChild(err);
+    pgResultAppendDiagnostics(resultEl, e.diagnostics);
+  }
+}
+
+// F-1745: one line per compiler message, with its location when it has one.
+// Text only: a message quotes the visitor's source.
+function pgResultAppendDiagnostics(parent, diagnostics) {
+  for (const d of diagnostics || []) {
+    const line = document.createElement('div');
+    line.className = d.severity === 'warning' ? 'pg-status' : 'pg-err';
+    const where = d.line ? 'line ' + d.line + ':' + (d.column || 0) + ' ' : '';
+    line.textContent = d.severity + ': ' + where + d.message;
+    parent.appendChild(line);
   }
 }
 
@@ -235,7 +236,9 @@ async function api(method, path, body) {
   const resp = await fetch(path, opts);
   const data = await resp.json();
   if (!resp.ok) {
-    throw new Error(data.error || 'request failed');
+    const err = new Error(data.error || 'request failed');
+    err.diagnostics = data.diagnostics;
+    throw err;
   }
   return data;
 }

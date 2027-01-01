@@ -62,6 +62,6 @@ class TestF0218TsLineBreakProductions < Minitest::Test
     hex(body, helper.call(' '))
     ok, err = compile(body, helper.call("\n    "))
     refute ok, "compiled: #{err}"
-    assert_match(/return/, err)
+    assert_match(/expression value has no effect/, err)
   end
 end

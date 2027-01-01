@@ -69,6 +69,7 @@ fn or_checksig_artifact(pk_a_hex: &str, pk_b_hex: &str) -> RunarArtifact {
                 is_terminal: None,
                 uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
         },
         script: or_checksig_script(pk_a_hex, pk_b_hex),

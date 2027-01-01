@@ -1230,7 +1230,7 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     }
   });
 
-  it('change-pkh vector: no other pin covers sdk_call.zig, and it covers no other wire-format file', () => {
+  it('change-pkh vector: no deploy or witness pin covers sdk_call.zig, and it covers no other wire-format file', () => {
     const res = auditChangedPaths([
       CALL_ZIG,
       'conformance/tests/stateful/expected-script.hex',
@@ -1271,6 +1271,95 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     }
     const real = readFileSync(join(REPO_ROOT, CHANGE_PKH), 'utf8');
     expect(withChange([CALL_ZIG], null, real).ok).toBe(true);
+  });
+
+  // --- F-0901: the binding-variant vector ------------------------------------
+  // The nVersion of a call. The SDKs read the artifact's ABI and build the
+  // transactions, and the seven compilers write that ABI, so both are its bytes.
+  const VARIANT = 'conformance/sdk-call/binding-variant-spend.json';
+  const VARIANT_FAMILIES = [
+    'constructor-slot-splicing', 'codeseparator-emit-and-artifact', 'sdk-artifact-readers',
+    'sdk-transaction-assembly', 'sdk-multi-contract-assembly',
+  ];
+  const VARIANT_CASES = [
+    'statelessTerminal', 'statelessFunded', 'statelessSigned', 'statelessSignedFunded', 'statelessStandard',
+    'statelessStandardFunded', 'stateful', 'statefulStandard', 'statefulTerminal',
+  ];
+  const variantCase = { version: 2, preparedTxHex: 'aa', broadcastTxHex: 'cc' };
+  const variantContract = { artifact: { asm: 'x', abi: { methods: [{ name: 'm', bindingVariant: 'all' }] } } };
+  const variantVector = (moved: Record<string, unknown> = {}, contract: object = variantContract, over: object = {}) =>
+    JSON.stringify({
+      notes: 'n', contracts: { VariantStateless: variantContract, VariantStateful: contract },
+      cases: { ...Object.fromEntries(VARIANT_CASES.map((k) => [k, variantCase])), ...moved }, ...over,
+    });
+  const withVariant = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, VARIANT], {
+      content: { sha256: () => null, pinContent: (p) => (p === VARIANT ? { before, after } : null) },
+    });
+
+  it('binding-variant vector: a moved transaction or ABI covers the files that build or read it, and nothing else', () => {
+    const files = [...PIN_PATH_SCOPE[VARIANT]!];
+    expect(files).toEqual([
+      ...PIN_PATH_SCOPE[TERMINAL]!,
+      'packages/runar-go/sdk_types.go',
+      'packages/runar-rs/src/sdk/types.rs',
+      'packages/runar-py/runar/sdk/types.py',
+      'packages/runar-zig/src/sdk_types.zig',
+      'packages/runar-rb/lib/runar/sdk/types.rb',
+      'packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java',
+      CALL_ZIG,
+      'packages/runar-sdk/src/multi-contract.ts',
+      'packages/runar-compiler/src/artifact/assembler.ts',
+      'packages/runar-compiler/src/ir/artifact.ts',
+      'packages/runar-ir-schema/src/artifact.ts',
+      'packages/runar-ir-schema/src/schemas/artifact.schema.json',
+      'compilers/zig/src/codegen/emit.zig',
+    ]);
+    for (const name of VARIANT_CASES) {
+      for (const key of ['preparedTxHex', 'broadcastTxHex']) {
+        const moved = variantVector({ [name]: { ...variantCase, [key]: 'dd' } });
+        expect(withVariant(files, variantVector(), moved).ok, `${name} ${key}`).toBe(true);
+      }
+    }
+    const abi = variantVector({}, { artifact: { asm: 'x', abi: { methods: [{ name: 'm' }] } } });
+    expect(withVariant(files, variantVector(), abi).ok, 'the ABI').toBe(true);
+    for (const f of files) expect(withVariant([f], null, variantVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !files.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('compilers/go/codegen/emit.go');
+    expect(others).toContain('packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java');
+    for (const p of others) {
+      expect(withVariant([p], null, variantVector()).ok, p).toBe(false);
+      expect(withVariant([files[0]!, p], null, variantVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(VARIANT)).map(([f]) => f).sort())
+      .toEqual([...VARIANT_FAMILIES].sort());
+  });
+
+  it('binding-variant vector: prose, other artifact fields, deleted, broken or unreadable content does not count', () => {
+    const cases: Array<[string, string | null]> = [
+      ['notes', variantVector({}, variantContract, { notes: 'rewritten' })],
+      ['asm', variantVector({}, { artifact: { ...variantContract.artifact, asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', variantVector({ stateful: { ...variantCase, broadcastTxHex: '' } })],
+      ['a case removed', variantVector({ statefulTerminal: undefined })],
+      ['an extra case only', variantVector({ other: { ...variantCase, broadcastTxHex: 'dd' } })],
+      ['a contract without an ABI', variantVector({}, { artifact: { asm: 'x' } })],
+    ];
+    for (const [name, after] of cases) expect(withVariant([CALL_ZIG], variantVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([CALL_ZIG, VARIANT]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('binding-variant vector: its generator and tests are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-binding-variant-spend.ts', 'binding-variant-spend.test.ts', 'binding-variant-compilers.test.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, VARIANT), 'utf8');
+    expect(withVariant([...PIN_PATH_SCOPE[VARIANT]!], null, real).ok).toBe(true);
+    expect(Object.keys(JSON.parse(real).cases)).toEqual(VARIANT_CASES);
   });
 
   // --- F-0408: the asm key gate vector ---------------------------------------
@@ -2439,11 +2528,25 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // 2026-12-31 — two entries deleted (user-approved), the bip143.rb (F-0321)
     // and signer.rs (F-0074) entries of 2026-12-20. Main has both files as this
     // branch has them, so the entries suppressed nothing.
+    // 2026-12-31 — one entry (F-1693), the Java `TransactionBuilder.java`: a
+    // deploy that pays from or sends change to a published test key is refused
+    // unless the provider reports a test network. No line that builds the
+    // transaction changed. It is spent, and must be deleted, on the next edit.
+    // 2027-01-01 — one entry (F-0901, user-approved), the Rust `script_utils.rs`:
+    // one struct-literal line inside its test module. Spent on the next edit.
     const entries = loadExceptions(REPO_ROOT);
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
         expires: '2027-06-24',
         reviewer: 'fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)',
+      },
+      'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java': {
+        expires: '2027-06-29',
+        reviewer: 'fix-session: F-1693 published test keys (independent review: remediation/reviews/c49.md)',
+      },
+      'packages/runar-rs/src/sdk/script_utils.rs': {
+        expires: '2027-06-29',
+        reviewer: 'fix-session: F-0901 PR gates (independent review: remediation/reviews/pr-gates.md)',
       },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());

@@ -30,7 +30,7 @@ import { buildSourceTiers, judge } from './tier-harness.js';
  * the Go tier alone would open the opposite split.
  *
  * What this proves, per trigger: the Go tier's CLI exits non-zero with the
- * F-0038 sentence at the statement's line, and the other six tiers refuse.
+ * F-0038 sentence (for `const`, the F-0793 one) at the statement's line, and the other six tiers refuse.
  * Controls: the one-name, one-value forms keep the script they had before the
  * change on every tier that accepted them before.
  *
@@ -41,11 +41,8 @@ import { buildSourceTiers, judge } from './tier-harness.js';
  * What it does NOT prove:
  *   - that the six other tiers refuse for the same reason: their diagnostics
  *     are generic syntax errors and only the verdict is asserted;
- *   - seven-tier agreement on the one-name forms. `var x = a` (untyped) is
- *     refused by the TS and Ruby tiers, `const k = 3` by TS, Zig and Ruby, and
- *     `var ( x T = a )` with one spec is accepted by the Go tier alone.
- *     `GO_ONLY_CONTROLS` pins the Go tier's bytes for these and asserts
- *     nothing about the other tiers. Open, not changed here;
+ *   - the one-spec forms `const k = 3` and `var ( x T = a )`, which every tier
+ *     refuses: they are rows in parser-refusal-cases.json;
  *   - `var x runar.Int` with no value: the Python and Java tiers compile it,
  *     the other five refuse. Open, not changed here;
  *   - a `for` init or post statement that is not a single declaration or
@@ -55,7 +52,8 @@ import { buildSourceTiers, judge } from './tier-harness.js';
  *     by hand for this item (see the F-0038 report) and none drops a name.
  */
 
-const DECL = /\.runar\.go:(\d+):\d+ — a `(var|const)` statement must declare exactly one name with exactly one value/;
+const DECL = /\.runar\.go:(\d+):\d+ — a `var` statement must declare exactly one name with exactly one value/;
+const CONST = /\.runar\.go:(\d+):\d+: const is not supported in a \.runar\.go method/;
 const RET = /unsupported multi-value return at \S+\.runar\.go:(\d+):\d+ — a Rúnar method returns at most one value/;
 
 function go(body: string, helper = ''): string {
@@ -124,21 +122,13 @@ interface Control {
   preFixSha256: string;
 }
 
-/** Accepted by all seven tiers before the change, with one script. */
+/** Accepted by all seven tiers, with the Go tier's script from before the change. */
 const CONTROLS: Control[] = [
   { name: 'two typed var statements',
     text: go('\tvar x runar.Int = a\n\tvar y runar.Int = b + 1\n\truntime := x + y\n\trunar.Assert(runtime == c.T)'),
     preFixSha256: '126c7585b131a537f7b7a925a0983bfba1afd49ddcb3cba91e97a054052e7ff1' },
-];
-
-/** Accepted by the Go tier before the change; the other tiers are split and not asserted. */
-const GO_ONLY_CONTROLS: Control[] = [
   { name: 'untyped var', text: go('\tvar x = a\n\trunar.Assert(x + b == c.T)'),
     preFixSha256: 'c1d1a5ea30a47739723181de3f6f5c815dd522a3c72c3d7c21b983d8f248c0d0' },
-  { name: 'one spec in parentheses', text: go('\tvar (\n\t\tx runar.Int = a\n\t)\n\trunar.Assert(x + b == c.T)'),
-    preFixSha256: 'c1d1a5ea30a47739723181de3f6f5c815dd522a3c72c3d7c21b983d8f248c0d0' },
-  { name: 'single const', text: go('\tconst k = 3\n\trunar.Assert(a + b + k == c.T)'),
-    preFixSha256: '50e0c8f9166e1139b2b99515243e583c6642a9a4e177d522456ef5b00282265b' },
 ];
 
 const TIERS = buildSourceTiers();
@@ -158,16 +148,15 @@ function put(text: string): string {
 const lastLine = (s: string) => s.trim().split('\n').pop()!.trim();
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-/** 'refused' for a refusal; the Go tier must also give the F-0038 sentence at the statement's line. */
+/** 'refused' for a refusal; the Go tier must also give its sentence at the statement's line. */
 function refusal(tierId: string, path: string, t: Trigger): string {
   const r = judge(TIERS.find((x) => x.id === tierId)!, path);
   if (r.verdict !== 'rejected') return `ACCEPTED: sha256 ${sha256(lastLine(r.diag)).slice(0, 8)}`;
   if (tierId !== 'go') return 'refused';
   const flat = r.diag.replace(/\s+/g, ' ');
-  const m = (t.kind === 'return' ? RET : DECL).exec(flat);
+  const m = ({ return: RET, const: CONST, var: DECL })[t.kind].exec(flat);
   if (!m) return `refused with another diagnostic: ${flat.slice(-200)}`;
   if (Number(m[1]) !== t.line) return `refused, but located at line ${m[1]}, not ${t.line}`;
-  if (t.kind !== 'return' && m[2] !== t.kind) return `refused, but names \`${m[2]}\`, not \`${t.kind}\``;
   return 'refused';
 }
 
@@ -177,7 +166,7 @@ describe('F-0038: .runar.go multi-name / multi-value / multi-spec declarations �
   });
 
   for (const t of TRIGGERS) {
-    it(`refused by every tier, by the Go tier with the F-0038 sentence: ${t.name}`, () => {
+    it(`refused by every tier, by the Go tier with its own sentence: ${t.name}`, () => {
       const path = put(t.text);
       const got: Record<string, string> = {};
       for (const tier of TIERS) got[tier.id] = refusal(tier.id, path, t);
@@ -194,13 +183,6 @@ describe('F-0038: .runar.go multi-name / multi-value / multi-spec declarations �
         got[tier.id] = r.verdict === 'accepted' ? sha256(lastLine(r.diag)) : `REFUSED: ${r.diag.slice(-200)}`;
       }
       expect(got).toEqual(Object.fromEntries(TIERS.map((x) => [x.id, c.preFixSha256])));
-    }, 900_000);
-  }
-
-  for (const c of GO_ONLY_CONTROLS) {
-    it(`Go-tier control keeps its pre-fix script: ${c.name}`, () => {
-      const r = judge(TIERS.find((x) => x.id === 'go')!, put(c.text));
-      expect(r.verdict === 'accepted' ? sha256(lastLine(r.diag)) : `REFUSED: ${r.diag.slice(-200)}`).toBe(c.preFixSha256);
     }, 900_000);
   }
 });

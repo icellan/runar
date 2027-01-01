@@ -16,10 +16,12 @@ Zig syntax conventions used in Runar contracts:
   - ``runar.builtin()`` calls lowered to bare builtin identifiers
   - ``and``/``or`` keywords map to ``&&``/``||``
   - ``while (cond) : (update) { body }`` for bounded loops
-  - ``@divTrunc(a, b)`` → ``/``, ``@mod(a, b)`` → ``%``, etc.
+  - ``@divTrunc(a, b)`` → ``/``, ``@mod(a, b)`` → ``((a % b) + b) % b``, etc.
 """
 
 from __future__ import annotations
+
+import copy
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 
@@ -41,6 +43,8 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     host_precedence_message,
     OUTSIDE_CONTRACT,
     ZIG_MISSING_CONTRACT_MARKER,
+    unsigned_type_message,
+    ZIG_BLOCK_COMMENT,
     ZIG_LIST_COMMA,
     ZIG_STRUCT_INIT_DOT,
     JAVA_CHAR_LITERAL,
@@ -186,12 +190,6 @@ _ZIG_TYPE_MAP: dict[str, str] = {
     "i64": "bigint",
     "i128": "bigint",
     "isize": "bigint",
-    "u8": "bigint",
-    "u16": "bigint",
-    "u32": "bigint",
-    "u64": "bigint",
-    "u128": "bigint",
-    "usize": "bigint",
     "comptime_int": "bigint",
     "bool": "boolean",
     "void": "void",
@@ -269,8 +267,9 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 pos += 1
             continue
 
-        # Block comment: /* ... */
+        # F-0717: Zig has no block comments. Skipped after the error.
         if ch == "/" and pos + 1 < length and source[pos + 1] == "*":
+            lex.append(lex_error(ZIG_BLOCK_COMMENT, file_name, line, col))
             pos += 2
             col += 2
             while pos < length - 1:
@@ -529,6 +528,9 @@ class _ZigParser:
         self._errors: list[str] = []
         # N-448: token indexes of string literals whose bare use is legal.
         self._bare_literal_ok: set[int] = set()
+        # F-0548: calls and `@mod`s parsed so far; `@mod` copies its divisor,
+        # which must hold neither.
+        self._call_count = 0
         self._contract_name = "UnnamedContract"
         self._parent_class = "SmartContract"
         self._properties: list[PropertyNode] = []
@@ -987,7 +989,7 @@ class _ZigParser:
         if self._current().kind == TOK_LBRACKET:
             self._advance()
             length_tok = self._expect(TOK_NUMBER, "array length")
-            length = int(length_tok.value, 0) if length_tok.value else 0
+            length = int(length_tok.value, 0) if length_tok.kind == TOK_NUMBER else 0
             self._expect(TOK_RBRACKET, "]")
             with self._nest.nested(self._loc):
                 elem = self._parse_type()
@@ -1029,7 +1031,12 @@ class _ZigParser:
 
         # Bare identifier type
         if self._current().kind == TOK_IDENT:
+            loc = self._loc()
             name = self._advance().value
+            unsigned = unsigned_type_message(name)
+            if unsigned:
+                self._errors.append(f"{loc.file}:{loc.line}:{loc.column}: {unsigned}")
+                return (PrimitiveType(name="bigint"), name, False, False)
             mapped = _map_zig_type(name)
             return (_make_type_node(mapped), name, False, False)
 
@@ -1151,7 +1158,7 @@ class _ZigParser:
             value: Expression | None = None
             if self._current().kind != TOK_SEMICOLON:
                 value = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             return ReturnStmt(value=value, source_location=loc)
 
         # if (cond) { ... } [else { ... }]
@@ -1173,7 +1180,7 @@ class _ZigParser:
             self._advance()  # '_'
             self._advance()  # '='
             expr = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             if isinstance(expr, Identifier):
                 return None
             return ExpressionStmt(expr=expr, source_location=loc)
@@ -1198,21 +1205,21 @@ class _ZigParser:
         if self._current().kind == TOK_ASSIGN:
             self._advance()
             value_expr = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             return AssignmentStmt(target=target, value=value_expr, source_location=loc)
 
         # Compound assignment: expr += value, etc.
         compound_op = self._parse_compound_assignment_operator()
         if compound_op is not None:
             rhs = self._parse_expression()
-            self._match(TOK_SEMICOLON)
+            self._expect(TOK_SEMICOLON, ";")
             return AssignmentStmt(
                 target=target,
                 value=BinaryExpr(op=compound_op, left=target, right=rhs),
                 source_location=loc,
             )
 
-        self._match(TOK_SEMICOLON)
+        self._expect(TOK_SEMICOLON, ";")
         return ExpressionStmt(expr=target, source_location=loc)
 
     def _parse_variable_decl(self) -> Statement:
@@ -1228,7 +1235,7 @@ class _ZigParser:
 
         self._expect(TOK_ASSIGN, "=")
         init = self._parse_expression()
-        self._match(TOK_SEMICOLON)
+        self._expect(TOK_SEMICOLON, ";")
 
         return VariableDeclStmt(
             name=name,
@@ -1643,27 +1650,39 @@ class _ZigParser:
             self._expect(TOK_RBRACKET, "]")
             return ArrayLiteralExpr(elements=elements)
 
-        # Zig @builtins: @divTrunc, @mod, @shlExact, @shrExact, @intCast, etc.
+        # Zig @builtins: @divTrunc, @mod, @intCast, @as. F-0548: every other
+        # one is refused. @truncate drops high bits and @shlExact / @shrExact
+        # trap on lost bits; the script would do neither.
         if tok.kind == TOK_AT:
             self._advance()
             builtin_name = self._expect(TOK_IDENT, "builtin name").value
 
-            if builtin_name in ("divTrunc", "mod", "shlExact", "shrExact"):
+            if builtin_name in ("divTrunc", "mod"):
                 self._expect(TOK_LPAREN, "(")
-                start = self._loc()
                 left = self._parse_expression()
                 self._expect(TOK_COMMA, ",")
+                calls_before = self._call_count
                 right = self._parse_expression()
                 self._expect(TOK_RPAREN, ")")
-                op_map = {
-                    "divTrunc": "/",
-                    "mod": "%",
-                    "shlExact": "<<",
-                    "shrExact": ">>",
-                }
-                return BinaryExpr(op=op_map[builtin_name], left=left, right=right)
+                if builtin_name == "divTrunc":
+                    return BinaryExpr(op="/", left=left, right=right)
+                # F-0548: Zig's @mod takes the sign of the divisor, OP_MOD that
+                # of the dividend. ((a % b) + b) % b is @mod(a, b) for either
+                # sign of b.
+                if self._call_count != calls_before:
+                    self._errors.append(
+                        f"{self._file}:{tok.line}:{tok.col}: "
+                        "the divisor of @mod must not contain a call or another @mod: assign it to a const first"
+                    )
+                    # The divisor is not repeated: refused @mods nested in it
+                    # would grow the tree exponentially.
+                    return BinaryExpr(op="%", left=left, right=right)
+                self._call_count += 1
+                inner = BinaryExpr(op="%", left=left, right=copy.deepcopy(right))
+                total = BinaryExpr(op="+", left=inner, right=copy.deepcopy(right))
+                return BinaryExpr(op="%", left=total, right=right)
 
-            if builtin_name in ("intCast", "truncate", "as"):
+            if builtin_name in ("intCast", "as"):
                 self._expect(TOK_LPAREN, "(")
                 if builtin_name == "as":
                     self._parse_type()  # skip type arg
@@ -1677,12 +1696,6 @@ class _ZigParser:
                 self._parse_expression()
                 self._expect(TOK_RPAREN, ")")
                 return Identifier(name="__import")
-
-            if builtin_name == "embedFile":
-                self._expect(TOK_LPAREN, "(")
-                arg = self._parse_expression()
-                self._expect(TOK_RPAREN, ")")
-                return arg
 
             # Unknown @builtin — try to parse call args
             if self._current().kind == TOK_LPAREN:
@@ -1808,6 +1821,7 @@ class _ZigParser:
                         a for a in args
                         if not (isinstance(a, Identifier) and a.name in self._stateful_context_names)
                     ]
+                self._call_count += 1
                 expr = CallExpr(callee=expr, args=args)
                 continue
 

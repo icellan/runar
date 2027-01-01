@@ -15,7 +15,7 @@ func promoteTailReturns(stmts []Statement, intoArms bool) {
 	case ExpressionStmt:
 		stmts[len(stmts)-1] = ReturnStmt{Value: last.Expr, SourceLocation: last.SourceLocation}
 	case IfStmt:
-		if intoArms && last.Else != nil {
+		if intoArms && len(last.Else) > 0 {
 			promoteTailReturns(last.Then, true)
 			promoteTailReturns(last.Else, true)
 		}

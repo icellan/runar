@@ -116,6 +116,37 @@ const CASES: FoldCase[] = [
   { kind: 'pure', fixture: 'if-without-else-multi-temp', ctor: {}, method: 'other', args: ['00'], expect: true },
 ];
 
+/**
+ * F-1542: most fixtures above take every operand from a constructor slot or a
+ * witness, so the folder has nothing to do and fold-OFF and fold-ON are the
+ * same bytes. These fold literals, so the two modes really are two scripts.
+ * The operands are negated because the fold-OFF peephole already collapses
+ * `PUSH PUSH OP_ADD`; it has no rule for OP_NEGATE (see
+ * conformance/witnesses/fold-execution.test.ts).
+ * Verdicts follow from the source: -3 + -7 = -10, -3 - -7 = 4, -3 * -7 = 21.
+ */
+const ARITHMETIC = 'assert((-(3n) + -(7n)) === x); assert((-(3n) - -(7n)) === y); assert((-(3n) * -(7n)) === z);';
+const FOLDED: { name: string; args: bigint[]; expect: boolean }[] = [
+  { name: 'accept', args: [-10n, 4n, 21n], expect: true },
+  { name: 'reject', args: [-10n, 4n, 22n], expect: false },
+];
+
+/**
+ * Bitwise and shift operators are never folded: the opcodes work on the raw
+ * bytes, so a folded value could differ from the deployed one.
+ */
+const NEVER_FOLDED = 'assert((12n & 10n) === x); assert((8n << 2n) === y); assert((8n >> 2n) === z);';
+
+function foldedContract(body: string, disableConstantFolding: boolean): ScriptExecutionContract {
+  const source = `import { SmartContract, assert } from 'runar-lang';
+class Folded extends SmartContract {
+  constructor() { super(); }
+  public verify(x: bigint, y: bigint, z: bigint) { ${body} }
+}
+`;
+  return ScriptExecutionContract.fromSource(source, {}, 'Folded.runar.ts', { disableConstantFolding });
+}
+
 function runFixture(tc: FoldCase, disableConstantFolding: boolean): ScriptExecResult {
   const src = readContract(tc.fixture);
   const fileName = `${tc.fixture}.runar.ts`;
@@ -142,6 +173,32 @@ describe('GAP-101: fold-ON ⇄ fold-OFF ScriptVM equivalence', () => {
       expect(foldOff.success).toBe(tc.expect);
     });
   }
+
+  for (const c of FOLDED) {
+    it(`literal arithmetic [${c.name}]: the bytes differ and the verdict does not`, () => {
+      const off = foldedContract(ARITHMETIC, true);
+      const on = foldedContract(ARITHMETIC, false);
+      expect(on.scriptHex, 'folding changed nothing').not.toBe(off.scriptHex);
+      expect(off.execute('verify', c.args).success).toBe(c.expect);
+      expect(on.execute('verify', c.args).success).toBe(c.expect);
+    });
+  }
+
+  it('literal bitwise and shift: same bytes in both modes, and they accept', () => {
+    const off = foldedContract(NEVER_FOLDED, true);
+    const on = foldedContract(NEVER_FOLDED, false);
+    expect(on.scriptHex).toBe(off.scriptHex);
+    expect(on.execute('verify', [8n, 32n, 2n]).success).toBe(true);
+    expect(on.execute('verify', [8n, 32n, 3n]).success).toBe(false);
+  });
+
+  it('at least one conformance fixture above is folded differently', () => {
+    const tc = CASES.find((c) => c.fixture === 'if-without-else')!;
+    const src = readContract(tc.fixture);
+    const hex = (disableConstantFolding: boolean) =>
+      ScriptExecutionContract.fromSource(src, tc.ctor, `${tc.fixture}.runar.ts`, { disableConstantFolding }).scriptHex;
+    expect(hex(false)).not.toBe(hex(true));
+  });
 
   it('exercises fold-relevant fixtures (coverage guard)', () => {
     // Fail loudly if the table is emptied/regressed, so the oracle can't silently

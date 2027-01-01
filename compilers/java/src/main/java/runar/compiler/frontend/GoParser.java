@@ -1035,7 +1035,7 @@ public final class GoParser {
         Token expect(Tok kind) {
             Token t = advance();
             if (t.kind != kind) {
-                addError("line " + t.line + ": expected " + kind + ", got " + t.kind + " (" + t.value + ")");
+                addError(LexDiag.expected(fileName, t.line, t.col, kind.name(), t.value));
             }
             return t;
         }
@@ -1145,8 +1145,40 @@ public final class GoParser {
             }
         }
 
+        /**
+         * F-0717: refuse a line that starts by continuing the line above, and
+         * a statement on the line of the {@code }} before it. F-0793, F-0038:
+         * refuse {@code const} and {@code var (} inside a method.
+         */
+        void checkLineBreaks() {
+            int depth = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                Token before = tokens.get(i - 1);
+                Token tok = tokens.get(i);
+                boolean word = tok.kind == Tok.IDENT;
+                String message = null;
+                if (before.inserted && i > 1 && tokens.get(i - 2).kind == Tok.IDENT
+                    && tokens.get(i - 2).value.equals("return") && tok.kind != Tok.RBRACE && tok.kind != Tok.EOF) {
+                    message = LexDiag.GO_RETURN_LINE_BREAK;
+                } else if (before.inserted && List.of(Tok.PLUS, Tok.MINUS, Tok.STAR, Tok.AMP, Tok.CARET,
+                    Tok.LPAREN, Tok.LBRACKET).contains(tok.kind)) {
+                    message = LexDiag.GO_LINE_BREAK;
+                } else if (depth > 0 && word && tok.value.equals("const")) {
+                    message = LexDiag.GO_LOCAL_CONST;
+                } else if (depth > 0 && before.kind == Tok.IDENT && before.value.equals("var") && tok.kind == Tok.LPAREN) {
+                    message = LexDiag.GO_VAR_GROUP;
+                } else if (before.kind == Tok.RBRACE && word && !tok.value.equals("else")) {
+                    message = LexDiag.GO_GLUED_STATEMENTS;
+                }
+                if (message != null) addError(LexDiag.at(fileName, tok.line, tok.col, message));
+                if (tok.kind == Tok.LBRACE) depth++;
+                else if (tok.kind == Tok.RBRACE) depth--;
+            }
+        }
+
         ContractNode parseFile() {
             checkPackageScopePredeclared();
+            checkLineBreaks();
             skipSemicolons();
             if (matchIdent("package")) {
                 expect(Tok.IDENT);
@@ -2002,6 +2034,12 @@ public final class GoParser {
          * Go tier refuse.
          */
         void skipStatementSeparators() {
+            Token before = pos > 0 ? tokens.get(pos - 1) : null;
+            if (before != null && before.line == peek().line
+                && before.kind != Tok.LBRACE && before.kind != Tok.RBRACE && before.kind != Tok.SEMICOLON
+                && !check(Tok.RBRACE) && !check(Tok.SEMICOLON) && !check(Tok.EOF)) {
+                errors.add(LexDiag.at(fileName, peek().line, peek().col, LexDiag.GO_GLUED_STATEMENTS));
+            }
             while (check(Tok.SEMICOLON)) {
                 Token prev = pos > 0 ? tokens.get(pos - 1) : null;
                 boolean separates = prev != null
@@ -2021,8 +2059,8 @@ public final class GoParser {
             if (checkIdent("if")) return parseIf(location);
             if (checkIdent("for")) return parseFor(location);
             if (checkIdent("return")) return parseReturn(location);
-            if (checkIdent("var")) return parseVarDecl(location);
-            if (checkIdent("const")) return parseConstDecl(location);
+            // A `const` was refused by checkLineBreaks and is read as a `var`.
+            if (checkIdent("var") || checkIdent("const")) return parseVarDecl(location);
             return parseExprStatement(location, true);
         }
 
@@ -2123,7 +2161,7 @@ public final class GoParser {
         }
 
         Statement parseVarDecl(SourceLocation loc) {
-            expectIdent("var");
+            advance(); // var
             Token nameTok = expect(Tok.IDENT);
             checkReceiverShadow(nameTok);
             String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
@@ -2140,22 +2178,6 @@ public final class GoParser {
                 addError(LexDiag.missingInitializer(loc, nameTok.value));
                 init = new BigIntLiteral(BigInteger.ZERO);
             }
-
-            match(Tok.SEMICOLON);
-            return new VariableDeclStatement(varName, typeNode, init, loc);
-        }
-
-        Statement parseConstDecl(SourceLocation loc) {
-            expectIdent("const");
-            Token nameTok = expect(Tok.IDENT);
-            checkReceiverShadow(nameTok);
-            String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
-
-            TypeNode typeNode = null;
-            if (!check(Tok.ASSIGN)) typeNode = parseType();
-
-            expect(Tok.ASSIGN);
-            Expression init = parseExpression();
 
             match(Tok.SEMICOLON);
             return new VariableDeclStatement(varName, typeNode, init, loc);

@@ -273,6 +273,7 @@ module RunarCompiler
             i += 1
           end
           unless found_end
+            lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, c_line, c_col)
             # Reached end without finding */
             i += 1 if i < n
           end
@@ -478,7 +479,7 @@ module RunarCompiler
       def expect(kind)
         tok = advance
         if tok.kind != kind
-          add_error("line #{tok.line}: expected token kind #{kind}, got #{tok.kind} (#{tok.value.inspect})")
+          @errors << Frontend.expected_token(TsTokens, kind, tok, @file_name)
         end
         tok
       end

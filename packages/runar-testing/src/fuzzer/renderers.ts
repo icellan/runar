@@ -57,6 +57,80 @@ function requireNativeLoopForm(stmt: ForStmt): void {
 }
 
 // ---------------------------------------------------------------------------
+// Expression types
+// ---------------------------------------------------------------------------
+//
+// Several surface syntaxes spell an operator by its operand type (Java's
+// wrapper methods, Zig's `runar.bytesEq`), so a leaf's type has to come from
+// its declaration. Guessing hands that tier a different program.
+
+/** Declared types in scope: `this.x` under `.x`, params and locals under `x`. */
+type TypeEnv = Map<string, RuinarType>;
+
+function typeEnv(contract: GeneratedContract, method?: GeneratedContract['methods'][number]): TypeEnv {
+  const env: TypeEnv = new Map();
+  for (const p of contract.properties) env.set(`.${p.name}`, p.type);
+  const walk = (stmt: Stmt): void => {
+    if (stmt.kind === 'var_decl') env.set(stmt.name, stmt.type);
+    if (stmt.kind === 'for') {
+      env.set(stmt.iterVar, 'bigint');
+      stmt.body.forEach(walk);
+    }
+    if (stmt.kind === 'if') {
+      stmt.then.forEach(walk);
+      stmt.else_?.forEach(walk);
+    }
+  };
+  for (const p of method?.params ?? []) env.set(p.name, p.type);
+  method?.body.forEach(walk);
+  return env;
+}
+
+const CALL_TYPES: Record<string, RuinarType> = {
+  checkSig: 'boolean',
+  within: 'boolean',
+  bool: 'boolean',
+  cat: 'ByteString',
+  substr: 'ByteString',
+  split: 'ByteString',
+  reverseBytes: 'ByteString',
+  hash160: 'Ripemd160',
+  ripemd160: 'Ripemd160',
+  sha256: 'Sha256',
+  hash256: 'Sha256',
+};
+
+function exprType(expr: Expr, env: TypeEnv): RuinarType {
+  const declared = (key: string): RuinarType => {
+    const t = env.get(key);
+    if (t === undefined) throw new Error(`renderer: no declaration in scope for '${key}'`);
+    return t;
+  };
+  switch (expr.kind) {
+    case 'bigint_literal': return 'bigint';
+    case 'bool_literal': return 'boolean';
+    case 'bytestring_literal': return 'ByteString';
+    case 'var_ref': return declared(expr.name);
+    case 'property_ref': return declared(`.${expr.name}`);
+    case 'binary':
+      switch (expr.op) {
+        case '===': case '!==': case '<': case '>': case '<=': case '>=': case '&&': case '||':
+          return 'boolean';
+        default:
+          return exprType(expr.left, env);
+      }
+    case 'unary': return expr.op === '!' ? 'boolean' : 'bigint';
+    case 'call': return CALL_TYPES[expr.fn] ?? 'bigint';
+    case 'ternary': return exprType(expr.consequent, env);
+  }
+}
+
+/** The Go, Rust and Zig Rúnar frontends accept no conditional expression. */
+function noTernary(format: string): never {
+  throw new Error(`renderer: the ${format} surface syntax has no ternary expression; render this contract to TypeScript instead`);
+}
+
+// ---------------------------------------------------------------------------
 // TypeScript renderer (.runar.ts)
 // ---------------------------------------------------------------------------
 
@@ -206,7 +280,7 @@ export function renderTypeScript(contract: GeneratedContract): string {
   // Constructor
   const ctorProps = contract.properties.filter((p) => !p.initializer);
   const ctorParams = ctorProps.map((p) => `${p.name}: ${tsType(p.type)}`).join(', ');
-  const superArgs = contract.properties.map((p) => p.initializer ? tsExpr(p.initializer) : p.name).join(', ');
+  const superArgs = ctorProps.map((p) => p.name).join(', ');
   lines.push(`  constructor(${ctorParams}) {`);
   lines.push(`    super(${superArgs});`);
   for (const p of ctorProps) {
@@ -254,7 +328,7 @@ function goExpr(expr: Expr): string {
   switch (expr.kind) {
     case 'bigint_literal': return String(expr.value);
     case 'bool_literal': return String(expr.value);
-    case 'bytestring_literal': return `runar.ToByteString("${expr.hex}")`;
+    case 'bytestring_literal': return `runar.HexToBytes("${expr.hex}")`;
     case 'var_ref': return expr.name;
     case 'property_ref': return `c.${toPascalCase(expr.name)}`;
     case 'binary': {
@@ -263,11 +337,7 @@ function goExpr(expr: Expr): string {
     }
     case 'unary': return `${expr.op}(${goExpr(expr.operand)})`;
     case 'call': return `${goFnName(expr.fn)}(${expr.args.map(goExpr).join(', ')})`;
-    case 'ternary': {
-      // Go has no ternary — use a helper or if/else.
-      // For fuzzer simplicity, use inline func pattern
-      return `func() ${goType('bigint')} { if ${goExpr(expr.condition)} { return ${goExpr(expr.consequent)} }; return ${goExpr(expr.alternate)} }()`;
-    }
+    case 'ternary': return noTernary('.runar.go');
   }
 }
 
@@ -336,6 +406,14 @@ export function renderGo(contract: GeneratedContract): string {
   }
   lines.push('}');
 
+  const initialized = contract.properties.filter((p) => p.initializer);
+  if (initialized.length > 0) {
+    lines.push('');
+    lines.push(`func (c *${contract.name}) init() {`);
+    for (const p of initialized) lines.push(`\tc.${toPascalCase(p.name)} = ${goExpr(p.initializer!)}`);
+    lines.push('}');
+  }
+
   // Methods
   for (const method of contract.methods) {
     lines.push('');
@@ -381,8 +459,7 @@ function rsExpr(expr: Expr): string {
     }
     case 'unary': return `${expr.op}(${rsExpr(expr.operand)})`;
     case 'call': return `${rsFnName(expr.fn)}(${expr.args.map(rsExpr).join(', ')})`;
-    case 'ternary':
-      return `if ${rsExpr(expr.condition)} { ${rsExpr(expr.consequent)} } else { ${rsExpr(expr.alternate)} }`;
+    case 'ternary': return noTernary('.runar.rs');
   }
 }
 
@@ -449,6 +526,13 @@ export function renderRust(contract: GeneratedContract): string {
 
   // Methods — bare `impl` block; `pub fn` marks public spending entry points.
   lines.push(`impl ${contract.name} {`);
+  const initialized = contract.properties.filter((p) => p.initializer);
+  if (initialized.length > 0) {
+    lines.push('    fn init(&mut self) {');
+    for (const p of initialized) lines.push(`        self.${toSnakeCase(p.name)} = ${rsExpr(p.initializer!)};`);
+    lines.push('    }');
+    lines.push('');
+  }
   for (const method of contract.methods) {
     const selfParam = method.mutatesState ? '&mut self' : '&self';
     const params = method.params.map((p) => `${toSnakeCase(p.name)}: ${rsType(p.type)}`).join(', ');
@@ -487,7 +571,7 @@ function pyExpr(expr: Expr): string {
   switch (expr.kind) {
     case 'bigint_literal': return String(expr.value);
     case 'bool_literal': return expr.value ? 'True' : 'False';
-    case 'bytestring_literal': return `to_byte_string('${expr.hex}')`;
+    case 'bytestring_literal': return `bytes.fromhex("${expr.hex}")`;
     case 'var_ref': return toSnakeCase(expr.name);
     case 'property_ref': return `self.${toSnakeCase(expr.name)}`;
     case 'binary': {
@@ -593,7 +677,8 @@ export function renderPython(contract: GeneratedContract): string {
   // property readonly — see the READONLY PARITY note above `renderTypeScript`.
   for (const prop of contract.properties) {
     const t = prop.readonly ? `Readonly[${pyType(prop.type)}]` : pyType(prop.type);
-    lines.push(`    ${toSnakeCase(prop.name)}: ${t}`);
+    const init = prop.initializer ? ` = ${pyExpr(prop.initializer)}` : '';
+    lines.push(`    ${toSnakeCase(prop.name)}: ${t}${init}`);
   }
   lines.push('');
 
@@ -602,9 +687,7 @@ export function renderPython(contract: GeneratedContract): string {
   const ctorParams = ctorProps.map((p) => `${toSnakeCase(p.name)}: ${pyType(p.type)}`).join(', ');
   const selfParams = ctorParams ? `self, ${ctorParams}` : 'self';
   lines.push(`    def __init__(${selfParams}):`);
-  const superArgs = contract.properties.map((p) =>
-    p.initializer ? pyExpr(p.initializer) : toSnakeCase(p.name)
-  ).join(', ');
+  const superArgs = ctorProps.map((p) => toSnakeCase(p.name)).join(', ');
   lines.push(`        super().__init__(${superArgs})`);
   for (const p of ctorProps) {
     lines.push(`        self.${toSnakeCase(p.name)} = ${toSnakeCase(p.name)}`);
@@ -649,47 +732,50 @@ function zigType(t: RuinarType): string {
   }
 }
 
-function zigExpr(expr: Expr): string {
+function zigExpr(expr: Expr, env: TypeEnv): string {
   switch (expr.kind) {
     case 'bigint_literal': return String(expr.value);
     case 'bool_literal': return String(expr.value);
-    case 'bytestring_literal': return `runar.toByteString("${expr.hex}")`;
+    case 'bytestring_literal': return `runar.hexToBytes("${expr.hex}")`;
     case 'var_ref': return expr.name;
     case 'property_ref': return `self.${expr.name}`;
     case 'binary': {
+      if ((expr.op === '===' || expr.op === '!==') && !['bigint', 'boolean'].includes(exprType(expr.left, env))) {
+        const eq = `runar.bytesEq(${zigExpr(expr.left, env)}, ${zigExpr(expr.right, env)})`;
+        return expr.op === '===' ? eq : `!${eq}`;
+      }
       const op = expr.op === '===' ? '==' : expr.op === '!==' ? '!=' : expr.op === '/' ? undefined : expr.op;
       if (op === undefined) {
-        return `@divTrunc(${zigExpr(expr.left)}, ${zigExpr(expr.right)})`;
+        return `@divTrunc(${zigExpr(expr.left, env)}, ${zigExpr(expr.right, env)})`;
       }
-      if (expr.op === '&&') return `(${zigExpr(expr.left)} and ${zigExpr(expr.right)})`;
-      if (expr.op === '||') return `(${zigExpr(expr.left)} or ${zigExpr(expr.right)})`;
-      return `(${zigExpr(expr.left)} ${op} ${zigExpr(expr.right)})`;
+      if (expr.op === '&&') return `(${zigExpr(expr.left, env)} and ${zigExpr(expr.right, env)})`;
+      if (expr.op === '||') return `(${zigExpr(expr.left, env)} or ${zigExpr(expr.right, env)})`;
+      return `(${zigExpr(expr.left, env)} ${op} ${zigExpr(expr.right, env)})`;
     }
-    case 'unary': return `${expr.op === '!' ? '!' : '-'}(${zigExpr(expr.operand)})`;
-    case 'call': return `runar.${expr.fn}(${expr.args.map(zigExpr).join(', ')})`;
-    case 'ternary':
-      return `if (${zigExpr(expr.condition)}) ${zigExpr(expr.consequent)} else ${zigExpr(expr.alternate)}`;
+    case 'unary': return `${expr.op === '!' ? '!' : '-'}(${zigExpr(expr.operand, env)})`;
+    case 'call': return `runar.${expr.fn}(${expr.args.map((e) => zigExpr(e, env)).join(', ')})`;
+    case 'ternary': return noTernary('.runar.zig');
   }
 }
 
-function zigStmt(stmt: Stmt, indent: string): string {
+function zigStmt(stmt: Stmt, indent: string, env: TypeEnv): string {
   switch (stmt.kind) {
     case 'var_decl': {
       const kw = stmt.mutable ? 'var' : 'const';
-      return `${indent}${kw} ${stmt.name} = ${zigExpr(stmt.value)};`;
+      return `${indent}${kw} ${stmt.name} = ${zigExpr(stmt.value, env)};`;
     }
     case 'assert':
-      return `${indent}runar.assert(${zigExpr(stmt.condition)});`;
+      return `${indent}runar.assert(${zigExpr(stmt.condition, env)});`;
     case 'assign':
       return stmt.isProperty
-        ? `${indent}self.${stmt.target} = ${zigExpr(stmt.value)};`
-        : `${indent}${stmt.target} = ${zigExpr(stmt.value)};`;
+        ? `${indent}self.${stmt.target} = ${zigExpr(stmt.value, env)};`
+        : `${indent}${stmt.target} = ${zigExpr(stmt.value, env)};`;
     case 'if': {
-      const lines = [`${indent}if (${zigExpr(stmt.condition)}) {`];
-      for (const s of stmt.then) lines.push(zigStmt(s, indent + '    '));
+      const lines = [`${indent}if (${zigExpr(stmt.condition, env)}) {`];
+      for (const s of stmt.then) lines.push(zigStmt(s, indent + '    ', env));
       if (stmt.else_ && stmt.else_.length > 0) {
         lines.push(`${indent}} else {`);
-        for (const s of stmt.else_) lines.push(zigStmt(s, indent + '    '));
+        for (const s of stmt.else_) lines.push(zigStmt(s, indent + '    ', env));
       }
       lines.push(`${indent}}`);
       return lines.join('\n');
@@ -703,24 +789,24 @@ function zigStmt(stmt: Stmt, indent: string): string {
         `${indent}var ${stmt.iterVar}: i64 = ${stmt.start};`,
         `${indent}while (${stmt.iterVar} < ${stmt.bound}) : (${stmt.iterVar} += 1) {`,
       ];
-      for (const s of stmt.body) lines.push(zigStmt(s, indent + '    '));
+      for (const s of stmt.body) lines.push(zigStmt(s, indent + '    ', env));
       lines.push(`${indent}}`);
       return lines.join('\n');
     }
     case 'add_output': {
-      const args = [String(stmt.satoshis), ...stmt.values.map(zigExpr)].join(', ');
+      const args = [String(stmt.satoshis), ...stmt.values.map((e) => zigExpr(e, env))].join(', ');
       return `${indent}self.addOutput(${args});`;
     }
     case 'add_raw_output':
-      return `${indent}self.addRawOutput(${stmt.satoshis}, ${zigExpr(stmt.script)});`;
+      return `${indent}self.addRawOutput(${stmt.satoshis}, ${zigExpr(stmt.script, env)});`;
     case 'add_data_output':
-      return `${indent}self.addDataOutput(${stmt.satoshis}, ${zigExpr(stmt.script)});`;
+      return `${indent}self.addDataOutput(${stmt.satoshis}, ${zigExpr(stmt.script, env)});`;
     case 'method_call':
-      return `${indent}self.${stmt.name}(${stmt.args.map(zigExpr).join(', ')});`;
+      return `${indent}self.${stmt.name}(${stmt.args.map((e) => zigExpr(e, env)).join(', ')});`;
     case 'raw_script':
       return `${indent}runar.asm("${stmt.body}", ${stmt.inArity}, ${stmt.outArity});`;
     case 'expr':
-      return `${indent}${zigExpr(stmt.expr)};`;
+      return `${indent}${zigExpr(stmt.expr, env)};`;
   }
 }
 
@@ -738,7 +824,7 @@ export function renderZig(contract: GeneratedContract): string {
   // Fields. `runar.Readonly(T)` must be rendered whenever the IR marks the
   // property readonly — see the READONLY PARITY note above `renderTypeScript`.
   for (const prop of contract.properties) {
-    const init = prop.initializer ? ` = ${zigExpr(prop.initializer)}` : '';
+    const init = prop.initializer ? ` = ${zigExpr(prop.initializer, typeEnv(contract))}` : '';
     const t = prop.readonly ? `runar.Readonly(${zigType(prop.type)})` : zigType(prop.type);
     lines.push(`    ${prop.name}: ${t}${init},`);
   }
@@ -748,9 +834,7 @@ export function renderZig(contract: GeneratedContract): string {
   const ctorProps = contract.properties.filter((p) => !p.initializer);
   const ctorParams = ctorProps.map((p) => `${p.name}: ${zigType(p.type)}`).join(', ');
   lines.push(`    pub fn init(${ctorParams}) ${contract.name} {`);
-  const fieldInits = contract.properties.map((p) =>
-    p.initializer ? `.${p.name} = ${zigExpr(p.initializer)}` : `.${p.name} = ${p.name}`
-  ).join(', ');
+  const fieldInits = ctorProps.map((p) => `.${p.name} = ${p.name}`).join(', ');
   lines.push(`        return .{ ${fieldInits} };`);
   lines.push('    }');
 
@@ -762,7 +846,7 @@ export function renderZig(contract: GeneratedContract): string {
     const allParams = params ? `self: ${selfType}, ${params}` : `self: ${selfType}`;
     lines.push(`    ${method.visibility === 'public' ? 'pub fn' : 'fn'} ${method.name}(${allParams}) void {`);
     for (const stmt of method.body) {
-      lines.push(zigStmt(stmt, '        '));
+      lines.push(zigStmt(stmt, '        ', typeEnv(contract, method)));
     }
     lines.push('    }');
   }
@@ -864,7 +948,8 @@ export function renderRuby(contract: GeneratedContract): string {
   // property readonly — see the READONLY PARITY note above `renderTypeScript`.
   for (const prop of contract.properties) {
     const ro = prop.readonly ? ', readonly: true' : '';
-    lines.push(`  prop :${toSnakeCase(prop.name)}, ${rbType(prop.type)}${ro}`);
+    const init = prop.initializer ? `, default: ${rbExpr(prop.initializer)}` : '';
+    lines.push(`  prop :${toSnakeCase(prop.name)}, ${rbType(prop.type)}${ro}${init}`);
   }
   lines.push('');
 
@@ -872,9 +957,7 @@ export function renderRuby(contract: GeneratedContract): string {
   const ctorProps = contract.properties.filter((p) => !p.initializer);
   const ctorParams = ctorProps.map((p) => toSnakeCase(p.name)).join(', ');
   lines.push(`  def initialize(${ctorParams})`);
-  const superArgs = contract.properties.map((p) =>
-    p.initializer ? rbExpr(p.initializer) : toSnakeCase(p.name)
-  ).join(', ');
+  const superArgs = ctorProps.map((p) => toSnakeCase(p.name)).join(', ');
   lines.push(`    super(${superArgs})`);
   for (const p of ctorProps) {
     lines.push(`    @${toSnakeCase(p.name)} = ${toSnakeCase(p.name)}`);
@@ -979,63 +1062,36 @@ function javaBigintLiteral(value: bigint): string {
   return `Bigint.of(${value.toString()}L)`;
 }
 
-/** True when `expr` has bigint type in the generated IR. */
-function isBigintExpr(expr: Expr): boolean {
-  switch (expr.kind) {
-    case 'bigint_literal': return true;
-    case 'bool_literal': return false;
-    case 'bytestring_literal': return false;
-    case 'var_ref': return true; // IR generator only emits bigint locals
-    case 'property_ref': return true; // callers only use this for bigint props here
-    case 'binary': {
-      switch (expr.op) {
-        case '+': case '-': case '*': case '/': case '%':
-        case '<<': case '>>': case '&': case '|': case '^':
-          return true;
-        default:
-          return false; // comparisons / logical ops → boolean
-      }
-    }
-    case 'unary': return expr.op === '-';
-    case 'call': {
-      // The IR generator only emits bigint-returning builtins here (abs, min, max);
-      // hash/check builtins that return non-bigint types aren't used.
-      return true;
-    }
-    case 'ternary': return isBigintExpr(expr.consequent);
-  }
-}
-
-function javaBigintExpr(expr: Expr, bigintVars: Set<string>, boolVars: Set<string>): string {
+function javaBigintExpr(expr: Expr, env: TypeEnv): string {
   switch (expr.kind) {
     case 'bigint_literal': return javaBigintLiteral(expr.value);
-    case 'var_ref': return bigintVars.has(expr.name) ? expr.name : expr.name;
+    case 'var_ref': return expr.name;
     case 'property_ref': return `this.${expr.name}`;
     case 'binary': {
       const method = JAVA_BIGINT_BIN_METHOD[expr.op];
       if (!method) {
         // Should not happen for bigint-typed expressions, but fall back.
-        return `(${javaExpr(expr.left, bigintVars, boolVars)} ${expr.op} ${javaExpr(expr.right, bigintVars, boolVars)})`;
+        return `(${javaExpr(expr.left, env)} ${expr.op} ${javaExpr(expr.right, env)})`;
       }
-      const left = javaBigintExpr(expr.left, bigintVars, boolVars);
-      const right = javaBigintExpr(expr.right, bigintVars, boolVars);
+      const left = javaBigintExpr(expr.left, env);
+      const right = javaBigintExpr(expr.right, env);
       return `${left}.${method}(${right})`;
     }
     case 'unary':
-      if (expr.op === '-') return `${javaBigintExpr(expr.operand, bigintVars, boolVars)}.neg()`;
-      return `!(${javaExpr(expr.operand, bigintVars, boolVars)})`;
+      if (expr.op === '-') return `${javaBigintExpr(expr.operand, env)}.neg()`;
+      return `!(${javaExpr(expr.operand, env)})`;
     case 'call': {
-      const args = expr.args.map((a) => javaBigintExpr(a, bigintVars, boolVars)).join(', ');
+      const args = expr.args.map((a) => javaExpr(a, env)).join(', ');
       return `${expr.fn}(${args})`;
     }
     case 'ternary':
-      return `(${javaBoolExpr(expr.condition, bigintVars, boolVars)} ? ${javaBigintExpr(expr.consequent, bigintVars, boolVars)} : ${javaBigintExpr(expr.alternate, bigintVars, boolVars)})`;
+      return `(${javaBoolExpr(expr.condition, env)} ? ${javaBigintExpr(expr.consequent, env)} : ${javaBigintExpr(expr.alternate, env)})`;
     case 'bool_literal': return expr.value ? 'true' : 'false';
     case 'bytestring_literal': return `ByteString.fromHex("${expr.hex}")`;
   }
 }
 
-function javaBoolExpr(expr: Expr, bigintVars: Set<string>, boolVars: Set<string>): string {
+function javaBoolExpr(expr: Expr, env: TypeEnv): string {
   switch (expr.kind) {
     case 'bool_literal': return expr.value ? 'true' : 'false';
     case 'var_ref': return expr.name;
@@ -1043,67 +1099,69 @@ function javaBoolExpr(expr: Expr, bigintVars: Set<string>, boolVars: Set<string>
     case 'binary': {
       const op = expr.op;
       if (op === '&&' || op === '||') {
-        return `(${javaBoolExpr(expr.left, bigintVars, boolVars)} ${op} ${javaBoolExpr(expr.right, bigintVars, boolVars)})`;
+        return `(${javaBoolExpr(expr.left, env)} ${op} ${javaBoolExpr(expr.right, env)})`;
+      }
+      const operand = exprType(expr.left, env);
+      if (operand !== 'bigint' && (op === '===' || op === '!==')) {
+        // `boolean` is a primitive; byte types compare by value with `.equals`.
+        const left = javaExpr(expr.left, env);
+        const right = javaExpr(expr.right, env);
+        if (operand === 'boolean') return `(${left} ${op === '===' ? '==' : '!='} ${right})`;
+        return op === '===' ? `${left}.equals(${right})` : `(${left} != ${right})`;
       }
       // Comparisons: both sides are bigint → use Bigint wrapper method
       if (op === '===' || op === '!==' || op === '<' || op === '>' || op === '<=' || op === '>=') {
         const method = JAVA_BIGINT_BIN_METHOD[op];
         if (method) {
-          return `${javaBigintExpr(expr.left, bigintVars, boolVars)}.${method}(${javaBigintExpr(expr.right, bigintVars, boolVars)})`;
+          return `${javaBigintExpr(expr.left, env)}.${method}(${javaBigintExpr(expr.right, env)})`;
         }
       }
-      return `(${javaExpr(expr.left, bigintVars, boolVars)} ${op} ${javaExpr(expr.right, bigintVars, boolVars)})`;
+      return `(${javaExpr(expr.left, env)} ${op} ${javaExpr(expr.right, env)})`;
     }
     case 'unary':
-      if (expr.op === '!') return `!(${javaBoolExpr(expr.operand, bigintVars, boolVars)})`;
-      return `(${javaBigintExpr(expr.operand, bigintVars, boolVars)}).neg()`;
+      if (expr.op === '!') return `!(${javaBoolExpr(expr.operand, env)})`;
+      return `(${javaBigintExpr(expr.operand, env)}).neg()`;
     case 'ternary':
-      return `(${javaBoolExpr(expr.condition, bigintVars, boolVars)} ? ${javaBoolExpr(expr.consequent, bigintVars, boolVars)} : ${javaBoolExpr(expr.alternate, bigintVars, boolVars)})`;
+      return `(${javaBoolExpr(expr.condition, env)} ? ${javaBoolExpr(expr.consequent, env)} : ${javaBoolExpr(expr.alternate, env)})`;
     case 'bigint_literal': return javaBigintLiteral(expr.value); // unusual but well-typed
     case 'call': {
-      const args = expr.args.map((a) => javaExpr(a, bigintVars, boolVars)).join(', ');
+      const args = expr.args.map((a) => javaExpr(a, env)).join(', ');
       return `${expr.fn}(${args})`;
     }
     case 'bytestring_literal': return `ByteString.fromHex("${expr.hex}")`;
   }
 }
 
-function javaExpr(expr: Expr, bigintVars: Set<string>, boolVars: Set<string>): string {
-  return isBigintExpr(expr)
-    ? javaBigintExpr(expr, bigintVars, boolVars)
-    : javaBoolExpr(expr, bigintVars, boolVars);
+function javaExpr(expr: Expr, env: TypeEnv): string {
+  return exprType(expr, env) === 'bigint'
+    ? javaBigintExpr(expr, env)
+    : javaBoolExpr(expr, env);
 }
 
 function javaStmt(
   stmt: Stmt,
   indent: string,
-  bigintVars: Set<string>,
-  boolVars: Set<string>,
+  env: TypeEnv,
 ): string {
   switch (stmt.kind) {
     case 'var_decl': {
-      if (stmt.type === 'bigint') bigintVars.add(stmt.name);
-      if (stmt.type === 'boolean') boolVars.add(stmt.name);
-      const valueSrc = stmt.type === 'boolean'
-        ? javaBoolExpr(stmt.value, bigintVars, boolVars)
-        : javaBigintExpr(stmt.value, bigintVars, boolVars);
+      const valueSrc = javaExpr(stmt.value, env);
       return `${indent}${javaType(stmt.type)} ${stmt.name} = ${valueSrc};`;
     }
     case 'assert':
-      return `${indent}assertThat(${javaBoolExpr(stmt.condition, bigintVars, boolVars)});`;
+      return `${indent}assertThat(${javaBoolExpr(stmt.condition, env)});`;
     case 'assign': {
-      // IR generator only targets bigint properties for assigns today; guard anyway.
-      const valueSrc = javaBigintExpr(stmt.value, bigintVars, boolVars);
+      const valueSrc = javaExpr(stmt.value, env);
       return stmt.isProperty
         ? `${indent}this.${stmt.target} = ${valueSrc};`
         : `${indent}${stmt.target} = ${valueSrc};`;
     }
     case 'if': {
-      const lines = [`${indent}if (${javaBoolExpr(stmt.condition, bigintVars, boolVars)}) {`];
-      for (const s of stmt.then) lines.push(javaStmt(s, indent + '    ', bigintVars, boolVars));
+      const lines = [`${indent}if (${javaBoolExpr(stmt.condition, env)}) {`];
+      for (const s of stmt.then) lines.push(javaStmt(s, indent + '    ', env));
       if (stmt.else_ && stmt.else_.length > 0) {
         lines.push(`${indent}} else {`);
-        for (const s of stmt.else_) lines.push(javaStmt(s, indent + '    ', bigintVars, boolVars));
+        for (const s of stmt.else_) lines.push(javaStmt(s, indent + '    ', env));
       }
       lines.push(`${indent}}`);
       return lines.join('\n');
@@ -1111,7 +1169,6 @@ function javaStmt(
     case 'for': {
       // Unlike the other native surfaces, the Java one spells every ForStmt
       // form: any comparison method and a +1 / -1 update.
-      bigintVars.add(stmt.iterVar);
       const cmp = { '<': 'lt', '<=': 'le', '>': 'gt', '>=': 'ge' }[stmt.op];
       const upd = stmt.step === 1 ? 'plus' : 'minus';
       const lines = [
@@ -1119,7 +1176,7 @@ function javaStmt(
           `${stmt.iterVar}.${cmp}(${javaBigintLiteral(stmt.bound)}); ` +
           `${stmt.iterVar} = ${stmt.iterVar}.${upd}(Bigint.ONE)) {`,
       ];
-      for (const s of stmt.body) lines.push(javaStmt(s, indent + '    ', bigintVars, boolVars));
+      for (const s of stmt.body) lines.push(javaStmt(s, indent + '    ', env));
       lines.push(`${indent}}`);
       return lines.join('\n');
     }
@@ -1128,22 +1185,22 @@ function javaStmt(
       // wrapper (see examples/.../RawOutputTest.runar.java).
       const args = [
         `${stmt.satoshis}L`,
-        ...stmt.values.map((v) => javaExpr(v, bigintVars, boolVars)),
+        ...stmt.values.map((v) => javaExpr(v, env)),
       ].join(', ');
       return `${indent}this.addOutput(${args});`;
     }
     case 'add_raw_output':
-      return `${indent}this.addRawOutput(${stmt.satoshis}L, ${javaExpr(stmt.script, bigintVars, boolVars)});`;
+      return `${indent}this.addRawOutput(${stmt.satoshis}L, ${javaExpr(stmt.script, env)});`;
     case 'add_data_output':
-      return `${indent}this.addDataOutput(${stmt.satoshis}L, ${javaExpr(stmt.script, bigintVars, boolVars)});`;
+      return `${indent}this.addDataOutput(${stmt.satoshis}L, ${javaExpr(stmt.script, env)});`;
     case 'method_call': {
-      const args = stmt.args.map((a) => javaExpr(a, bigintVars, boolVars)).join(', ');
+      const args = stmt.args.map((a) => javaExpr(a, env)).join(', ');
       return `${indent}${stmt.name}(${args});`;
     }
     case 'raw_script':
       return `${indent}asm("${stmt.body}", ${stmt.inArity}, ${stmt.outArity});`;
     case 'expr':
-      return `${indent}${javaExpr(stmt.expr, bigintVars, boolVars)};`;
+      return `${indent}${javaExpr(stmt.expr, env)};`;
   }
 }
 
@@ -1151,14 +1208,6 @@ export function renderJava(contract: GeneratedContract): string {
   const usedFns = collectUsedFunctions(contract);
   const usedTypes = collectUsedTypes(contract);
   const contractName = javaIdent(contract.name);
-
-  // Pre-seed locals from properties / method params in each method context.
-  const propBigintNames = new Set(
-    contract.properties.filter((p) => p.type === 'bigint').map((p) => p.name),
-  );
-  const propBoolNames = new Set(
-    contract.properties.filter((p) => p.type === 'boolean').map((p) => p.name),
-  );
 
   const lines: string[] = [];
   // Package name must be a valid dotted identifier — reuse the (lowercased)
@@ -1210,7 +1259,7 @@ export function renderJava(contract: GeneratedContract): string {
   // Fields.
   for (const prop of contract.properties) {
     const readonly = prop.readonly ? '@Readonly ' : '';
-    const init = prop.initializer ? ` = ${javaExpr(prop.initializer, propBigintNames, propBoolNames)}` : '';
+    const init = prop.initializer ? ` = ${javaExpr(prop.initializer, typeEnv(contract))}` : '';
     lines.push(`    ${readonly}${javaType(prop.type)} ${prop.name}${init};`);
   }
   lines.push('');
@@ -1218,9 +1267,7 @@ export function renderJava(contract: GeneratedContract): string {
   // Constructor.
   const ctorProps = contract.properties.filter((p) => !p.initializer);
   const ctorParams = ctorProps.map((p) => `${javaType(p.type)} ${p.name}`).join(', ');
-  const superArgs = contract.properties
-    .map((p) => p.initializer ? javaExpr(p.initializer, propBigintNames, propBoolNames) : p.name)
-    .join(', ');
+  const superArgs = ctorProps.map((p) => p.name).join(', ');
   lines.push(`    ${contractName}(${ctorParams}) {`);
   lines.push(`        super(${superArgs});`);
   for (const p of ctorProps) {
@@ -1231,18 +1278,13 @@ export function renderJava(contract: GeneratedContract): string {
 
   // Methods.
   for (const method of contract.methods) {
-    const bigintVars = new Set<string>(propBigintNames);
-    const boolVars = new Set<string>(propBoolNames);
-    for (const p of method.params) {
-      if (p.type === 'bigint') bigintVars.add(p.name);
-      if (p.type === 'boolean') boolVars.add(p.name);
-    }
+    const env = typeEnv(contract, method);
 
     const params = method.params.map((p) => `${javaType(p.type)} ${p.name}`).join(', ');
     if (method.visibility === 'public') lines.push('    @Public');
     lines.push(`    void ${method.name}(${params}) {`);
     for (const stmt of method.body) {
-      lines.push(javaStmt(stmt, '        ', bigintVars, boolVars));
+      lines.push(javaStmt(stmt, '        ', env));
     }
     lines.push('    }');
     lines.push('');
@@ -1253,13 +1295,172 @@ export function renderJava(contract: GeneratedContract): string {
 }
 
 // ---------------------------------------------------------------------------
+// Solidity-like (.runar.sol) and Move-style (.runar.move) renderers
+// ---------------------------------------------------------------------------
+//
+// Neither declares a constructor: both frontends synthesise one over the
+// uninitialized properties in declaration order, which is what the other
+// renderers spell out. The two share their operator and literal syntax.
+
+function braceExpr(expr: Expr, self: string, format: '.runar.sol' | '.runar.move'): string {
+  const e = (x: Expr): string => braceExpr(x, self, format);
+  switch (expr.kind) {
+    case 'bigint_literal': return String(expr.value);
+    case 'bool_literal': return String(expr.value);
+    case 'bytestring_literal': return `0x${expr.hex}`;
+    case 'var_ref': return expr.name;
+    case 'property_ref': return `${self}.${expr.name}`;
+    case 'binary': {
+      const op = expr.op === '===' ? '==' : expr.op === '!==' ? '!=' : expr.op;
+      return `(${e(expr.left)} ${op} ${e(expr.right)})`;
+    }
+    case 'unary': return `${expr.op}(${e(expr.operand)})`;
+    case 'call': return `${expr.fn}(${expr.args.map(e).join(', ')})`;
+    case 'ternary':
+      if (format === '.runar.move') return noTernary(format);
+      return `(${e(expr.condition)} ? ${e(expr.consequent)} : ${e(expr.alternate)})`;
+  }
+}
+
+function solType(t: RuinarType): string {
+  switch (t) {
+    case 'bigint': return 'int';
+    case 'boolean': return 'bool';
+    default: return t;
+  }
+}
+
+function solStmt(stmt: Stmt, indent: string): string {
+  const e = (x: Expr): string => braceExpr(x, 'this', '.runar.sol');
+  const block = (body: Stmt[]): string[] => body.map((s) => solStmt(s, indent + '    '));
+  switch (stmt.kind) {
+    case 'var_decl': return `${indent}${solType(stmt.type)} ${stmt.name} = ${e(stmt.value)};`;
+    case 'assert': return `${indent}require(${e(stmt.condition)});`;
+    case 'assign':
+      return `${indent}${stmt.isProperty ? 'this.' : ''}${stmt.target} = ${e(stmt.value)};`;
+    case 'if': {
+      const lines = [`${indent}if (${e(stmt.condition)}) {`, ...block(stmt.then)];
+      if (stmt.else_ && stmt.else_.length > 0) lines.push(`${indent}} else {`, ...block(stmt.else_));
+      lines.push(`${indent}}`);
+      return lines.join('\n');
+    }
+    case 'for': {
+      requireNativeLoopForm(stmt);
+      const i = stmt.iterVar;
+      return [`${indent}for (int ${i} = ${stmt.start}; ${i} < ${stmt.bound}; ${i}++) {`, ...block(stmt.body), `${indent}}`].join('\n');
+    }
+    case 'add_output':
+      return `${indent}this.addOutput(${[String(stmt.satoshis), ...stmt.values.map(e)].join(', ')});`;
+    case 'add_raw_output': return `${indent}this.addRawOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'add_data_output': return `${indent}this.addDataOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'method_call': return `${indent}this.${stmt.name}(${stmt.args.map(e).join(', ')});`;
+    case 'raw_script': return `${indent}asm(0x${stmt.body}, ${stmt.inArity}, ${stmt.outArity});`;
+    case 'expr': return `${indent}${e(stmt.expr)};`;
+  }
+}
+
+export function renderSolidity(contract: GeneratedContract): string {
+  const lines: string[] = ['pragma runar ^0.1.0;', ''];
+  lines.push(`contract ${contract.name} is ${contract.parentClass} {`);
+  for (const prop of contract.properties) {
+    const ro = prop.readonly ? 'immutable ' : '';
+    const init = prop.initializer ? ` = ${braceExpr(prop.initializer, 'this', '.runar.sol')}` : '';
+    lines.push(`    ${solType(prop.type)} ${ro}${prop.name}${init};`);
+  }
+  for (const method of contract.methods) {
+    lines.push('');
+    const params = method.params.map((p) => `${solType(p.type)} ${p.name}`).join(', ');
+    lines.push(`    function ${method.name}(${params}) ${method.visibility} {`);
+    for (const stmt of method.body) lines.push(solStmt(stmt, '        '));
+    lines.push('    }');
+  }
+  lines.push('}');
+  return lines.join('\n');
+}
+
+function moveType(t: RuinarType): string {
+  switch (t) {
+    case 'bigint': return 'Int';
+    case 'boolean': return 'Bool';
+    default: return t;
+  }
+}
+
+function moveStmt(stmt: Stmt, indent: string): string {
+  const e = (x: Expr): string => braceExpr(x, 'contract', '.runar.move');
+  const block = (body: Stmt[]): string[] => body.map((s) => moveStmt(s, indent + '    '));
+  switch (stmt.kind) {
+    case 'var_decl': {
+      const mut = stmt.mutable ? 'mut ' : '';
+      return `${indent}let ${mut}${stmt.name}: ${moveType(stmt.type)} = ${e(stmt.value)};`;
+    }
+    case 'assert': return `${indent}assert!(${e(stmt.condition)}, 0);`;
+    case 'assign':
+      return `${indent}${stmt.isProperty ? 'contract.' : ''}${stmt.target} = ${e(stmt.value)};`;
+    case 'if': {
+      const lines = [`${indent}if (${e(stmt.condition)}) {`, ...block(stmt.then)];
+      if (stmt.else_ && stmt.else_.length > 0) lines.push(`${indent}} else {`, ...block(stmt.else_));
+      lines.push(`${indent}};`);
+      return lines.join('\n');
+    }
+    case 'for': {
+      // The frontend folds an adjacent `let` + `while` pair into one bounded loop.
+      requireNativeLoopForm(stmt);
+      const i = stmt.iterVar;
+      return [
+        `${indent}let mut ${i}: Int = ${stmt.start};`,
+        `${indent}while (${i} < ${stmt.bound}) {`,
+        ...block(stmt.body),
+        `${indent}    ${i} = ${i} + 1;`,
+        `${indent}};`,
+      ].join('\n');
+    }
+    case 'add_output':
+      return `${indent}contract.addOutput(${[String(stmt.satoshis), ...stmt.values.map(e)].join(', ')});`;
+    case 'add_raw_output': return `${indent}contract.addRawOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'add_data_output': return `${indent}contract.addDataOutput(${stmt.satoshis}, ${e(stmt.script)});`;
+    case 'method_call': return `${indent}${stmt.name}(${['contract', ...stmt.args.map(e)].join(', ')});`;
+    case 'raw_script': return `${indent}asm(0x${stmt.body}, ${stmt.inArity}, ${stmt.outArity});`;
+    case 'expr': return `${indent}${e(stmt.expr)};`;
+  }
+}
+
+export function renderMove(contract: GeneratedContract): string {
+  const stateful = contract.parentClass === 'StatefulSmartContract';
+  const unsafe = contract.parentClass === 'UnsafeSmartContract' ? 'unsafe ' : '';
+  const lines: string[] = [`${unsafe}module ${contract.name} {`];
+  // `resource struct` is what makes a Move module stateful; a stateless
+  // contract must be a plain `struct`.
+  lines.push(`    ${stateful ? 'resource ' : ''}struct ${contract.name} {`);
+  for (const prop of contract.properties) {
+    const ref = prop.readonly ? '' : '&mut ';
+    const init = prop.initializer ? ` = ${braceExpr(prop.initializer, 'contract', '.runar.move')}` : '';
+    lines.push(`        ${prop.name}: ${ref}${moveType(prop.type)}${init},`);
+  }
+  lines.push('    }');
+  for (const method of contract.methods) {
+    lines.push('');
+    const receiver = `contract: &${stateful && method.mutatesState ? 'mut ' : ''}${contract.name}`;
+    const params = [receiver, ...method.params.map((p) => `${p.name}: ${moveType(p.type)}`)].join(', ');
+    const pub = method.visibility === 'public' ? 'public ' : '';
+    lines.push(`    ${pub}fun ${method.name}(${params}) {`);
+    for (const stmt of method.body) lines.push(moveStmt(stmt, '        '));
+    lines.push('    }');
+  }
+  lines.push('}');
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // Format registry
 // ---------------------------------------------------------------------------
 
-export type RenderFormat = 'ts' | 'go' | 'rs' | 'py' | 'zig' | 'rb' | 'java';
+export type RenderFormat = 'ts' | 'sol' | 'move' | 'go' | 'rs' | 'py' | 'zig' | 'rb' | 'java';
 
 export const RENDERERS: Record<RenderFormat, (contract: GeneratedContract) => string> = {
   ts: renderTypeScript,
+  sol: renderSolidity,
+  move: renderMove,
   go: renderGo,
   rs: renderRust,
   py: renderPython,
@@ -1270,6 +1471,8 @@ export const RENDERERS: Record<RenderFormat, (contract: GeneratedContract) => st
 
 export const FORMAT_EXTENSIONS: Record<RenderFormat, string> = {
   ts: '.runar.ts',
+  sol: '.runar.sol',
+  move: '.runar.move',
   go: '.runar.go',
   rs: '.runar.rs',
   py: '.runar.py',

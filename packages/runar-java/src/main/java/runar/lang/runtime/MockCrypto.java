@@ -350,7 +350,7 @@ public final class MockCrypto {
         return verifyNistEcdsa(msg.toByteArray(), sig.toByteArray(), pk.toByteArray(), P384_PARAMS);
     }
 
-    private static final class NistCurve {
+    static final class NistCurve {
         final BigInteger p, n, a, b, gx, gy;
         final int byteLen;
         NistCurve(BigInteger p, BigInteger n, BigInteger a, BigInteger b,
@@ -360,7 +360,7 @@ public final class MockCrypto {
         }
     }
 
-    private static final NistCurve P256_PARAMS = new NistCurve(
+    static final NistCurve P256_PARAMS = new NistCurve(
         new BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16),
         new BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16),
         BigInteger.valueOf(-3),
@@ -369,7 +369,7 @@ public final class MockCrypto {
         new BigInteger("4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5", 16),
         32);
 
-    private static final NistCurve P384_PARAMS = new NistCurve(
+    static final NistCurve P384_PARAMS = new NistCurve(
         new BigInteger("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF", 16),
         new BigInteger("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973", 16),
         BigInteger.valueOf(-3),
@@ -379,12 +379,18 @@ public final class MockCrypto {
         48);
 
     private static boolean verifyNistEcdsa(byte[] msg, byte[] sig, byte[] pk, NistCurve c) {
+        return verifyNistDigest(new BigInteger(1, sha256(msg)), sig, pk, c);
+    }
+
+    /** The verifier after hashing. Package-private for F0395MockDomainTest. */
+    static boolean verifyNistDigest(BigInteger z, byte[] sig, byte[] pk, NistCurve c) {
         if (sig.length != 2 * c.byteLen) return false;
         if (pk.length != 1 + c.byteLen) return false;
         int prefix = pk[0] & 0xff;
         if (prefix != 0x02 && prefix != 0x03) return false;
 
         BigInteger pkx = new BigInteger(1, Arrays.copyOfRange(pk, 1, pk.length));
+        if (pkx.compareTo(c.p) >= 0) return false; // F-0395: the script requires x < p
         BigInteger A = mod(c.a, c.p);
         BigInteger y2 = mod(pkx.modPow(BigInteger.valueOf(3), c.p)
                 .add(A.multiply(pkx)).add(c.b), c.p);
@@ -396,7 +402,6 @@ public final class MockCrypto {
         BigInteger s = new BigInteger(1, Arrays.copyOfRange(sig, c.byteLen, 2 * c.byteLen));
         if (r.signum() <= 0 || s.signum() <= 0 || r.compareTo(c.n) >= 0 || s.compareTo(c.n) >= 0) return false;
 
-        BigInteger z = new BigInteger(1, sha256(msg));
         BigInteger w = s.modInverse(c.n);
         BigInteger u1 = z.multiply(w).mod(c.n);
         BigInteger u2 = r.multiply(w).mod(c.n);
@@ -408,7 +413,7 @@ public final class MockCrypto {
         return sum[0].mod(c.n).equals(r);
     }
 
-    private static BigInteger[] nistAdd(BigInteger x1, BigInteger y1, BigInteger x2, BigInteger y2, NistCurve c) {
+    static BigInteger[] nistAdd(BigInteger x1, BigInteger y1, BigInteger x2, BigInteger y2, NistCurve c) {
         if (x1 == null) return new BigInteger[]{ x2, y2 };
         if (x2 == null) return new BigInteger[]{ x1, y1 };
         BigInteger lam;
@@ -424,7 +429,7 @@ public final class MockCrypto {
         return new BigInteger[]{ x3, y3 };
     }
 
-    private static BigInteger[] nistMul(BigInteger x, BigInteger y, BigInteger k, NistCurve c) {
+    static BigInteger[] nistMul(BigInteger x, BigInteger y, BigInteger k, NistCurve c) {
         BigInteger rx = null, ry = null;
         BigInteger qx = x, qy = y;
         BigInteger scalar = k;
@@ -847,7 +852,10 @@ public final class MockCrypto {
     private static final BigInteger GY =
         new BigInteger("483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8", 16);
 
-    /** Point represented as (x, y) coordinates; null components mean the infinity point. */
+    /**
+     * Point represented as (x, y) coordinates. The point at infinity has null
+     * components, or both 0: the script encodes it as 64 zero bytes (F-0395).
+     */
     public static final class Point {
         public final BigInteger x;
         public final BigInteger y;
@@ -856,7 +864,7 @@ public final class MockCrypto {
         public Point(BigInteger x, BigInteger y) {
             this.x = x;
             this.y = y;
-            this.infinity = false;
+            this.infinity = x.signum() == 0 && y.signum() == 0;
         }
 
         private Point() {
@@ -883,7 +891,6 @@ public final class MockCrypto {
             byte[] yb = Arrays.copyOfRange(raw, 32, 64);
             BigInteger x = new BigInteger(1, xb);
             BigInteger y = new BigInteger(1, yb);
-            if (x.signum() == 0 && y.signum() == 0) return INFINITY;
             return new Point(x, y);
         }
 
@@ -1143,30 +1150,44 @@ public final class MockCrypto {
 
     // =======================================================================
     // Merkle proof verification — real (SHA-256 based)
+    //
+    // These throw where the compiler or the compiled script refuses: a depth
+    // outside 1..64, an index outside [0, 2^depth), or a proof that is not
+    // 32 * depth bytes (F-0896). The script does not check the leaf length, so
+    // neither do these.
     // =======================================================================
 
     public static ByteString merkleRootSha256(ByteString leaf, ByteString proof, BigInteger index, BigInteger depth) {
-        return merkleRootImpl(leaf, proof, index, depth.intValueExact(), false);
+        return merkleRootImpl("merkleRootSha256", leaf, proof, index, depth, false);
     }
 
     public static ByteString merkleRootHash256(ByteString leaf, ByteString proof, BigInteger index, BigInteger depth) {
-        return merkleRootImpl(leaf, proof, index, depth.intValueExact(), true);
+        return merkleRootImpl("merkleRootHash256", leaf, proof, index, depth, true);
     }
 
-    private static ByteString merkleRootImpl(ByteString leaf, ByteString proof, BigInteger index, int depth, boolean doubleSha) {
+    private static ByteString merkleRootImpl(
+        String name, ByteString leaf, ByteString proof, BigInteger index, BigInteger depthArg, boolean doubleSha
+    ) {
         byte[] current = leaf.toByteArray();
         byte[] proofBytes = proof.toByteArray();
+        if (depthArg.signum() <= 0 || depthArg.compareTo(BigInteger.valueOf(64)) > 0) {
+            throw new IllegalArgumentException(name + ": depth must be between 1 and 64, got " + depthArg);
+        }
+        int depth = depthArg.intValue();
+        if (index.shiftRight(depth).signum() != 0) {
+            throw new IllegalArgumentException(name + ": index " + index + " is outside [0, 2^" + depth + ")");
+        }
+        if (proofBytes.length != 32 * depth) {
+            throw new IllegalArgumentException(name + ": proof is " + proofBytes.length
+                + " bytes, expected exactly " + 32 * depth + " (32 * depth)");
+        }
         for (int i = 0; i < depth; i++) {
             byte[] sibling = Arrays.copyOfRange(proofBytes, i * 32, (i + 1) * 32);
             boolean right = index.testBit(i);
-            byte[] combined = new byte[64];
-            if (right) {
-                System.arraycopy(sibling, 0, combined, 0, 32);
-                System.arraycopy(current, 0, combined, 32, 32);
-            } else {
-                System.arraycopy(current, 0, combined, 0, 32);
-                System.arraycopy(sibling, 0, combined, 32, 32);
-            }
+            byte[] first = right ? sibling : current;
+            byte[] second = right ? current : sibling;
+            byte[] combined = Arrays.copyOf(first, first.length + second.length);
+            System.arraycopy(second, 0, combined, first.length, second.length);
             current = doubleSha ? hash256(combined) : sha256(combined);
         }
         return new ByteString(current);

@@ -12,9 +12,13 @@
  * Flags: 0x41 ALL|FORKID (default), 0x43 SINGLE|FORKID (D25: every
  * continuation method of a mutate-only stateful contract), 0xC3
  * SINGLE|ANYONECANPAY|FORKID (D25: a mutate-only method annotated
- * ALL|ANYONECANPAY|FORKID).
+ * ALL|ANYONECANPAY|FORKID), 0xC1 ALL|ANYONECANPAY|FORKID (the same directive on
+ * a method with its own addOutput, or on a terminal one), 0x42 and 0xC2
+ * NONE|FORKID with and without ANYONECANPAY (a terminal method only). These are
+ * all the flags the compiler accepts; `f0950-binding-wiring.test.ts` compiles
+ * each directive and fails if one is missing here.
  */
-export const PROVEN_BINDING_FLAGS = [0x41, 0x43, 0xc3] as const;
+export const PROVEN_BINDING_FLAGS = [0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3] as const;
 
 /** `lowS` spends at nVersion 1; `all` (opt-in `@bindingVariant all`) at nVersion > 1 only. */
 export const PROVEN_BINDING_VARIANTS = ['lowS', 'all'] as const;

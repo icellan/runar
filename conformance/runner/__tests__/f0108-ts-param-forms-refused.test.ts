@@ -66,7 +66,7 @@ const PLAIN_METHOD = 'public unlock(a: bigint) { assert(a == this.x); }';
  * hand-written tiers already rejected default/rest/binding syntax.
  */
 const PARSE_REFUSAL =
-  /default|optional|rest param|parameter propert|modifier|destructur|binding pattern|spread|Unsupported parameter pattern|expected token kind|expected rparen|expected lbrace|unexpected token|explicit type annotation|'this' parameter|decorator|must be an object literal|must be a literal value|unexpected character|Unexpected { got/i;
+  /default|optional|rest param|parameter propert|modifier|destructur|binding pattern|spread|Unsupported parameter pattern|expected '[^']+', got|expected rparen|expected lbrace|unexpected token|explicit type annotation|'this' parameter|decorator|must be an object literal|must be a literal value|unexpected character|Unexpected { got/i;
 const NOT_A_PARSE_ERROR = /ENOENT|No such file|Exception in thread|command not found/i;
 
 interface RefusalCase {

@@ -9,6 +9,16 @@ import { buildP2PKHScript } from './script-utils.js';
 import { assertFeeRate } from './deployment.js';
 
 /**
+ * The nVersion a call to `methodName` needs. A method with `bindingVariant:
+ * 'all'` derives a signature that nodes accept only above version 1 (F-0901);
+ * every other spend stays at version 1.
+ */
+export function callTxVersion(artifact: RunarArtifact, methodName: string): 1 | 2 {
+  const method = artifact.abi.methods.find((m) => m.isPublic && m.name === methodName);
+  return method?.bindingVariant === 'all' ? 2 : 1;
+}
+
+/**
  * Build a transaction that spends a contract UTXO (method call).
  *
  * The transaction:
@@ -48,6 +58,8 @@ export function buildCallTransaction(
      * 0xfffffffe when a non-zero locktime is set (so nLockTime is consensus-
      * enforced), else 0xffffffff (final, legacy). */
     sequence?: number;
+    /** nVersion of the call tx, from {@link callTxVersion}. Unset → 1. */
+    version?: number;
   },
 ): { tx: Transaction; inputCount: number; changeAmount: number } {
   assertFeeRate(feeRate);
@@ -114,6 +126,7 @@ export function buildCallTransaction(
 
   // Build Transaction object
   const tx = new Transaction();
+  tx.version = options?.version ?? 1;
 
   // Locktime: default 0 (legacy); overridable via options.locktime for
   // contracts asserting `extractLocktime(preimage) >= deadline`.

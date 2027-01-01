@@ -32,7 +32,7 @@ RSpec.describe 'Runar::Builtins BLAKE3' do
   end
 
   it 'agrees with blake3_compress(IV, zero-pad(msg, 64)) — hash wraps compress' do
-    msg = 'abc'
+    msg = '616263' # "abc"
     msg_bytes = [msg].pack('H*')
     padded = (msg_bytes + "\x00".b * 64).byteslice(0, 64)
     # blake3_hash uses the real message length as block_len (v[14]); the direct

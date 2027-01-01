@@ -326,7 +326,7 @@ class GoParserTest {
             () -> GoParser.parse(src, "Bad.runar.go"));
         // F-0370: pin the reason (the struct body hits EOF before its closing brace),
         // not just "some ParseException".
-        assertTrue(e.getMessage().contains("expected RBRACE, got EOF"),
+        assertTrue(e.getMessage().contains("Expected '}', got 'end of file'"),
             "expected the missing-closing-brace diagnostic; got: " + e.getMessage());
     }
 

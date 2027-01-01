@@ -55,10 +55,9 @@ function validateBroadcastTx(
   // `transactionVersion > 1`, which silently disables push-only,
   // clean-stack, low-S, and minimal-number enforcement for the WHOLE spend
   // (locking-script rules are unaffected, but unlocking-script maleability
-  // checks are not). Every builder in this SDK uses version 1 today, so C8
-  // validation here is strict — but nothing else guards that invariant, and
-  // a future version bump (e.g. for BIP-68 relative locktime) would
-  // silently downgrade every check this gate performs with no signal.
+  // checks are not). This SDK builds version 1, so C8 validation here is
+  // strict, except for a spend of an `@bindingVariant all` method (F-0901),
+  // which is version 2 because nodes only accept it under the relaxed rules.
   if (tx.version > 1) {
     // eslint-disable-next-line no-console
     console.warn(

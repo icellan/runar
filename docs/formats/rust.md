@@ -263,7 +263,7 @@ port of both (N-093).
 
 | Rust type | Rúnar type |
 |-----------|-----------|
-| `Bigint` / `Int` / `i64` / `u64` / `i128` / `u128` / `BigintBig` | `bigint` |
+| `Bigint` / `Int` / `i64` / `i128` / `BigintBig` | `bigint` |
 | `bool` / `Bool` | `boolean` |
 | `ByteString` | `ByteString` |
 | `PubKey` | `PubKey` |
@@ -275,6 +275,12 @@ port of both (N-093).
 | `RabinSig` | `RabinSig` |
 | `RabinPubKey` | `RabinPubKey` |
 | `Point` | `Point` |
+
+Every integer type is the unbounded signed `bigint`: the width is not checked. A spender can pass a negative or an
+oversized value for such a parameter, so assert the range you rely on, for example `assert!(a >= 0);`.
+
+The unsigned names `u8`, `u16`, `u32`, `u64`, `u128`, `u256` and `usize` are a compile error, because the script would
+accept a negative value. Write `i64` or `Bigint` and assert the range. A literal suffix such as `5u64` is allowed.
 
 ### Integer width
 

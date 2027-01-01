@@ -29,21 +29,19 @@ non-TS SDK is exercised through a small CLI driver under
 | TS SDK   | `packages/runar-sdk/src/anf-interpreter.ts` — three modes: `computeNewState` / `computeNewStateAndDataOutputs` (lenient), `executeStrict` (throws `AssertionFailureError`), and `executeOnChainAuthoritative(..., { sighash })` (strict + real ECDSA + real preimage) | ANF JSON loaded as `ANFProgram` |
 | Java SDK | `packages/runar-java/src/main/java/runar/lang/sdk/AnfInterpreter.java` — three modes: `computeNewState`, `executeStrict` (throws `AssertionFailureException`), and `executeOnChainAuthoritative(..., new OnChainCryptoContext(sighash))` (strict + real ECDSA + real preimage) | ANF JSON loaded as `Map<String, Object>` |
 | Zig SDK  | `packages/runar-zig/src/sdk_anf_interpreter.zig` — three modes: `computeNewState` / `computeNewStateAndDataOutputs` (lenient), `executeStrict` (returns `error.AssertionFailure`), and `executeOnChainAuthoritative(..., .{ .sighash = digest })` (strict + real ECDSA + real preimage) | ANF JSON loaded as `ANFProgram` |
-| Go SDK   | `packages/runar-go/anf_interpreter.go` — two modes: `ComputeNewState` / `ComputeNewStateAndDataOutputs` (lenient) and `ExecuteStrict` (strict — returns `*AssertionFailureError`). Real-crypto mode is not yet ported (cross-tier strict parity is enforced; real-crypto cross-parity is exercised by per-SDK unit tests on the TS / Java / Zig SDKs only) | ANF JSON loaded as `*ANFProgram` |
-| Rust SDK | `packages/runar-rs/src/sdk/anf_interpreter.rs` — two modes: `compute_new_state` / `compute_new_state_and_data_outputs` (lenient) and `execute_strict` (strict — returns `Result<_, AssertionFailureError>`). Real-crypto mode not yet ported | ANF JSON loaded as `ANFProgram` |
-| Python SDK | `packages/runar-py/runar/sdk/anf_interpreter.py` — two modes: `compute_new_state` / `compute_new_state_and_data_outputs` (lenient) and `execute_strict` (strict — raises `AssertionFailureError`). Real-crypto mode not yet ported | ANF JSON loaded as `dict` |
-| Ruby SDK | `packages/runar-rb/lib/runar/sdk/anf_interpreter.rb` — two modes: `Runar::SDK::ANFInterpreter.compute_new_state` / `compute_new_state_and_data_outputs` (lenient) and `execute_strict` (strict — raises `Runar::SDK::AssertionFailureError`). Real-crypto mode not yet ported | ANF JSON loaded as `Hash` |
+| Go SDK   | `packages/runar-go/anf_interpreter.go` — three modes: `ComputeNewState` / `ComputeNewStateAndDataOutputs` (lenient) and `ExecuteStrict` (strict — returns `*AssertionFailureError`), plus `ExecuteOnChainAuthoritative` (strict + real ECDSA + real preimage) | ANF JSON loaded as `*ANFProgram` |
+| Rust SDK | `packages/runar-rs/src/sdk/anf_interpreter.rs` — three modes: `compute_new_state` / `compute_new_state_and_data_outputs` (lenient) and `execute_strict` (strict — returns `Result<_, AssertionFailureError>`), plus `execute_on_chain_authoritative` (strict + real ECDSA + real preimage) | ANF JSON loaded as `ANFProgram` |
+| Python SDK | `packages/runar-py/runar/sdk/anf_interpreter.py` — three modes: `compute_new_state` / `compute_new_state_and_data_outputs` (lenient) and `execute_strict` (strict — raises `AssertionFailureError`), plus `execute_on_chain_authoritative` (strict + real ECDSA + real preimage) | ANF JSON loaded as `dict` |
+| Ruby SDK | `packages/runar-rb/lib/runar/sdk/anf_interpreter.rb` — three modes: `Runar::SDK::ANFInterpreter.compute_new_state` / `compute_new_state_and_data_outputs` (lenient) and `execute_strict` (strict — raises `Runar::SDK::AssertionFailureError`), plus `execute_on_chain_authoritative` (strict + real ECDSA + real preimage) | ANF JSON loaded as `Hash` |
 
 A fourth interpreter, `packages/runar-testing/src/interpreter/interpreter.ts`,
 operates on the **AST** (pre-ANF) and has stricter coverage (real ECDSA, real
 WOTS+/SLH-DSA verification). It is not part of this contract — it predates ANF
 and serves test-driven contract development.
 
-### Modes — lenient and strict in all seven SDKs, on-chain authoritative in three
+### Modes — lenient and strict in all seven SDKs, on-chain authoritative
 
-All seven SDKs ship the lenient and strict modes. The on-chain authoritative
-mode ships in the TS, Java and Zig SDKs only; Go, Rust, Python and Ruby have no
-real-crypto entry point (see the Interpreters table above):
+All seven SDKs ship the three modes:
 
 - **Lenient** (`computeNewState` / `computeNewStateAndDataOutputs`):
   state-transition simulator. Asserts skipped; crypto built-ins
@@ -134,9 +132,63 @@ locking script, only the on-chain VM catches it.
   caller intends to broadcast. A passing run is a strong pre-broadcast check,
   not a guarantee that a node will accept the call: builtins this layer does
   not model (EC ops, WOTS+ / SLH-DSA verifiers; see the per-kind matrix) are
-  refused or evaluate to nothing, VM-only intrinsics like
-  `extractAmount` / `extractOutputHash` still return placeholders, and
-  consensus and relay-policy limits are not checked.
+  refused or evaluate to nothing, and consensus and relay-policy limits are not
+  checked.
+
+  For a compiled stateful method, pass the transaction's BIP-143 preimage as
+  the `txPreimage` argument, its hash256 as `sighash`, and the compiled artifact
+  in the context (F-0227). A stateless method that calls `checkPreimage` needs the
+  artifact too. In this mode:
+
+  - every `extract*` builtin reads its field from that preimage, at the offsets
+    the compiled script splits at. There are no placeholder values, and a
+    preimage too short for a field aborts;
+  - the call is refused unless the state section of the preimage's scriptCode
+    (everything after the first OP_RETURN at an opcode boundary) is exactly the
+    serialization of `currentState`. The script reads its state from there, so a
+    matching hash alone says nothing about the state you passed;
+  - the call is refused unless the rest of the scriptCode is the code of the
+    artifact with `constructorArgs`, from after the OP_CODESEPARATOR the method
+    checks the preimage at. Otherwise the preimage of another output, with other
+    code or another owner, would pass. An inscription in the script is taken over
+    from the preimage: it is data, not code. Without the artifact there is
+    nothing to compare with, so the call is refused. So is a call where the
+    artifact does not say which separator the method checks the preimage at. An
+    artifact of an earlier compiler can lack that: compile the contract again. The
+    new artifact serves an output already on chain only when the script is the same;
+  - every `SigHashPreimage` argument with that hash is compared, each from the
+    separator the method checks it at. An argument of another type with the same
+    bytes is not;
+  - a readonly property takes its initial value or its constructor argument.
+    `currentState` cannot set it, because it is part of the script. It is read
+    from there only when `constructorArgs` does not reach it;
+  - `checkPreimage` is false when the sighash type of the preimage is not the one
+    the method uses (`@sighash`, default `ALL|FORKID`). For a method with
+    `@bindingVariant all` the call is refused unless the preimage has an `nVersion`
+    greater than 1;
+  - the mode has one digest, that of the preimage at the point where the method
+    checks it. A non-empty signature that covers another one cannot be verified,
+    so `checkSig` and `checkMultiSig` refuse the call: when the last byte of the
+    signature is not the sighash type of the preimage, and when the method checks
+    the signature before the preimage. In a method without a preimage argument,
+    such as P2PKH, the type of the digest is unknown and the byte is not checked;
+  - a method that reaches an `asm()` span is refused, because the span is not
+    interpreted;
+  - a parameter and a property of the same name are two values, in every mode;
+  - the operand of every `checkPreimage` must be such an argument, directly or
+    through a local, a branch or a private helper. Another value with the same
+    bytes, such as one built in the method body, is refused: that check may cover
+    another part of the script;
+  - a method that creates a continuation is refused at the compiler's final
+    hashOutputs check. The interpreter cannot rebuild the continuation scripts,
+    and it does not skip the check. Terminal methods run to the end.
+
+  The refusals throw `OnChainUnverifiableError`, a subclass of
+  `AssertionFailureError` (`OnChainUnverifiableException` in Java; an
+  `AssertionFailureError` with a `Reason` in Go, and with the reason in
+  `binding_name` in Rust; `error.AssertionFailure` with
+  `AssertionFailureInfo.reason` in Zig). Shared vectors:
+  `conformance/sdk-preimage/`.
 
 ---
 
@@ -162,8 +214,8 @@ each implementation.
 | `add_output` | extracts state values into `stateDelta` (`anf-interpreter.ts:227-241`) | extracts | extracts (`AnfInterpreter.java:345-360`) |
 | `add_data_output` | records to `dataOutputs[]` (`anf-interpreter.ts:243-252`) | records | records (`AnfInterpreter.java:361-369`) |
 | `add_raw_output` | **recorded** — pushed to `rawOutputs[]` and to the ordered state-class `outputs[]` (`anf-interpreter.ts:577+`) | **recorded** (`sdk_anf_interpreter.zig:1012+`) | **recorded** — pushed to `rawOutputs` and `outputs` (`AnfInterpreter.java:961+`) |
-| `check_preimage` | **skipped** (`anf-interpreter.ts:255`) | **skipped** | **skipped** (`AnfInterpreter.java:56`) |
-| `deserialize_state` | **skipped** (`anf-interpreter.ts:256`) | **skipped** | **skipped** (`AnfInterpreter.java:57`) |
+| `check_preimage` | answers `true`; in on-chain mode compares hash256(preimage) with the sighash | the same | the same |
+| `deserialize_state` | **skipped**; on-chain mode has compared the state in the preimage before the first binding (F-0227) | as TS | as TS |
 | `get_state_script` | **skipped** (`anf-interpreter.ts:257`) | **skipped** | **skipped** (`AnfInterpreter.java:57`) |
 | `array_literal` | **handled** — the env-resolved `elements` values, in order (`anf-interpreter.ts`, `case 'array_literal'`, N-259); enables real-crypto `checkMultiSig` | **handled** — collects the env-resolved values for each `elements` ref into an `ANFValue.array` (`sdk_anf_interpreter.zig:550+`); enables real-crypto `checkMultiSig` | **handled** — a `List` of the env-resolved `elements` values (`AnfInterpreter.java`, `case "array_literal"`, N-259) |
 
@@ -175,6 +227,10 @@ sees the operand's true — possibly NON-minimal — width instead of re-derivin
 it from the numeric value. `2 << 8` leaves a 1-byte `0x00` on the stack; the
 minimal encoding of `0` is zero bytes, and `OP_AND`/`OP_OR`/`OP_XOR` abort on a
 width mismatch.
+
+In on-chain mode the map also holds an entry for each preimage argument that was
+compared with the contract's script. `checkPreimage` accepts an operand only if
+it has an entry. The numeric operand gate skips ByteStrings.
 
 Five ANF kinds produce a name whose value IS another binding's stack slot. The
 side-map entry MUST follow the value across each of them, and MUST be CLEARED
@@ -243,7 +299,7 @@ still TS / Java / Zig only; when it lands, this matrix should grow
 
 ### Summary of intentional skips
 
-- **On-chain-only kinds** (`check_preimage`, `deserialize_state`, `get_state_script`): the dedicated `check_preimage` ANF kind is still skipped (returns `undefined`/`null`/no-op) — it is a no-op marker on the binding side. The actual `checkPreimage(preimage)` call (which lowers to a `call` ANF kind, not `check_preimage`) IS verified in real-crypto mode. `deserialize_state` and `get_state_script` remain unconditional skips: they are simulation-only intrinsics; on-chain enforcement happens in compiled Bitcoin Script, not here. **`add_raw_output` is NOT among them** — R-198: this list, the per-kind table and the "out of scope" note below all said it was skipped, while the section above them ("`add_raw_output` simulation — supported (pass-through only)") and every implementation said otherwise. The implementations win: TS, Zig and Java each record the output and append it to the ordered state-class list so a transaction builder can emit it at the right index (finding G1).
+- **On-chain-only kinds** (`check_preimage`, `deserialize_state`, `get_state_script`): in lenient and strict mode `check_preimage` answers `true` and the other two are skipped. In real-crypto mode `check_preimage` compares `hash256(preimage)` with the sighash, like the `checkPreimage(preimage)` call. The state and the code in the preimage are checked once, before the first binding (F-0227, see "When to use which mode"), so the other two are skipped there too. **`add_raw_output` is NOT among them** — R-198: this list, the per-kind table and the "out of scope" note below all said it was skipped, while the section above them ("`add_raw_output` simulation — supported (pass-through only)") and every implementation said otherwise. The implementations win: TS, Zig and Java each record the output and append it to the ordered state-class list so a transaction builder can emit it at the right index (finding G1).
 - **`assert`**: all three SDKs skip by default and enforce in `executeStrict` / `executeOnChainAuthoritative` — TS throws `AssertionFailureError`, Zig returns `error.AssertionFailure`, Java throws `AssertionFailureException`. The two strict modes both enforce explicit `assert(...)` predicates; only `executeOnChainAuthoritative` additionally verifies `checkSig` / `checkMultiSig` / `checkPreimage` against the caller-supplied sighash.
 - **`array_literal`**: every SDK materializes the binding's `elements` values as a list (N-259; Zig did first), so a contract that builds its multisig sigs/pks lists in the body via `array_literal` works under real-crypto in all seven. Before N-259 six SDKs left it undefined and on-chain `checkMultiSig` answered false for every input.
 

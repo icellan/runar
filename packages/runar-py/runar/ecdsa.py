@@ -111,6 +111,13 @@ def _parse_der_signature(der_bytes: bytes, sighash_byte: bool = True) -> tuple[i
     return int.from_bytes(r_bytes, 'big'), int.from_bytes(s_bytes, 'big')
 
 
+def is_checksig_format_or_empty(sig: bytes) -> bool:
+    """Whether finalize_call takes ``sig``: an empty signature (what OP_CHECKSIG
+    needs to push false under NULLFAIL), or strict DER followed by exactly one
+    sighash-type byte. The type itself and a high S are not judged."""
+    return not sig or _parse_der_signature(sig[:-1], sighash_byte=False) is not None
+
+
 def _is_canonical_der_integer(b: bytes) -> bool:
     """A DER INTEGER body is canonical for an unsigned value when it is not
     negative (top bit clear) and carries no superfluous leading 0x00."""

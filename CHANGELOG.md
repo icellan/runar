@@ -18,8 +18,9 @@ keeps the script it was created with. This list is not complete.
 - **BREAKING (bytes):** the binding block is 422 bytes by default. Every script that calls `checkPreimage` changed, more
   than once: 760 bytes, then 428, then 422. A new `/** @bindingVariant all */` marker on a public `.runar.ts` method
   picks a 376-byte block that needs a spending transaction with `nVersion` greater than 1. See `@bindingVariant` in
-  `docs/language-reference.md`. Every Rúnar SDK builds `nVersion` 1 transactions, so an output of an `all` method
-  cannot be spent through them.
+  `docs/language-reference.md`. SDKs up to 1.0.0-rc.1 build `nVersion` 1 transactions, so in most cases an output of an
+  `all` method cannot be spent through them. The current SDKs build version 2 when the artifact has the
+  `bindingVariant` field (F-0901, below); compile an older artifact again to get it.
 - **Security, BREAKING (BUG-101):** `blake3Compress` and `blake3Hash` computed a non-standard BLAKE3: both read words
   big-endian, and `blake3Hash` also used a fixed `block_len` of 64. Both are little-endian now. `blake3Hash` uses the
   real message length, so it gives the standard digest for messages of 0 to 64 bytes. `blake3Compress` still uses
@@ -40,10 +41,133 @@ keeps the script it was created with. This list is not complete.
   `nLockTime` of 500000000 or more. A lower-bound compare on a locktime is now a compile error unless the same path
   asserts the domain, for example `extractLocktime(p) < 500000000n`. A bound that is a timestamp literal
   (`>= 1700000000n`) needs no separate assertion.
+- **Security, BREAKING (F-0459):** the locktime rule above read only lower-bound compares, so the same height gate in
+  another spelling still compiled with no domain assertion, and any past timestamp passed it. `assert(!(lt < H))`,
+  `within(lt, H, max)`, `max(lt, H) === lt`, `-lt <= -H`, `if (lt < H) { assert(false); }` and their variants through
+  locals, helpers, ternaries, `&&` and `||` are now the same compile error in all seven compilers, from source and from
+  `--ir`. `--ir` input also refuses a gate on a method parameter that was reassigned to a locktime. Where the compiler
+  cannot tell, it refuses: assert `lt < 500000000n` (or `lt >= 500000000n`) directly on the same path. That covers
+  these shapes, which were accepted before and now need the assertion even when nothing in them is a lock: storing a
+  locktime in a property or committing it in an output; `if (lt < deadline) {...}` and `lt < deadline ? a : b`;
+  `assert(lt === w)` in a method that also gives `w` a lower bound, encodes it or stores it; an equality with an
+  encoding of a number computed from the locktime; a locktime, or a number computed from it, as an operand of `&`, `|`,
+  `^`, `~` or on the left of `<<`, `>>` (the script aborts when `&`, `|`, `^` get numbers of unequal byte length); and a
+  boolean local such as `const ok = lt < deadline && checkSig(...)`, whose right side can abort. In a contract that uses
+  `&`, `|`, `^`, `~`, `<<` or `>>` anywhere, every operator and builtin in such a right side, or in a ternary or `if` arm,
+  counts as able to abort: these operators can leave a number that is not minimally encoded. A locktime read by
+  slicing the raw preimage instead of `extractLocktime` is still not recognised. Contracts that still compile keep their
+  bytes.
 - **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never
   reached the chain. It is now a compile error.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the
   per-query openings, folding or final polynomial, so it accepted a garbage proof. The 0.5.0 entry presents it as shipped.
+
+### Native contract tests: the runtimes refuse more of what the script refuses
+
+- Fixed: the hash, `bin2num` and `reverse_bytes` builtins of the Ruby runtime refuse a String that is not hex or has an
+  odd number of digits. They returned a digest or number for other bytes. `sha256_finalize` in the Python runtime names its
+  limit of 119 remaining bytes (F-0519).
+- **F-1191 (all six native packages): the compile check runs fixed-array
+  expansion and ANF lowering.** `CompileCheck` / `compile_check` stopped after
+  the type check (Rust and Java also expanded fixed arrays), so a contract that
+  only ANF lowering refuses, such as one with a loop that counts the wrong way,
+  passed its compile-check test and then did not compile. The check now goes
+  through the compiler's own passes. Stack lowering still does not run, so the
+  few refusals there (a stack deeper than the limit, for example) show only in a
+  full compile. In Zig, `CompileCheckStage` has a new member, `lower`.
+- **F-0896 (Rust, Python, Ruby, Zig, Java, runar-lang): the Merkle root builtins
+  refuse what the script refuses.** `merkleRootSha256` / `merkleRootHash256` took
+  any depth, index and proof length: a proof for leaf 2 of a depth-2 tree was also
+  a proof for index 6, and surplus proof bytes were ignored. They now refuse a
+  depth outside 1 to 64, an index outside `[0, 2^depth)`, and a proof that is not
+  `32 * depth` bytes, as the Go runtime already did. The Java builtin also hashes
+  a leaf that is not 32 bytes whole, as the script does.
+- **F-0395 (Go, Java, Python): curve builtins refuse more of what the script
+  refuses.** Go: `Bn254G1Add` and `Bn254G1Negate` panic on a point that is not 64
+  bytes with both coordinates below p, `Bn254G1OnCurve` is false for one, the
+  `Bn254Field*` functions panic on an operand outside `[0, p)`, and the
+  `Bn254MultiPairing*` functions are false for a G2 limb outside `[0, p)`. Java and
+  Python: the P-256 and P-384 verifiers are false for a public key with x >= p.
+  Java: `new Point(0, 0)` and `ecMakePoint(0, 0)` are the point at infinity, as the
+  script's 64 zero bytes are.
+- **F-1197 (Python): every builtin the compiler accepts has a native definition.**
+  New in `runar`: `p256_*` and `p384_*` `add`, `mul`, `mul_gen`, `negate`,
+  `on_curve` and `encode_compressed`; `split`, `left`, `right`, `to_byte_string`,
+  `build_change_output` and `exit`; `extract_hash_sequence`,
+  `extract_input_index`, `extract_outputs` and `extract_sig_hash_type`. A contract
+  that used one of them failed at import under pytest. The `bn254G1*` builtins stay
+  Go only.
+- **F-0721 (Python, Ruby): every example contract loads and runs natively.**
+  Python gains `Bool`. Ruby gains `FixedArray`, `split`, `int2str`,
+  `requireOutputP2PKH` and the `p256_*` / `p384_*` point builtins, and an array
+  initializer is copied for each instance: a write used to change the default of
+  the class. In both, an index outside a FixedArray now raises, as the script
+  fails; `-1` used to select the last element. The Python `R1K1Wallet` example
+  compared bytes with a `str`, which is never equal; it uses a bytes literal now
+  and compiles to the same script. A load test in `examples/python` and
+  `examples/ruby` covers every example. Not covered: the Ruby runtime still has no
+  `bb_ext4_*` (Baby Bear extension field, a Go-tier family).
+- **F-0977: a native test no longer passes on preimage data that nobody supplied.**
+  Java: every `extract*(SigHashPreimage)` builtin throws `IllegalStateException`
+  when the simulator call has no preimage; it used to answer amount 10000,
+  nLockTime 0, nSequence 0xfffffffe and so on. Go, Rust, Python, Ruby and Java:
+  `extractPrevOutputScript`, `requireOutputP2PKH` and `currentBlockHeight` make the
+  assertion of the compiled script on a witness the test sets, as Zig already did,
+  and fail without one. They used to return an empty value, do nothing, or return
+  0. The other extractors in Go, Rust, Python, Ruby and Zig still return their
+  documented fixed test values; the documentation now calls amount, nLockTime and
+  nSequence placeholders. Go `ResetMocks` and Python `reset_mocks` undo every mock setter.
+- **F-1190: nLockTime and nSequence can be set in native tests.** Go
+  `SetMockLocktime` / `SetMockSequence`, Rust and Python `set_mock_locktime` /
+  `set_mock_sequence`, Ruby `Runar::Builtins.mock_locktime` / `mock_sequence`, Zig
+  `setMockSequence`. The Go, Rust, Java and Zig Auction tests now refuse a close
+  with a final input and one with a timestamp nLockTime.
+
+### All SDKs: a mainnet deploy from a published test key is refused (F-1693)
+
+- **F-1693: a mainnet deploy can no longer pay from, or send its change to, a published
+  test key.** `RunarContract.deploy` in all seven SDKs refuses, before it looks for
+  coins, when the funding address or the change address belongs to one of the test keys
+  that the SDKs ship (Alice, Bob and the others). Anyone can spend from those addresses.
+  The key hash is compared, so the testnet address, the public key and the hash of such a
+  key are refused too. The check applies unless the provider reports `testnet` or
+  `regtest`; any other name counts as mainnet. A call is not refused, so coins can still
+  be moved out. The Java `Provider` interface gains `getNetwork()`. Its default is empty,
+  which counts as mainnet, so a custom test provider overrides it. In Python, Ruby and
+  TypeScript, a custom provider must implement its network method (`get_network` or
+  `getNetwork`): `deploy` calls it now, and fails without it.
+
+### Examples and preimage-binding suite (F-0851, F-0950)
+
+- Fixed: the Auction examples said that bidding ends at a block height. It does not: a bid is possible until the auctioneer
+  closes, and `deadline` is the first height at which `close` can confirm. Comments only, no script changes (F-0851).
+- Tests: the preimage-binding proof covers every sighash flag the compiler accepts. `0xC1` (`ALL|ANYONECANPAY|FORKID`),
+  `0x42` and `0xC2` (`NONE`) were emitted without one; all reject a forged preimage. A compiled contract is now spent with
+  a genuine and a forged preimage too, and every tier must emit that same script (F-0950).
+
+### All SDKs: spends of `@bindingVariant all` methods use nVersion 2 (F-0901)
+
+- Fixed: every SDK built an `nVersion` 1 transaction for a call to an `@bindingVariant all` method. Nodes do not relay
+  about half of those spends and refuse about half as invalid, so an output of such a method could not be spent through
+  an SDK in most cases. The SDKs now build version 2 for these methods, and a state derived from `extractVersion` uses
+  that version. Every other transaction stays at version 1, with the same bytes.
+- Added: all seven compilers write `bindingVariant: "all"` to `abi.methods[]` for a method that uses this construction.
+  No other artifact changes. An older artifact does not have the field, and the SDKs still build version 1 for it:
+  compile the contract again. That also works for an output already on chain, if the script is still the same.
+- Changed: `buildContractUnlock` and `assembleMultiContractCall` in the TypeScript SDK. The first refuses an `all`
+  input in a transaction at version 1 or lower. The second builds version 2 when an input needs it.
+- Fixed: the Go SDK could not call a method that stores `extractVersion` in its state. It panicked.
+- Fixed: `finalizeCall` in the Go, Rust, Python and Ruby SDKs reports that version too when the provider cannot return the
+  broadcast transaction. It always reported 1.
+- **BREAKING (Rust source):** the public structs `AbiMethod` (`binding_variant`), `CallTxOptions` (`version`) and
+  `TxFields` (`version`) have a new field, so a struct literal that lists every field must add it.
+
+### All SDKs: a parameter with the name of a property
+
+- Fixed: when a public method did not reassign a parameter that has the name of a property, the interpreter in every SDK
+  kept one value for the two. `add(count)` with `this.count = this.count + count`, state 10 and argument 3 gave 6, not
+  13. A call then built a continuation that the script refuses. `executeOnChainAuthoritative` refused the honest call
+  and could accept another one. The parameter and the property are now two values, as in the script.
 
 ### All compilers: source map positions after a raw byte span (F-0197)
 
@@ -153,6 +277,33 @@ keeps the script it was created with. This list is not complete.
 - `result.script` holds the script's verdict. `call(name, args, { interpreterOnly: '<reason>' })` skips the script for one
   call.
 
+### `runar-testing`: oracle and input checks (C15, C16)
+
+- The differential, tri-modal and fold oracles no longer count a case that the interpreter leg could not run as
+  agreement (a fault inside the script engine still reads as a rejection). The
+  result carries `inconclusive` and `agrees: false`, `runFoldEquivalence` reports it as a divergence and refuses an
+  empty witness list, and `TestContract.call` results carry `notModelled` (F-0995).
+- `TestContract` and the Rabin, ECDSA and mock-preimage helpers refuse invalid hex. They used to read a bad pair as
+  `0x00` and drop an odd nibble (F-0656).
+- **BREAKING:** `TestContract` rejects a call that would commit a state number of magnitude 2^63 or more, which the
+  contract's 8-byte state word cannot hold. A call that runs the script used to throw `ScriptNotExecutedError`; it now
+  returns `success: false` with `script.accepted: false`. An `interpreterOnly` call used to succeed and now returns
+  `success: false` (F-1683).
+- **Fuzzer renderers spell the same contract in every format.** Property initializers are no longer passed to `super(...)` or dropped (Go and Rust get a private `init()`, Python and Ruby property defaults), byte-string literals use the hex form each frontend accepts, leaf types come from their declarations in the Java and Zig renderers, and the Go, Rust and Zig renderers now throw on a ternary instead of emitting source their frontends cannot parse (F-1766).
+- **Solidity-like and Move-style fuzzer renderers.** `renderSolidity` and `renderMove` join `RENDERERS` (`sol`, `move`), so both frontends can be compiled differentially, and `--ir --render native` compiles both on all seven tiers; each matches the TypeScript rendering byte for byte on seeded samples. Move has no ternary, so `renderMove` refuses one (F-1763).
+
+### End-to-end examples: PriceBet and Blackjack apps and demos
+
+- Both webapps now use a 2048-bit Rabin oracle key (F-0542), and so do the TypeScript and Ruby regtest demos.
+- The TypeScript PriceBet regtest demos check the funding outputs and the oracle attestation before they spend
+  (F-0574, F-1382, F-1845).
+- PriceBet playground: diagnostics with locations and warnings (F-1745); each compile runs in a child process that is
+  killed after 10 seconds, two at once and one per client address (F-0865); the UI is built into the binary and there
+  is a README (F-0861).
+- Both webapps cap request bodies (F-1744) and no longer put the node's raw HTTP reply in errors (F-1746). The
+  PriceBet app bounds each node call (F-1383), and the Blackjack server has connection timeouts.
+- Blackjack: the game state reports whether the round's audit was published (F-0512).
+
 ### Blackjack demo webapp: the contract script accepts the settle spends (F-0211)
 
 - The contract script rejected every settle and cancel spend the demo built, so no round could settle. The preimage and
@@ -216,6 +367,49 @@ keeps the script it was created with. This list is not complete.
   it, but the contract source failed `tsc`.
 - **`runar-lang` declares `exit`** (F-1638), a documented builtin that a contract could not import. `pack` and `unpack`
   stay internal to the compiler.
+
+### SDKs: `finalizeCall` refuses a malformed signature
+
+- **BREAKING:** `finalizeCall` takes strict DER (BIP66) plus one sighash byte, or an empty signature for a check that
+  must fail. It refuses anything else before the broadcast, and the prepared call can be finalized again. `OP_CHECKSIG`
+  aborts on such a signature, so it used to fail only at broadcast. The Java SDK takes the signature without the sighash
+  byte, as before, and now takes an empty one too. The Zig SDK returns `error.SignatureNotStrictDer`.
+- `call()` does not check what the connected signer returns, so `MockSigner` placeholders still work there. The hash
+  type and a high S are not checked.
+- The verdicts are shared vectors in `conformance/sdk-der/finalize-vectors.json`.
+
+### SDKs: `executeOnChainAuthoritative` runs a compiled stateful method (F-0227)
+
+- Fixed (TypeScript, Go, Rust, Ruby, Java, Zig): it refused every compiled stateful method, even with the correct preimage.
+  Pass the BIP-143 preimage as the `txPreimage` argument. Its hash256 must be the given sighash, the state in its
+  scriptCode must be the current state, and every `extract*` builtin reads it. A method that creates a continuation is
+  still refused, with a reason: its output scripts cannot be rebuilt off chain.
+- Fixed (Python): the state check accepted a preimage whose state only ends with the given state, which can happen with
+  a variable-length field. The whole state section must match.
+- **BREAKING:** the preimage must carry the contract's own script. A preimage with the right state but other code or
+  other constructor args, such as the spend of another owner's output, was accepted. Pass the compiled artifact in the
+  context (TypeScript and Zig `artifact`, Go `Artifact`, Rust and Java `with_artifact` / `withArtifact`, Python and Ruby
+  `artifact` argument). Without it, a method that calls `checkPreimage` is refused. Methods that do not call it, such as
+  P2PKH, need no artifact. A preimage that is no `SigHashPreimage` argument of the method is refused too,
+  and so is one where the artifact does not say which part of the script the method checks it against. In Rust,
+  `OnChainCryptoContext` has a new public field, so a struct literal needs `artifact: None`.
+- Fixed: `checkSig` and `checkMultiSig` accepted a signature whose sighash byte differs from the sighash type of the
+  preimage. The mode now refuses the call. In a method without a preimage argument, such as P2PKH, the type is unknown
+  and the byte is still not checked.
+- Fixed: in a stateless method, `checkPreimage` accepted a preimage whose sighash type is not the one the method uses
+  (`@sighash`, default `ALL|FORKID`). It is now false, as in the script. A preimage with `nVersion` 1 or lower is refused
+  for a method with `@bindingVariant all`.
+- Fixed: a method that checks a signature before the preimage was accepted with a signature that a node refuses, and
+  refused with the right one. The two checks cover different parts of the script, and the mode has only one digest, so
+  it now refuses the call unless the signature is empty.
+- Changed: a method that reaches an `asm()` span is refused. The span was skipped, with any check in it.
+- Changed: when the artifact does not say which part of the script the preimage is checked against, the message says to
+  compile the contract again.
+- Fixed: `checkPreimage` accepted any value with the bytes of a checked preimage argument, such as one built in the method
+  body. A second check covers another part of the script, so each one must now take a checked argument.
+- Fixed: a readonly property took its value from the given state when it was there, so an assert or `checkSig` could pass
+  with a value the script does not have. In this mode the initial value or constructor argument wins.
+- The shared vectors in `conformance/sdk-preimage/` come from transactions that `@bsv/sdk` `Spend` accepts.
 
 ### Java SDK (F-0598 and others)
 
@@ -436,6 +630,111 @@ keeps the script it was created with. This list is not complete.
 
 - **BREAKING: the Zig compiler refuses a `.runar.ts`, `.py`, `.rb` or `.java` constructor whose first statement is not
   `super(...)`,** also when the constructor has no parameters. The other six compilers already did.
+
+### Compilers (`.runar.zig`): builtins the script cannot honour are refused (F-0548)
+
+- **BREAKING: `@truncate`, `@shlExact`, `@shrExact` and `@embedFile` are a compile error in `.runar.zig`.** `@truncate`
+  kept the high bits it should drop, and the `Exact` shifts lost their check for dropped bits. Use `<<`, `>>` or `%`.
+  The Zig compiler no longer accepts `@divFloor` and `@rem` either; the other six already refused them.
+
+### Compilers (`.runar.rs`, `.runar.zig`): unsigned integer types are refused (F-1450)
+
+- **BREAKING: `u8`, `u64`, `usize` and every other `uN` are a compile error in `.runar.rs` and `.runar.zig`.**
+  Script integers are signed, so `a: u64` accepted `-1`. Use `i64` or `Bigint` and assert the range, for example
+  `assert!(a >= 0);`. A Rust literal suffix (`5u64`) still compiles.
+- `.runar.move` and `.runar.sol` still accept `u64`, `uint` and `uint256`. They are signed and unbounded there too, and
+  the format guides now say so.
+
+### Compilers (`.runar.zig`): `@mod` is floored (F-0548)
+
+- **`@mod(a, b)` compiles to a different script.** It is now `((a % b) + b) % b`, so the result has the sign of `b`, as in
+  Zig. It was `OP_MOD`, which gives the sign of `a`: `@mod(-7, 3)` was `-1` and is `2`. A contract that uses `@mod` gets
+  a new script hash. Use `%` to keep the old script. In a contract's native Zig tests `@mod` gives the same values.
+- **BREAKING: a call or another `@mod` in the divisor of `@mod` is a compile error.** Assign it to a `const` first.
+
+### Compilers (`.runar.py`): lowercase `true` and `false` are refused (F-0775)
+
+- **BREAKING: `true` or `false` as a value in `.runar.py` is a compile error;** write `True` or `False`. The Go, Python,
+  Zig and Java compilers accepted them. TypeScript, Rust and Ruby failed later, with an error about the stack.
+- The Zig compiler no longer reads `nil` in `.runar.go` as `false`. It is an undefined name, as in the other six.
+
+### Compilers: type arguments that were dropped are refused (F-0723)
+
+- **BREAKING: `vector<T>` in `.runar.move` is a compile error in all seven compilers.** TypeScript read it as `T`, five
+  others as `ByteString` for any `T`, and Rust refused it. Use `ByteString`, or `FixedArray<T, N>` for an array.
+- **BREAKING: type arguments on a type that takes none are a compile error.** `Bigint[3]` in `.runar.py`, `Bigint[]` and
+  `Bigint<T>` in `.runar.java`, `u64<T>` in `.runar.move` and `Vec<u8>` in `.runar.rs` compiled in some compilers as the
+  type without its arguments, so an array became one scalar.
+
+### Compilers: dropped conditions and syntax that the compilers read differently are refused (F-0717)
+
+- **BREAKING: a comparison used as a statement is a compile error in every format:** `a == b;`, `a < b;`, `!(a == b);`,
+  `ok && a == b;`. The error is `comparison has no effect; did you mean assert(a == b)?`. The compilers dropped the
+  result, so a forgotten assertion compiled without the check. The last expression of a Rust or Move helper with a declared
+  return type, and of a Ruby helper, is its return value and still compiles.
+- **BREAKING (`.runar.rs`, `.runar.move`): a value at the end of a helper with no declared return type is a statement,**
+  so it is refused, as rustc and Move refuse it. For `fn h(&self, x: Bigint) { ...; x == self.k }` write `-> bool`, or
+  assert the comparison.
+- **BREAKING: a dropped comparison is refused in two more places.** A call used as a statement to a helper that returns
+  a comparison: `result of 'h' has no effect; did you mean assert(h(...))?`. This holds even when the helper also asserts,
+  writes state or adds outputs. Assert the result, or bind it: `const ok: boolean = this.step(a);`. And an explicit discard:
+  `_ = a == b` in `.runar.go`, `let _ = a == b;` in `.runar.rs` and `.runar.move`. Any other discarded value still
+  compiles there.
+- **BREAKING: any other statement that only computes a value is a compile error in every format:** `!ok;`, `a && b;`,
+  `ok;`, `a + 1;`, `c ? x : y;`. The error is `expression value has no effect; assert it or remove it`. Calls,
+  assignments, `++` and `--` still compile as statements, except the calls below.
+- **BREAKING: `checkSig(sig, pk);` without `assert` is a compile error in every format.** It compiled to a script that
+  ignored the signature check, so anyone could spend the output. The same holds for every built-in that returns a boolean,
+  for a helper that returns one, and for `_ = runar.CheckSig(s, p)` and `let _ = check_sig(s, p);`. The error is
+  `result of 'checkSig' has no effect; did you mean assert(checkSig(...))?`.
+- **BREAKING: a statement that calls another built-in only for its value is a compile error,** such as `hash160(pk);`:
+  `result of 'hash160' has no effect; use it or remove it`. Built-ins that fail the script for some arguments, such as
+  `safediv`, `sqrt` and `ecAdd`, still compile as statements. `docs/language-reference.md` lists them.
+- **BREAKING: a call behind `&&`, `||` or `? :` is not a statement.** For `a > 1n && this.check(a);` write an `if`.
+- `if c { x } else { }` at the end of a `.runar.rs` or `.runar.move` helper with a return type gives the same error in all
+  seven compilers.
+- These rules also refuse valid host code: `_ = a == b;` and `_ = a + 1;` in Zig and `a.eq(b);` in Java. Zig's
+  `_ = a;`, for an unused name, still compiles.
+- **BREAKING (Zig compiler): a loop variable whose type is not an integer is refused,** as in the six other compilers:
+  `for (bool i = 0; ...)` in `.runar.sol`, and the same in `.runar.ts`, `.runar.java`, `.runar.zig` and `.runar.move`.
+  The Zig compiler ignored the type. It also ignored `int` and `long` in `.runar.java`; write `Bigint`.
+- The Zig compiler accepts `i8`, `i16`, `i32`, `i128`, `isize`, `comptime_int`, `Bigint` and `BigintBig` in `.runar.zig`,
+  as the six other compilers do. It knew only `i64`.
+- **BREAKING (`.runar.go`): a line cannot start with an operator, `(`, `[` or `.` that continues the line above.** Go
+  ends the statement at the line break. For `b := a` with `- 1` below it, TypeScript, Rust, Ruby and Zig compiled `a - 1`
+  and Go, Python and Java compiled `a`. `~a` is refused (Go spells it `^a`).
+- **BREAKING (`.runar.go`): two statements on one line need a `;`,** also after a `}`: `if a > 0 { x = 2 } b := 1`. The
+  same holds for two methods on one line. The Go compiler already refused these after a `}`.
+- **BREAKING (`.runar.go`): the value of a `return` must start on the same line.** Go ends the statement there.
+  TypeScript, Rust, Zig and Ruby compiled the value on the next line.
+
+  and Go, Python and Java compiled `a`. Two statements on one line need a `;`, and `~a` is refused (Go spells it `^a`).
+  This includes `++` and `--` on the next line. The Rust compiler also refuses the prefix form, `++x`, which Go lacks.
+- **BREAKING (`.runar.zig`): `/* */` comments and a missing `;` are refused.** Zig has neither.
+- `.runar.sol` and `.runar.move` need the `;` after a declaration, an assignment and an assertion. `.runar.sol`,
+  `.runar.move` and `.runar.rs` need the `,` between arguments, parameters and array elements.
+  In `.runar.move` this includes an `assert!` at the end of a block, where Move itself accepts it without the `;`.
+- **BREAKING (`.runar.sol`): a trailing comma is refused,** as in `min(a, k,)`. Solidity refuses it too.
+- An unterminated `/*` is refused in every format. `?:` in `.runar.move` and `===` in `.runar.sol` are refused.
+
+### Compilers: constant locals (F-0793)
+
+- **BREAKING (Rust compiler, `.runar.sol`): `const x = 1;`, `let x = 1;` and `let x: int = 1;` are refused,** as in the
+  six other compilers. The Rust compiler let a `const` be assigned again. Write `int x = 1;`.
+- **BREAKING (`.runar.sol`): `for (let i = 0; ...)` and `for (let int i = 0; ...)` are refused.** Write
+  `for (int i = 0; ...)`. The Zig compiler accepted the first form, and the Rust and Ruby compilers the second.
+- **BREAKING (`.runar.go`): a `const` inside a method is refused.** Write `x := 1`. The Go, Rust, Python and Java compilers
+  accepted it, and the three others refused it with an error that did not mention `const`. `var ( ... )` inside a method,
+  which only the Go compiler accepted, is refused as well.
+- `var x = a` in a `.runar.go` method compiles in the TypeScript and Ruby compilers too.
+- **BREAKING (Java compiler, `.runar.java`): a `final` local is refused,** as in the six other compilers.
+
+### Compilers: parse errors name the token (F-0944)
+
+- The Go, Python, Ruby and Java compilers reported `line 5: expected token kind 7, got 10 (';')`. They now report
+  `C.runar.sol:5:57: Expected ')', got ';'`, with the file, line and column, as the TypeScript compiler does.
+- A `.runar.zig` slice type or a named array length gave a raw Python or Java number-parsing error. It now names the
+  missing array length.
 
 ### Example `P2Blake3PKH.runar.move` is stateless (F-0820)
 

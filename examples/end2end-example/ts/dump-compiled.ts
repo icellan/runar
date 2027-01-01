@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compile } from 'runar-compiler';
+import { compile, lowerToStack, optimizeStackIR, type StackOp } from 'runar-compiler';
 import { ALICE, BOB } from 'runar-testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -128,10 +128,34 @@ console.log('═'.repeat(78));
 console.log('  3. STACK IR  (Pass 5: ANF → Stack Machine Ops)');
 console.log('═'.repeat(78));
 const artifact = result.artifact!;
-// Re-compile with IR included for inspection
-// (the default compile path doesn't store stack IR in the artifact)
-// So we'll print the ASM which is the readable version of the stack ops.
-console.log('(Stack IR is lowered directly to ASM — see section 4)');
+// The artifact does not carry Stack IR, so lower the returned ANF the way
+// compile() does: lowerToStack, then the peephole pass.
+function printStackOps(ops: StackOp[], indent: string) {
+  for (const op of ops) {
+    if (op.op === 'if') {
+      console.log(`${indent}IF {`);
+      printStackOps(op.then, indent + '  ');
+      if (op.else && op.else.length > 0) {
+        console.log(`${indent}} ELSE {`);
+        printStackOps(op.else, indent + '  ');
+      }
+      console.log(`${indent}}`);
+    } else if (op.op === 'opcode') {
+      console.log(`${indent}${op.code}`);
+    } else if (op.op === 'push') {
+      const v = op.value instanceof Uint8Array ? `<${Buffer.from(op.value).toString('hex')}>` : String(op.value);
+      console.log(`${indent}push ${v}`);
+    } else if (op.op === 'roll' || op.op === 'pick') {
+      console.log(`${indent}OP_${op.op.toUpperCase()} (depth ${op.depth})`);
+    } else {
+      console.log(`${indent}OP_${op.op.toUpperCase()}`);
+    }
+  }
+}
+for (const m of lowerToStack(anf).methods) {
+  console.log(`\n  method ${m.name}:`);
+  printStackOps(optimizeStackIR(m.ops), '    ');
+}
 console.log();
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -218,17 +242,17 @@ Method dispatch:
   1. The top of the scriptSig stack has the method selector.
   2. OP_DUP + push(0) + OP_NUMEQUAL + OP_IF  → if selector == 0, run settle()
   3. OP_DROP removes the selector inside the matched branch.
-  4. OP_ELSE → fall through to cancel() (selector 1, the default).
+  4. OP_ELSE → OP_1 OP_NUMEQUALVERIFY: the selector must be 1 for cancel().
   5. OP_ENDIF closes the dispatch.
 
 Inside settle(price, rabinSig, padding, aliceSig, bobSig):
   1. Computes msg = num2bin(price, 8)
-  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_VERIFY
+  2. Calls verifyRabinSig(msg, rabinSig, padding, oraclePubKey) → OP_NUMEQUALVERIFY
   3. Asserts price > 0
   4. OP_IF/OP_ELSE branch: if price > strikePrice
-       → OP_CHECKSIGVERIFY with aliceSig + alicePubKey
+       → OP_CHECKSIG with aliceSig + alicePubKey
      else
-       → OP_CHECKSIGVERIFY with bobSig + bobPubKey
+       → OP_CHECKSIG with bobSig + bobPubKey
 
 Inside cancel(aliceSig, bobSig):
   1. OP_CHECKSIGVERIFY with aliceSig + alicePubKey
@@ -299,7 +323,7 @@ console.log(`
 │                                                                 │
 │  The locking script:                                            │
 │    1. Checks selector != 0 → enters cancel() branch            │
-│    2. OP_CHECKSIG(aliceSig, alicePubKey) → verifies Alice      │
+│    2. OP_CHECKSIGVERIFY(aliceSig, alicePubKey) → Alice        │
 │    3. OP_CHECKSIG(bobSig, bobPubKey)     → verifies Bob        │
 │    4. Both pass → TX is valid → funds returned                  │
 │                                                                 │

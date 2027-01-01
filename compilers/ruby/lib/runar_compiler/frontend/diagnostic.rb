@@ -158,6 +158,45 @@ module RunarCompiler
       "Variable '#{name}' must have an initializer"
     end
 
+    # F-0775: `true` or `false` read as a value in .runar.py. Python has only
+    # `True` and `False`; four tiers took the lowercase name for the literal
+    # and three left it undefined.
+    PY_LOWERCASE_BOOL = "true and false are not Python names: write True or False"
+
+    # F-0723: `vector<T>` in .runar.move. A script value has no dynamic
+    # length: one tier read the type as T, five as ByteString for any T, and
+    # one refused it.
+    MOVE_NO_VECTOR = "vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array"
+
+    # F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed
+    # one hid the rest of the file.
+    ZIG_BLOCK_COMMENT = "Zig has no block comments: use // on each line"
+
+    # F-0717: a token that continues an expression at the start of a line in
+    # .runar.go. Go ends the statement at the line break, so `b := a` with `+
+    # 1` below is not `a + 1`. The four tiers without automatic semicolons
+    # read it as one statement.
+    GO_LINE_BREAK = "Go ends the statement at the line break before this token: put the operator at the end of the line above"
+
+    # F-0717: two statements on one line of .runar.go without a `;` between
+    # them.
+    GO_GLUED_STATEMENTS = "expected ';' or a line break between statements"
+
+    # F-0717: a `return` in .runar.go with its value on a later line.
+    GO_RETURN_LINE_BREAK = "Go ends the return statement at the line break: put the value on the same line as return"
+
+    # F-0793: a `const` declaration inside a .runar.go method.
+    GO_LOCAL_CONST = "const is not supported in a .runar.go method: declare the value with := or var"
+
+    # F-0038: `var ( ... )` inside a .runar.go method.
+    GO_VAR_GROUP = "var ( ... ) is not supported in a .runar.go method: write one var statement per name"
+
+    # F-0717: a `,` before the closing `)` or `]` in .runar.sol. Solidity refuses it.
+    SOL_TRAILING_COMMA = "a trailing comma is not allowed in .runar.sol"
+
+    # F-0793: `for (let i = ...`, `for (let int i = ...` or `for (const i = ...` in .runar.sol.
+    SOL_FOR_TYPE = "declare the loop variable with its type, as in for (int i = 0; ...)"
+
     # X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
     # `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
     # null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
@@ -414,10 +453,39 @@ module RunarCompiler
       "bare assignment to property '#{name}' is not allowed; write `this.#{name} = ...`"
     end
 
+    # F-1450: the refusal of an unsigned integer type name on the .runar.rs and
+    # .runar.zig surfaces, or nil for any other name. Every Script integer is
+    # signed and nothing checks its range, so a `u64` would accept -1.
+    def self.unsigned_type_message(name)
+      return nil unless name.match?(/\Au([0-9]+|size)\z/)
+
+      "unsigned integer type '#{name}' is not supported: Script integers are signed, so a negative value " \
+        "would pass; use i64 or Bigint and assert the range"
+    end
+
     # A tokenizer diagnostic located at line:column of file.
     def self.lex_error(message, file, line, column)
       Diagnostic.new(message: message, severity: Severity::ERROR,
                      loc: SourceLocation.new(file: file, line: line, column: column))
+    end
+
+    TOKEN_TEXT = {
+      "LPAREN" => "(", "RPAREN" => ")", "LBRACE" => "{", "RBRACE" => "}", "LBRACKET" => "[", "RBRACKET" => "]",
+      "SEMICOLON" => ";", "SEMI" => ";", "COMMA" => ",", "DOT" => ".", "DOTDOT" => "..", "COLON" => ":",
+      "ASSIGN" => "=", "EQ" => "=", "LT" => "<", "GT" => ">", "IDENT" => "identifier", "EOF" => "end of file"
+    }.freeze
+
+    # A parser's "wanted this token, found that one" (F-0944), in the TS
+    # reference's words. `kinds` is the module whose TOK_* constants name the
+    # kinds.
+    def self.expected_token(kinds, kind, tok, file)
+      text = lambda do |k|
+        name = kinds.constants(false).find { |c| c.start_with?("TOK_") && kinds.const_get(c) == k }.to_s.delete_prefix("TOK_")
+        TOKEN_TEXT.fetch(name, name.downcase)
+      end
+      got = tok.value.to_s.empty? ? text.call(tok.kind) : tok.value
+      got = "end of line" if got == "\n"
+      lex_error("Expected '#{text.call(kind)}', got '#{got}'", file, tok.line, tok.col)
     end
 
     # Put a tokenizer's diagnostics (F-011) in front of a ParseResult's own.

@@ -408,6 +408,7 @@ const EXPECTED_UNCOVERED: string[] = [
   'ts-compiler :: pnpm run build',
   'ts-compiler :: npx vitest run packages/runar-testing/src/__tests__/fold-equivalence.test.ts',
   'conformance :: pnpm run build',
+  'conformance-rejection :: pnpm run build',
   'conformance-anf-parity :: pnpm run build',
   'decompiler-roundtrip :: pnpm run build',
   'decompiler-roundtrip :: pnpm --filter runar-decompiler run typecheck',

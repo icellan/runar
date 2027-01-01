@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_LOWERCASE_BOOL, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_CHAINED_COMPARISON, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -2919,6 +2919,9 @@ impl<'a> PyParser<'a> {
                 }
             }
             Token::Ident(name) => {
+                if name == "true" || name == "false" {
+                    self.errors.push(Diagnostic::error(PY_LOWERCASE_BOOL, Some(lit_loc.clone())));
+                }
                 // Check for bytes.fromhex("...")
                 if name == "bytes" && *self.peek() == Token::Dot {
                     if let Some(Token::Ident(ref next_name)) = self.tokens.get(self.pos + 1) {
@@ -3279,6 +3282,8 @@ class Test(SmartContract):
             } else {
                 panic!("Expected CallExpr for assert");
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
 
         // Second assert: StrictNe
@@ -3289,7 +3294,11 @@ class Test(SmartContract):
                 } else {
                     panic!("Expected BinaryExpr inside assert");
                 }
+            } else {
+                panic!("unexpected node: {:?}", expression);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[1]);
         }
     }
 
@@ -3320,6 +3329,8 @@ class Example(StatefulSmartContract):
                 }
                 _ => panic!("Expected PropertyAccess, got {:?}", target),
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
         // Method name and param should be camelCase
         assert_eq!(contract.methods[0].name, "setValue");
@@ -3375,6 +3386,8 @@ class DivTest(SmartContract):
             } else {
                 panic!("Expected BinaryExpr Div, got {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -3429,8 +3442,14 @@ class AssertTest(SmartContract):
             if let Expression::CallExpr { callee, .. } = expression {
                 if let Expression::Identifier { name, .. } = callee.as_ref() {
                     assert_eq!(name, "assert");
+                } else {
+                    panic!("unexpected node: {:?}", callee.as_ref());
                 }
+            } else {
+                panic!("unexpected node: {:?}", expression);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -3459,6 +3478,8 @@ class HexTest(SmartContract):
             } else {
                 panic!("Expected ByteStringLiteral, got {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
     }
 
@@ -3486,13 +3507,21 @@ class ShiftTest(SmartContract):
         if let Statement::VariableDecl { init, .. } = &body[0] {
             if let Expression::BinaryExpr { op, .. } = init {
                 assert_eq!(*op, BinaryOp::Shl);
+            } else {
+                panic!("unexpected node: {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[0]);
         }
         // Second var decl should have Shr
         if let Statement::VariableDecl { init, .. } = &body[1] {
             if let Expression::BinaryExpr { op, .. } = init {
                 assert_eq!(*op, BinaryOp::Shr);
+            } else {
+                panic!("unexpected node: {:?}", init);
             }
+        } else {
+            panic!("unexpected node: {:?}", &body[1]);
         }
     }
 }

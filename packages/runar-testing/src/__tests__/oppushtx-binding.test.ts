@@ -98,8 +98,9 @@ describe('BUG-100 fix: on-chain OP_PUSH_TX preimage binding', () => {
   });
 
   it('REJECTS a decoupled preimage (the BUG-100 exploit)', () => {
-    // Flip the hashOutputs region (bytes ~104..136) — a forged continuation
-    // preimage that is NOT the real tx sighash. Must fail the derived CHECKSIG.
+    // Flip bytes 104..136, which start the scriptCode field (it follows
+    // nVersion, hashPrevouts, hashSequence and the outpoint). The result is not
+    // the real tx sighash preimage and must fail the derived CHECKSIG.
     const forged = new Uint8Array(realPreimage);
     for (let i = 104; i < 136 && i < forged.length; i++) forged[i] = ((forged[i] ?? 0) ^ 0xff) & 0xff;
     const r = runWith(forged, lockingHex);
@@ -241,7 +242,7 @@ for (const variant of PROVEN_BINDING_VARIANTS) {
 
       it('REJECTS the same transaction\'s genuine preimage under any OTHER scope', () => {
         const ctx = ctxFor(7);
-        for (const other of [0x41, 0x43, 0xc1, 0xc3, 0x42]) {
+        for (const other of [0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3]) {
           if (other === flag) continue;
           expect(run(ctx, preimageOf(ctx, other)).ok, `scope 0x${other.toString(16)}`).toBe(false);
         }

@@ -9,6 +9,7 @@ from typing import TypeVar, Generic
 # Scalar types
 Bigint = int
 Int = int
+Bool = bool
 
 # Byte-string types
 ByteString = bytes

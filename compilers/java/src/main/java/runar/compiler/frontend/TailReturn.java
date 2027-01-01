@@ -27,7 +27,7 @@ final class TailReturn {
         Statement replaced = null;
         if (s instanceof ExpressionStatement es) {
             replaced = new ReturnStatement(es.expression(), es.sourceLocation());
-        } else if (intoArms && s instanceof IfStatement f && f.elseBody() != null) {
+        } else if (intoArms && s instanceof IfStatement f && f.elseBody() != null && !f.elseBody().isEmpty()) {
             replaced = new IfStatement(f.condition(), promote(f.thenBody(), true),
                 promote(f.elseBody(), true), f.sourceLocation());
         }

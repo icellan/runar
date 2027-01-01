@@ -90,11 +90,18 @@ type ANFBinding struct {
 type AssertionFailureError struct {
 	MethodName  string
 	BindingName string
+	// Reason is set when ExecuteOnChainAuthoritative refuses because a check of
+	// the compiled script cannot be reproduced off chain, or the reproduction
+	// disagrees with the preimage (F-0227).
+	Reason string
 }
 
 // Error renders the failure with the same shape the TS / Java / Zig SDKs
 // produce so cross-tier diffing on the wire is byte-stable.
 func (e *AssertionFailureError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("on-chain check refused in %s at binding '%s': %s", e.MethodName, e.BindingName, e.Reason)
+	}
 	return fmt.Sprintf(
 		"assert failed in %s: binding '%s' evaluated to false",
 		e.MethodName, e.BindingName,
@@ -118,6 +125,13 @@ type strictCtx struct {
 	// runMethod only in plain strict mode (realCrypto == nil); left nil for
 	// ExecuteOnChainAuthoritative, which keeps enforcing both for real.
 	mockedPrologueAsserts map[uintptr]bool
+	// preimage is the argument whose hash256 is the sighash, once
+	// anfBindPreimage has checked its scriptCode. nil until then.
+	preimage []byte
+	// preimageChecked: a checkPreimage of that argument has passed in this run.
+	preimageChecked bool
+	// signed: a non-empty signature has been checked in this run.
+	signed bool
 }
 
 // anfDetectAutoInjectedPrologueAsserts is the Go port of the TS reference's
@@ -353,8 +367,14 @@ func (f *InterpreterFixture) SetMockPreimageOutputHash(bytes []byte) {
 //   - checkPreimage(preimage) computes hash256(preimage) (SHA-256 of SHA-256)
 //     and byte-compares to Sighash. Returns true on match. Mirrors the on-chain
 //     OP_PUSH_TX semantic.
+//
+// Artifact is the artifact the ANF belongs to. It is needed when the method
+// calls checkPreimage, as every stateful method does: with the constructor args
+// it gives the script the preimage must carry. A nil Artifact refuses such a
+// call.
 type RealCryptoCtx struct {
-	Sighash [32]byte
+	Sighash  [32]byte
+	Artifact *RunarArtifact
 }
 
 // NewRealCryptoCtxFromHex builds a RealCryptoCtx from a hex-encoded sighash
@@ -458,6 +478,14 @@ func ExecuteStrictWithFixture(
 // (nil, nil, nil, *AssertionFailureError) when any assert(...) — including the
 // implicit one wrapping a failed crypto built-in — fires.
 //
+// F-0227: pass the BIP-143 preimage as args["txPreimage"], as hex or []byte.
+// Every extract* builtin reads it. The state in its scriptCode must be
+// currentState, and the code in it must be that of ctx.Artifact with
+// constructorArgs, from after the OP_CODESEPARATOR the method checks the
+// preimage at; anything else is refused with a Reason. So is a method that
+// creates a continuation: its output scripts cannot be rebuilt here, so the
+// preimage's hashOutputs cannot be checked.
+//
 // The ctx parameter is mandatory: the signature shape requires the caller to
 // provide the sighash up front, so it is impossible to invoke this mode
 // accidentally without the cryptographic inputs.
@@ -557,6 +585,8 @@ type MockPreimageAmount struct {
 	Locktime *big.Int
 	Sequence *big.Int
 	Outpoint string
+	// Version is the call transaction's nVersion, for extractVersion (F-0901).
+	Version *big.Int
 }
 
 // renamedParamSource (N-360) returns the source name of a param bound under
@@ -570,8 +600,9 @@ func renamedParamSource(name string) (string, bool) {
 
 // continuationArg reports whether an implicit param is one the caller may bind
 // (F-024 / R14): `_newAmount` when supplied, and `txPreimage` when supplied as
-// a MockPreimageAmount. The others stay skipped.
-func continuationArg(name string, args map[string]interface{}) bool {
+// a MockPreimageAmount, or in on-chain mode as the real preimage (F-0227). The
+// others stay skipped.
+func continuationArg(name string, args map[string]interface{}, onChain bool) bool {
 	v, ok := args[name]
 	if !ok {
 		return false
@@ -580,8 +611,12 @@ func continuationArg(name string, args map[string]interface{}) bool {
 	case "_newAmount":
 		return true
 	case "txPreimage":
-		_, isMock := v.(MockPreimageAmount)
-		return isMock
+		switch v.(type) {
+		case MockPreimageAmount:
+			return true
+		case string, []byte:
+			return onChain
+		}
 	}
 	return false
 }
@@ -632,7 +667,11 @@ func runMethod(
 		}
 	}
 	for _, prop := range anf.Properties {
-		if v, ok := currentState[prop.Name]; ok {
+		// A readonly property is part of the script, so on chain the state cannot
+		// set it: its initial value or constructor arg wins.
+		fixed := strict != nil && strict.realCrypto != nil && prop.Readonly &&
+			(prop.InitialValue != nil || ctorIdx[prop.Name] < len(constructorArgs))
+		if v, ok := currentState[prop.Name]; ok && !fixed {
 			env[prop.Name] = v
 		} else if prop.InitialValue != nil {
 			env[prop.Name] = reviveJSONValue(prop.InitialValue, prop.Type)
@@ -649,11 +688,11 @@ func runMethod(
 		"txPreimage":    true,
 	}
 	for _, param := range method.Params {
-		if implicit[param.Name] && !continuationArg(param.Name, args) {
+		if implicit[param.Name] && !continuationArg(param.Name, args, strict != nil && strict.realCrypto != nil) {
 			continue
 		}
 		if v, ok := args[param.Name]; ok {
-			env[param.Name] = v
+			env[anfParamSlot(anf, param.Name)] = v
 		} else if source, renamed := renamedParamSource(param.Name); renamed {
 			// N-360: a property-named public param the method reassigns is
 			// bound in the ANF under its `<name>@local` slot; the caller's args
@@ -737,6 +776,8 @@ func runMethod(
 	// mutating it here is safe — it's never shared across calls.
 	if strict != nil && strict.realCrypto == nil {
 		strict.mockedPrologueAsserts = anfDetectAutoInjectedPrologueAsserts(method.Body)
+	} else if strict != nil {
+		anfBindPreimage(strict, method, anf, env, constructorArgs, scriptBytes)
 	}
 	anfEvalBindings(anf, method.Body, env, stateDelta, &dataOutputs, &rawOutputs, orderedOutputs, strict, fixture, scriptBytes)
 
@@ -775,7 +816,28 @@ func anfEvalBindings(
 	for _, binding := range bindings {
 		val := anfEvalValue(anf, binding.Value, env, stateDelta, dataOutputs, rawOutputs, orderedOutputs, strict, fixture, binding.Name, scriptBytes)
 		env[binding.Name] = val
+		// A ByteString that an operation makes is not the argument whose name it takes.
+		if _, ok := val.(string); ok {
+			switch binding.Value["kind"] {
+			case "call", "bin_op", "unary_op":
+				delete(scriptBytes, binding.Name)
+			}
+		}
 	}
+}
+
+// anfParamSlot is the env / scriptBytes key of parameter name. A property and a
+// parameter of one name are two values on chain, so the parameter gets a key of
+// its own: load_param and load_prop must not read each other's value.
+func anfParamSlot(anf *ANFProgram, name string) string {
+	if anf != nil {
+		for i := range anf.Properties {
+			if anf.Properties[i].Name == name {
+				return name + "@param"
+			}
+		}
+	}
+	return name
 }
 
 func anfEvalValue(
@@ -802,8 +864,9 @@ func anfEvalValue(
 		// item, so its raw bytes (seeded under the param name by the
 		// "method_call" arm) follow the load. A public method's params have no
 		// entry: this clears.
-		anfAliasScriptBytes(scriptBytes, name, bindingName)
-		return env[name]
+		slot := anfParamSlot(anf, name)
+		anfAliasScriptBytes(scriptBytes, slot, bindingName)
+		return env[slot]
 
 	case "load_prop":
 		name, _ := value["name"].(string)
@@ -910,11 +973,10 @@ func anfEvalValue(
 		}
 		// The single funnel every numeric builtin (`abs`, `min`, `max`,
 		// `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
-		// operands through. Only a NUMERIC byte-op result ever carries
-		// threaded bytes, and a bigint-typed argument is exactly what those
-		// builtins decode with fRequireMinimal on chain — a ByteString
-		// argument can never carry an entry here, so gating every argument
-		// costs nothing and cannot miss a builtin.
+		// operands through. A bigint argument is exactly what those builtins
+		// decode with fRequireMinimal on chain. The only ByteString with an
+		// entry here is the bound preimage, which the gate skips, so gating
+		// every argument costs nothing and cannot miss a builtin.
 		// `pack` is exempt (#320): it opens with OP_BIN2NUM, which normalises.
 		if funcName != "pack" {
 			for _, name := range argNames {
@@ -936,6 +998,18 @@ func anfEvalValue(
 		var rc *RealCryptoCtx
 		if strict != nil {
 			rc = strict.realCrypto
+		}
+		if rc != nil && funcName == "checkPreimage" {
+			var pre interface{}
+			bound := false
+			if len(argVals) > 0 {
+				pre = argVals[0]
+				_, bound = scriptBytes[argNames[0]]
+			}
+			return anfCheckBoundPreimage(pre, bound, strict, bindingName, nil)
+		}
+		if rc != nil && len(argVals) > 0 && (funcName == "checkSig" || funcName == "checkMultiSig") {
+			anfCheckSignatureDigest(argVals[0], strict, bindingName)
 		}
 		methodNameForErr := ""
 		if strict != nil {
@@ -979,11 +1053,12 @@ func anfEvalValue(
 					anfCopyPropertyScriptBytes(anf, scriptBytes, callScriptBytes)
 					for j, param := range m.Params {
 						if j < len(argVals) {
-							callEnv[param.Name] = argVals[j]
+							slot := anfParamSlot(anf, param.Name)
+							callEnv[slot] = argVals[j]
 							if b, ok := scriptBytes[argNames[j]]; ok {
-								callScriptBytes[param.Name] = b
+								callScriptBytes[slot] = b
 							} else {
-								delete(callScriptBytes, param.Name)
+								delete(callScriptBytes, slot)
 							}
 						}
 					}
@@ -1089,6 +1164,12 @@ func anfEvalValue(
 		// (see BUG-002).
 		if strict != nil {
 			if marker, ok := value["isAutoInjectedStateCheck"].(bool); ok && marker {
+				// F-0227: on-chain mode must not skip a check it cannot make.
+				if strict.realCrypto != nil {
+					panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName,
+						Reason: "the continuation outputs cannot be rebuilt off-chain, so their hash cannot be " +
+							"checked against the preimage hashOutputs"})
+				}
 				return nil
 			}
 			// F-164 (round 2): the auto-injected prologue's checkPreimage
@@ -1207,10 +1288,18 @@ func anfEvalValue(
 			return true
 		}
 		preRef, _ := value["preimage"].(string)
-		return anfVerifyPreimage(env[preRef], strict.realCrypto.Sighash[:])
+		_, bound := scriptBytes[preRef]
+		return anfCheckBoundPreimage(env[preRef], bound, strict, bindingName, value)
 
-	// On-chain-only operations — skip
+	// On-chain-only operations — skip. anfBindPreimage has compared the state in
+	// the preimage with currentState.
 	case "deserialize_state", "get_state_script":
+		return nil
+
+	case "raw_script":
+		if strict != nil && strict.realCrypto != nil {
+			panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: "an asm() span of the method cannot be checked off-chain"})
+		}
 		return nil
 
 	// N-259: the element values, in order. Its only consumer is
@@ -1373,6 +1462,23 @@ func anfRequireArity(funcName string, args []interface{}, min int) {
 }
 
 func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx, fixture *InterpreterFixture, methodName string) interface{} {
+	// F-0227: on-chain mode reads every field from the preimage, never a mock.
+	if realCrypto != nil {
+		if field, ok := anfPreimageFields[funcName]; ok {
+			var preimage interface{}
+			if len(args) > 0 {
+				preimage = args[0]
+			}
+			b := anfPreimageField(funcName, preimage)
+			switch field.kind {
+			case 'u':
+				return anfBin2numBigInt(hex.EncodeToString(b) + "00")
+			case 's':
+				return anfBin2numBigInt(hex.EncodeToString(b))
+			}
+			return hex.EncodeToString(b)
+		}
+	}
 	switch funcName {
 	// Crypto — mocked unless real-crypto context is present.
 	case "checkSig":
@@ -1419,14 +1525,7 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		}
 		return anfVerifyMultiSig(sigs, pks, realCrypto.Sighash[:])
 	case "checkPreimage":
-		if realCrypto == nil {
-			return true
-		}
-		var pre interface{}
-		if len(args) > 0 {
-			pre = args[0]
-		}
-		return anfVerifyPreimage(pre, realCrypto.Sighash[:])
+		return true // on-chain mode answers it in anfEvalValue
 
 	// Crypto — real hashes
 	case "sha256":
@@ -1731,6 +1830,13 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		return strings.Repeat("00", 32)
 	case "extractOutputHash":
 		return strings.Repeat("00", 32)
+	case "extractVersion":
+		if len(args) > 0 {
+			if mp, ok := args[0].(MockPreimageAmount); ok && mp.Version != nil {
+				return new(big.Int).Set(mp.Version)
+			}
+		}
+		return big.NewInt(1)
 	// D2: the real fields of the transaction PrepareCall builds (its nLockTime,
 	// input 0's nSequence and outpoint), supplied through MockPreimageAmount.
 	// A bare ComputeNewState with no such fields keeps the historical nil for
@@ -2112,6 +2218,230 @@ func anfVerifyPreimage(preimageVal interface{}, sighash []byte) bool {
 		}
 	}
 	return true
+}
+
+// anfPreimageFields (F-0227) is where the compiled extractors split each field
+// out of the BIP-143 preimage. A negative offset counts from the end; length 0
+// is scriptCode, which runs from byte 104 to 52 bytes before the end. Kind 'u'
+// is a zero-padded OP_BIN2NUM, 's' a plain one, 'b' bytes.
+var anfPreimageFields = map[string]struct {
+	offset, length int
+	kind           byte
+}{
+	"extractVersion":      {0, 4, 'u'},
+	"extractHashPrevouts": {4, 32, 'b'},
+	"extractHashSequence": {36, 32, 'b'},
+	"extractOutpoint":     {68, 36, 'b'},
+	"extractInputIndex":   {100, 4, 's'},
+	"extractScriptCode":   {104, 0, 'b'},
+	"extractAmount":       {-52, 8, 's'},
+	"extractSequence":     {-44, 4, 'u'},
+	"extractOutputHash":   {-40, 32, 'b'},
+	"extractOutputs":      {-40, 32, 'b'},
+	"extractLocktime":     {-8, 4, 'u'},
+	"extractSigHashType":  {-4, 4, 'u'},
+}
+
+// anfPreimageField returns the bytes funcName splits out of the preimage, and
+// aborts where the script's OP_SPLIT does.
+func anfPreimageField(funcName string, preimage interface{}) []byte {
+	b := anfToHexBytes(preimage)
+	if b == nil {
+		panic(&ScriptOpcodeError{Opcode: funcName, Message: "on-chain mode aborts: the preimage must be hex or bytes"})
+	}
+	field := anfPreimageFields[funcName]
+	start := field.offset
+	if start < 0 {
+		start += len(b)
+	}
+	end := start + field.length
+	if field.length == 0 {
+		end = len(b) - 52
+	}
+	if start < 0 || end < start || end > len(b) {
+		panic(&ScriptOpcodeError{Opcode: funcName, Message: fmt.Sprintf(
+			"preimage of %d bytes is too short; OP_SPLIT aborts", len(b))})
+	}
+	return b[start:end]
+}
+
+// anfScriptCodeScript returns the script in a scriptCode, as hex. false: its
+// CompactSize length is wrong.
+func anfScriptCodeScript(scriptCode []byte) (string, bool) {
+	if len(scriptCode) == 0 {
+		return "", false
+	}
+	size := map[byte]int{0xfd: 2, 0xfe: 4, 0xff: 8}[scriptCode[0]]
+	if len(scriptCode) < 1+size {
+		return "", false
+	}
+	length := uint64(scriptCode[0])
+	if size > 0 {
+		length = 0
+		for i := size; i > 0; i-- {
+			length = length<<8 | uint64(scriptCode[i])
+		}
+	}
+	code := scriptCode[1+size:]
+	if length != uint64(len(code)) {
+		return "", false
+	}
+	return hex.EncodeToString(code), true
+}
+
+// anfBindPreimage refuses unless the scriptCode of every SigHashPreimage argument
+// whose hash256 is the sighash is this contract's: the state of the call, and
+// the code that the artifact and constructorArgs give, from where the method
+// checks that argument. Each one gets an entry in scriptBytes, which follows the
+// value through aliases, branches and helpers; no other ByteString has one.
+func anfBindPreimage(strict *strictCtx, method *ANFMethod, anf *ANFProgram, env map[string]interface{}, constructorArgs []interface{}, scriptBytes map[string][]byte) {
+	for _, param := range method.Params {
+		slot := anfParamSlot(anf, param.Name)
+		preimage := env[slot]
+		if param.Type != "SigHashPreimage" || !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
+			continue
+		}
+		script, ok := anfScriptCodeScript(anfPreimageField("extractScriptCode", preimage))
+		tail := ""
+		for _, p := range anf.Properties {
+			if !p.Readonly {
+				tail = "6a" + anfCheckPreimageState(script, ok, anf, env, strict.methodName, param.Name)
+				break
+			}
+		}
+		anfCheckPreimageScript(script, tail, constructorArgs, strict, param.Name)
+		strict.preimage = anfToHexBytes(preimage)
+		scriptBytes[slot] = strict.preimage
+	}
+}
+
+// anfCheckPreimageScript refuses unless script is the script of the artifact
+// with constructorArgs and the state in tail, from after the OP_CODESEPARATOR
+// the method checks its preimage at. An inscription in it is data, not code: it
+// is taken over.
+func anfCheckPreimageScript(script, tail string, constructorArgs []interface{}, strict *strictCtx, bindingName string) {
+	refuse := func(reason string) {
+		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: reason})
+	}
+	artifact := strict.realCrypto.Artifact
+	if artifact == nil {
+		refuse("the artifact is needed to compare the preimage's scriptCode with the contract's script")
+	}
+	expected, err := func() (expected string, err error) {
+		// NewRunarContract panics on constructor args the artifact cannot take.
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("%v", r)
+			}
+		}()
+		contract := NewRunarContract(artifact, constructorArgs)
+		if inscription := ParseInscriptionEnvelope(script); inscription != nil {
+			if _, err := contract.WithInscription(inscription); err != nil {
+				return "", err
+			}
+		}
+		return contract.preimageScript(strict.methodName, bindingName, tail)
+	}()
+	if err != nil {
+		refuse(fmt.Sprintf("the contract's script cannot be built: %v", err))
+	}
+	if !strings.EqualFold(script, expected) {
+		refuse("the preimage's scriptCode is not the script of this contract")
+	}
+}
+
+// anfOtherDigest is why anfCheckSignatureDigest and anfCheckBoundPreimage refuse.
+const anfOtherDigest = "a signature covers another digest than the supplied sighash: " +
+	"it is checked at another point of the script than the preimage, or has another sighash type"
+
+// anfCheckSignatureDigest: on chain each check hashes the transaction with the
+// script from the last OP_CODESEPARATOR on, and a signature brings its own sighash
+// type. This mode has one digest: that of the preimage, where the method checks
+// it. Refuse a non-empty signature that has another one, before that check or of
+// another type. Without a preimage the type is unknown and is not checked.
+func anfCheckSignatureDigest(sigs interface{}, strict *strictCtx, bindingName string) {
+	list, ok := sigs.([]interface{})
+	if !ok {
+		list = []interface{}{sigs}
+	}
+	for _, v := range list {
+		sig := anfToHexBytes(v)
+		if len(sig) == 0 {
+			continue
+		}
+		strict.signed = true
+		if strict.preimage != nil && !(strict.preimageChecked && anfHasSighashType(strict.preimage, sig[len(sig)-1])) {
+			panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: anfOtherDigest})
+		}
+	}
+}
+
+// anfHasSighashType: the last four bytes of a BIP-143 preimage are its sighash
+// type, little-endian.
+func anfHasSighashType(preimage []byte, sighashType byte) bool {
+	return bytes.HasSuffix(preimage, []byte{sighashType, 0, 0, 0})
+}
+
+// anfCheckBoundPreimage is checkPreimage on chain: false when the hash differs, or
+// the sighash type is not the one the script appends to its signature (node, the
+// check_preimage value: sighashFlag, default 0x41). bound: the operand is an
+// argument that anfBindPreimage compared with the contract's script. Equal bytes
+// from elsewhere are not enough: this check may cover another part of it.
+func anfCheckBoundPreimage(preimage interface{}, bound bool, strict *strictCtx, bindingName string, node map[string]interface{}) bool {
+	refuse := func(reason string) {
+		panic(&AssertionFailureError{MethodName: strict.methodName, BindingName: bindingName, Reason: reason})
+	}
+	if strict.signed {
+		refuse(anfOtherDigest)
+	}
+	if !anfVerifyPreimage(preimage, strict.realCrypto.Sighash[:]) {
+		return false
+	}
+	if !bound {
+		refuse("the preimage is not a SigHashPreimage argument of the method, so its scriptCode was not checked")
+	}
+	sighashType := byte(0x41)
+	if flag, ok := node["sighashFlag"]; ok {
+		sighashType = byte(anfToBigInt(flag).Int64())
+	}
+	pre := anfToHexBytes(preimage)
+	if !anfHasSighashType(pre, sighashType) {
+		return false
+	}
+	if node["bindingVariant"] == "all" && int32(binary.LittleEndian.Uint32(pre)) <= 1 {
+		refuse("the method has @bindingVariant all, so it needs a transaction with nVersion greater than 1")
+	}
+	strict.preimageChecked = true
+	return true
+}
+
+// anfCheckPreimageState refuses unless the state section of the script (ok:
+// the preimage's scriptCode is well formed), after its last OP_RETURN, is the serialization of the mutable properties the interpreter
+// runs with. The whole section is compared: with a variable-length field,
+// another state's bytes can end with the caller's. Returns the section.
+func anfCheckPreimageState(script string, ok bool, anf *ANFProgram, env map[string]interface{}, methodName, bindingName string) string {
+	var fields []StateField
+	for _, p := range anf.Properties {
+		if !p.Readonly {
+			fields = append(fields, StateField{Name: p.Name, Type: p.Type, Index: len(fields)})
+		}
+	}
+	state := func() string {
+		// SerializeState panics on a value it cannot encode.
+		defer func() {
+			if r := recover(); r != nil {
+				panic(&AssertionFailureError{MethodName: methodName, BindingName: bindingName,
+					Reason: fmt.Sprintf("the current state cannot be serialized: %v", r)})
+			}
+		}()
+		return SerializeState(fields, env)
+	}()
+	at := FindLastOpReturn(script)
+	if !ok || at < 0 || !strings.EqualFold(script[at+2:], state) {
+		panic(&AssertionFailureError{MethodName: methodName, BindingName: bindingName,
+			Reason: "the preimage's scriptCode does not carry the state the call runs with"})
+	}
+	return state
 }
 
 // ---------------------------------------------------------------------------
@@ -2555,6 +2885,10 @@ func anfAssertMinimalNumericOperand(
 ) {
 	raw, ok := scriptBytes[name]
 	if !ok {
+		return
+	}
+	// The bound preimage is a ByteString; a byte-op result is a *big.Int.
+	if _, isNumber := env[name].(*big.Int); !isNumber {
 		return
 	}
 	minimal := anfScriptNumEncode(anfBin2numBigInt(hex.EncodeToString(raw)))

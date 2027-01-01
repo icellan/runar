@@ -38,6 +38,7 @@ fn counter_artifact() -> RunarArtifact {
                 is_terminal: None,
                 uses_code_part: None,
                 sig_hash_type: None,
+                binding_variant: None,
             }],
         },
         // X-0043: code_separator_index 0 must point at a real OP_CODESEPARATOR (0xab).

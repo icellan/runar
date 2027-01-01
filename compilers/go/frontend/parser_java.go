@@ -1527,8 +1527,7 @@ func (p *javaParser) isTypeStart() bool {
 
 // parseType parses a Java type reference: `TypeName`, `pkg.Qualified`,
 // `FixedArray<T, N>`, `FixedArray<T,N>[]`, etc. The parser only encodes
-// FixedArray generics; other generic types collapse to their base name
-// after consuming the type-argument list.
+// FixedArray generics; type arguments on any other type are an error.
 func (p *javaParser) parseType() TypeNode {
 	if p.current().kind != javaTokIdent {
 		p.addError("expected type name")
@@ -1572,10 +1571,9 @@ func (p *javaParser) parseType() TypeNode {
 		p.expect(javaTokGt)
 	}
 
-	// Trailing [] — multi-dim Java arrays are not part of the Rúnar subset,
-	// but we accept the bracket pair and ignore it so declarations like
-	// `int[] xs` produce a type name consumers can still reason about.
+	// F-0723: `T[]` used to be read as T.
 	for p.current().kind == javaTokLBracket {
+		p.addError("bare array types (T[]) are not supported; use FixedArray<T, N>")
 		p.advance()
 		// F-0385: `[` without `]` used to be accepted silently.
 		p.expectRBracket("array type")
@@ -1605,6 +1603,9 @@ func (p *javaParser) parseType() TypeNode {
 		return FixedArrayType{Element: element, Length: length}
 	}
 
+	if len(generic) > 0 {
+		p.addError("unsupported generic type " + simple)
+	}
 	return javaMapType(simple)
 }
 

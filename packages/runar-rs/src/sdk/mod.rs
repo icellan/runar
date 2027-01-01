@@ -2,6 +2,7 @@
 
 pub mod errors;
 pub mod unsound_primitives;
+mod test_key_guard;
 pub mod types;
 pub mod state;
 pub mod deployment;

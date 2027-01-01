@@ -8,8 +8,10 @@ const deploy_mod = @import("sdk_deploy.zig");
 const call_mod = @import("sdk_call.zig");
 const oppushtx_mod = @import("sdk_oppushtx.zig");
 const anf_interp = @import("sdk_anf_interpreter.zig");
+const der_mod = @import("sdk_der.zig");
 const ordinals = @import("sdk_ordinals.zig");
 const errors_mod = @import("sdk_errors.zig");
+const test_key_guard = @import("sdk_test_key_guard.zig");
 const script_utils = @import("sdk_script_utils.zig");
 
 /// The well-known ByteString parameter the SDK fills in with the transaction's
@@ -282,6 +284,9 @@ pub const ContractError = error{
     /// more than one part of the locking script, so no single digest covers
     /// them; the text is in `sdk_errors.lastScriptCodeMessage()`.
     NoSingleScriptCode,
+    /// The artifact does not say which part of the script the param is checked
+    /// against (`preimageScript`). A current compiler records it.
+    ScriptCodeNotRecorded,
     /// F-0204: the artifact's `scriptCodeParams` names an OP_CODESEPARATOR the
     /// script does not have; same text side channel.
     CodeSeparatorNotFound,
@@ -300,6 +305,9 @@ pub const ContractError = error{
     TerminalFeeTooHigh,
     /// F-1743: a `finalizeCall` signature is not an even-length hex string.
     SignatureNotHex,
+    /// A `finalizeCall` signature is neither empty nor strict DER (BIP66)
+    /// followed by one sighash-type byte. OP_CHECKSIG aborts on it.
+    SignatureNotStrictDer,
     /// finalizeCallWithLateArgs: the index names no user-visible argument.
     LateArgIndexOutOfRange,
     /// finalizeCallWithLateArgs: the index names a Sig or SigHashPreimage
@@ -1013,8 +1021,8 @@ pub const RunarContract = struct {
         const funding_sign = options.funding_signer orelse sign;
         const address = try funding_sign.getAddress(self.allocator);
         defer self.allocator.free(address);
-
         const change_address = options.change_address orelse address;
+        try test_key_guard.assertNoPublishedTestKey(self.allocator, prov.getNetwork(), address, change_address);
 
         const locking_script = try self.getLockingScript();
         defer self.allocator.free(locking_script);
@@ -1959,11 +1967,12 @@ pub const RunarContract = struct {
                 // extractLocktime(preimage) can succeed. null → 0 (legacy).
                 .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+                .version = self.callTxVersion(method_name),
             };
             const stateless_change_address: ?[]const u8 =
                 if (is_terminal_call) null else change_address;
             const stateless_build_opts_ptr: ?*const call_mod.CallBuildOptions =
-                if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &stateless_build_opts else null;
+                if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &stateless_build_opts else null;
 
             var call_result = call_mod.buildCallTransaction(
                 self.allocator,
@@ -2138,9 +2147,10 @@ pub const RunarContract = struct {
             // path so the preimage's locktime matches the final on-chain tx.
             .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+            .version = self.callTxVersion(method_name),
         };
         const build_opts_ptr: ?*const call_mod.CallBuildOptions =
-            if (is_terminal_call or has_multi_output or has_raw_ordered or data_outputs_hex.items.len > 0 or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &build_opts else null;
+            if (is_terminal_call or has_multi_output or has_raw_ordered or data_outputs_hex.items.len > 0 or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &build_opts else null;
 
         var call_result = call_mod.buildCallTransaction(
             self.allocator,
@@ -2687,11 +2697,12 @@ pub const RunarContract = struct {
             // extractLocktime(preimage) can succeed. null → 0 (legacy).
             .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+            .version = self.callTxVersion(method_name),
         };
         const stateless_change_address: ?[]const u8 =
             if (is_terminal_call) null else change_address;
         const stateless_build_opts_ptr: ?*const call_mod.CallBuildOptions =
-            if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &stateless_build_opts else null;
+            if (is_terminal_call or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &stateless_build_opts else null;
 
         var call_result = call_mod.buildCallTransaction(
             self.allocator,
@@ -3132,9 +3143,10 @@ pub const RunarContract = struct {
             // rebuild paths so the preimage matches the final on-chain tx.
             .locktime = if (options) |o| o.locktime else null,
                 .sequence = if (options) |o| o.sequence else null,
+            .version = self.callTxVersion(method_name),
         };
         const stateful_build_opts_ptr: ?*const call_mod.CallBuildOptions =
-            if (is_terminal_call or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false)) &stateful_build_opts else null;
+            if (is_terminal_call or extra_call_inputs.items.len > 0 or (if (options) |o| o.locktime != null else false) or (if (options) |o| o.sequence != null else false) or self.callTxVersion(method_name) != 1) &stateful_build_opts else null;
 
         // Issue #133: coin-select funding instead of sweeping the wallet. The
         // continuation output value (stateful_new_satoshis) is the only output
@@ -3542,6 +3554,11 @@ pub const RunarContract = struct {
         // mutated, so a mistake can be corrected and finalize retried.
         for (signatures) |sig_hex| {
             if (!script_utils.isHexBytes(sig_hex)) return ContractError.SignatureNotHex;
+            if (sig_hex.len == 0) continue; // what OP_CHECKSIG needs to push false under NULLFAIL
+            var sig: [73]u8 = undefined; // the longest strict DER, plus the sighash byte
+            if (sig_hex.len > 2 * sig.len) return ContractError.SignatureNotStrictDer;
+            const bytes = std.fmt.hexToBytes(&sig, sig_hex) catch return ContractError.SignatureNotHex;
+            if (!der_mod.isStrictDerSignature(bytes[0 .. bytes.len - 1])) return ContractError.SignatureNotStrictDer;
         }
         try self.checkLateArgs(prepared, late_args);
 
@@ -4395,6 +4412,7 @@ pub const RunarContract = struct {
         // the transaction this call builds, instead of the historical dummies
         // (0 / 0xfffffffe / none) that made a state field derived from them
         // diverge from the script.
+        mock_env.version = self.callTxVersion(method_name);
         mock_env.locktime = spend.locktime;
         mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
@@ -4592,6 +4610,7 @@ pub const RunarContract = struct {
         var mock_env = anf_interp.MockEnv.init(work);
         defer mock_env.deinit();
         mock_env.script_code_hex = script_code_hex;
+        mock_env.version = self.callTxVersion(method_name);
         mock_env.locktime = spend.locktime;
         mock_env.sequence = call_mod.resolveInputSequence(spend.locktime, spend.sequence);
         // D12 D2 / D25: the real spent outpoint, so an add_output's hidden
@@ -4906,6 +4925,16 @@ pub const RunarContract = struct {
         return 0x41;
     }
 
+    /// The nVersion a call to the method needs. bindingVariant "all" derives a
+    /// signature that nodes accept only above version 1 (F-0901); every other
+    /// spend stays at version 1.
+    fn callTxVersion(self: *const RunarContract, method_name: []const u8) i32 {
+        for (self.artifact.abi.methods) |m| {
+            if (m.is_public and std.mem.eql(u8, m.name, method_name)) return if (m.binding_variant_all) 2 else 1;
+        }
+        return 1;
+    }
+
     /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
     /// params of `param_type` share, or null when the artifact records none.
     /// When they do not share one: refused if a single digest cannot cover them,
@@ -5056,6 +5085,45 @@ pub const RunarContract = struct {
             return try self.adjustCodeSepOffset(idx);
         }
         return null;
+    }
+
+    /// The script the preimage param `preimage_param` of `method_name` carries: the
+    /// code part and `tail`, from after the OP_CODESEPARATOR the method checks it
+    /// at. Caller owns the result. An error when the artifact does not say which
+    /// one that is. The lookup by method index is for artifacts without
+    /// `scriptCodeParams`. It can name the wrong separator when there are more than
+    /// one per method (stateful) or one in all (stateless).
+    pub fn preimageScript(
+        self: *const RunarContract,
+        method_name: []const u8,
+        preimage_param: []const u8,
+        tail: []const u8,
+    ) ![]const u8 {
+        var index: usize = 0;
+        const method = for (self.artifact.abi.methods) |*m| {
+            if (!m.is_public) continue;
+            if (std.mem.eql(u8, m.name, method_name)) break m;
+            index += 1;
+        } else return ContractError.MethodNotFound;
+        const slot = for (method.params, 0..) |p, i| {
+            if (std.mem.eql(u8, p.name, preimage_param)) break i;
+        } else null;
+        const recorded = if (slot) |i| try self.recordedSeparator(method, "SigHashPreimage", &.{i}) else null;
+        const separator = if (recorded) |position| try self.separatorOffset(position) else legacy: {
+            var limit: usize = 1;
+            if (self.artifact.parentStateful()) {
+                limit = 0;
+                for (self.artifact.abi.methods) |m| limit += @intFromBool(m.is_public);
+            }
+            const entries = if (self.artifact.script_code_params) |p| p.len else 0;
+            if (entries > 0 or self.artifact.code_separator_indices.len > limit) return ContractError.ScriptCodeNotRecorded;
+            break :legacy try self.getCodeSepIndex(index);
+        };
+        const code = try self.getCodePartHex();
+        defer self.allocator.free(code);
+        const full = try std.mem.concat(self.allocator, u8, &.{ code, tail });
+        defer self.allocator.free(full);
+        return self.allocator.dupe(u8, try scriptAfterCodeSep(full, separator));
     }
 
     /// getCodePartHex returns the code portion of the locking script (without state).

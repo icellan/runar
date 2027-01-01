@@ -307,6 +307,54 @@ export function missingInitializerMessage(name: string): string {
 }
 
 /**
+ * F-0775: `true` or `false` read as a value in .runar.py. Python has only
+ * `True` and `False`; four tiers took the lowercase name for the literal and
+ * three left it undefined.
+ */
+export const PY_LOWERCASE_BOOL = 'true and false are not Python names: write True or False';
+
+/**
+ * F-0723: `vector<T>` in .runar.move. A script value has no dynamic length:
+ * one tier read the type as T, five as ByteString for any T, and one refused
+ * it.
+ */
+export const MOVE_NO_VECTOR = 'vector<T> is not supported in .runar.move: use ByteString for bytes or FixedArray<T, N> for an array';
+
+/**
+ * F-0717: `/*` in .runar.zig. Zig has no block comments, and an unclosed one
+ * hid the rest of the file.
+ */
+export const ZIG_BLOCK_COMMENT = 'Zig has no block comments: use // on each line';
+
+/**
+ * F-0717: a token that continues an expression at the start of a line in
+ * .runar.go. Go ends the statement at the line break, so `b := a` with `+ 1`
+ * below is not `a + 1`. The four tiers without automatic semicolons read it
+ * as one statement.
+ */
+export const GO_LINE_BREAK = 'Go ends the statement at the line break before this token: put the operator at the end of the line above';
+
+/**
+ * F-0717: two statements on one line of .runar.go without a `;` between them.
+ */
+export const GO_GLUED_STATEMENTS = 'expected \';\' or a line break between statements';
+
+/** F-0717: a `return` in .runar.go with its value on a later line. */
+export const GO_RETURN_LINE_BREAK = 'Go ends the return statement at the line break: put the value on the same line as return';
+
+/** F-0793: a `const` declaration inside a .runar.go method. */
+export const GO_LOCAL_CONST = 'const is not supported in a .runar.go method: declare the value with := or var';
+
+/** F-0038: `var ( ... )` inside a .runar.go method. */
+export const GO_VAR_GROUP = 'var ( ... ) is not supported in a .runar.go method: write one var statement per name';
+
+/** F-0717: a `,` before the closing `)` or `]` in .runar.sol. Solidity refuses it. */
+export const SOL_TRAILING_COMMA = 'a trailing comma is not allowed in .runar.sol';
+
+/** F-0793: `for (let i = ...`, `for (let int i = ...` or `for (const i = ...` in .runar.sol. */
+export const SOL_FOR_TYPE = 'declare the loop variable with its type, as in for (int i = 0; ...)';
+
+/**
  * X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
  * `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
  * null value, and mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
@@ -512,6 +560,16 @@ export function invalidEscapeSequenceMessage(escape: string): string {
 
 /** F-203: CPython's refusal of a non-ASCII character inside b'..' / b"..". */
 export const PY_BYTES_NON_ASCII = 'bytes can only contain ASCII literal characters';
+
+/**
+ * F-1450: the refusal of an unsigned integer type name on the .runar.rs and
+ * .runar.zig surfaces, or null for any other name. Every Script integer is
+ * signed and nothing checks its range, so a `u64` would accept -1.
+ */
+export function unsignedTypeMessage(name: string): string | null {
+  if (!/^u([0-9]+|size)$/.test(name)) return null;
+  return `unsigned integer type '${name}' is not supported: Script integers are signed, so a negative value would pass; use i64 or Bigint and assert the range`;
+}
 
 /** F-026: prefix of a TypeScript syntactic diagnostic surfaced on .runar.ts. */
 export const TS_SYNTAX_ERROR_PREFIX = 'TypeScript syntax error: ';

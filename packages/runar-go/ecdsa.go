@@ -113,6 +113,18 @@ func isStrictDERSignature(der []byte) bool {
 	return isCanonicalDERInteger(der[4:4+rLen]) && isCanonicalDERInteger(der[6+rLen:])
 }
 
+// isChecksigFormatOrEmpty reports whether FinalizeCall takes sigHex: an empty
+// signature (what OP_CHECKSIG needs to push false under NULLFAIL), or strict
+// DER followed by exactly one sighash-type byte. The type itself and a high S
+// are not judged.
+func isChecksigFormatOrEmpty(sigHex string) bool {
+	if sigHex == "" {
+		return true
+	}
+	sig, err := hex.DecodeString(sigHex)
+	return err == nil && isStrictDERSignature(sig[:len(sig)-1])
+}
+
 // isCanonicalDERInteger: not negative, and no superfluous leading 0x00.
 func isCanonicalDERInteger(b []byte) bool {
 	if b[0]&0x80 != 0 {

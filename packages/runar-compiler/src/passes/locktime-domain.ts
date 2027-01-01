@@ -40,8 +40,42 @@
  * its exit states) that carries a gate must also carry a pin, before or after
  * it. The --ir path re-derives the same rule from the ANF.
  *
- * Not seen (no gate, so no error): a locktime read that reaches the compare
- * through a private helper's return value.
+ * F-0459: a lower bound has many spellings that are no lower-bound COMPARE:
+ * `!(lt < H)`, `within(lt, H, x)`, `max(lt, H) === lt`, `-lt <= -H`, and
+ * `if (lt < H) { assert(false); }` all let only `lt >= H` through. So each value
+ * also carries a level (see "Levels" below) that says whether a boolean's true
+ * or false outcome relies on a large locktime, and a second, stricter-only gate
+ * (G2) is charged where such a boolean is CONSUMED with that outcome:
+ *   - `assert(e)` when e being true relies on it;
+ *   - an `if` / ternary arm the condition enters on it (a boolean ternary with
+ *     a literal arm, `&&` and `||` are values instead, whose outcome carries it,
+ *     unless the other arm may fail the script: see branchStates);
+ *   - a boolean passed to a builtin;
+ *   - a locktime read, a number derived from one or such a boolean that leaves
+ *     the analysis: stored in a property or committed in an output;
+ *   - an operation that FAILS for a small locktime (a divisor, a shift amount, any
+ *     operand of a bitwise operator, or a derived argument of any builtin not
+ *     known never to fail).
+ * An `===` with a number computed from the locktime ties the other side to it:
+ * the names and properties that side is computed from are derived too, in the
+ * whole method and the helpers it calls (`assert(lt === w); assert(w >= H)`).
+ * G2 is satisfied by a pin as above, by the same pin in a negated or local
+ * spelling (`!(lt >= 500000000n)`), and on a path that cannot complete
+ * (`assert(false)`). It only ever adds refusals: the first rule's gates and pins
+ * are untouched.
+ *
+ * Not seen (no gate, so no error):
+ *   - a locktime read by slicing the raw preimage instead of extractLocktime,
+ *     or inside `asm` bytes;
+ *   - from source only: `assert(lt === continuationAmount())` with a gate on
+ *     `continuationAmount()`. The source rule has no name to tie for that
+ *     builtin. TS, Rust, Python, Ruby, Java and Zig accept such a source. Every
+ *     `--ir` path refuses it, because there the amount is the parameter
+ *     `_newAmount`, and so does Go from source, because Go also runs the `--ir`
+ *     rule on its source path. Both refuse the equality alone too;
+ *   - the plain read as a size argument: `num2bin(x, lt)` aborts when lt is
+ *     below the byte length of x. Only numbers computed from the read are
+ *     charged there. A lock at height H would need an H-byte x.
  */
 import type { ANFBinding, ANFMethod, ANFProgram, ANFValue } from '../ir/index.js';
 import type { ContractNode, Expression, MethodNode, Statement } from '../ir/index.js';
@@ -62,7 +96,14 @@ export const LOCKTIME_THRESHOLD = 500000000n;
 /** Path-state bits: gate seen / pin seen. */
 const G = 1;
 const P = 2;
-const unpinned = (states: Iterable<number>): boolean => [...states].some((x) => (x & G) !== 0 && (x & P) === 0);
+/** F-0459: gate by polarity seen / pin in any spelling seen / path cannot complete. */
+const G2 = 4;
+const P2 = 8;
+const DEAD = 16;
+/** Tags a returned state while the two arms of an `if` are walked. */
+const RET = 32;
+const unpinned = (states: Iterable<number>): boolean =>
+  [...states].some((x) => ((x & G) !== 0 && (x & P) === 0) || ((x & G2) !== 0 && (x & (P | P2 | DEAD)) === 0));
 const orAll = (states: Set<number>, bits: number): Set<number> => new Set([...states].map((x) => x | bits));
 const compose = (a: Set<number>, b: Set<number>): Set<number> => {
   const out = new Set<number>();
@@ -91,47 +132,287 @@ function classify(op: Cmp, other: bigint | null): 'gate' | 'pin' | 'none' {
   return height ? 'pin' : 'none';
 }
 
-/** Taint level of a value: not a locktime read / a direct read / derived from one by arithmetic. */
+// ---------------------------------------------------------------------------
+// Levels (F-0459): what a value says about the locktime, as a bit set
+// ---------------------------------------------------------------------------
+/** No locktime read. */
 const NONE = 0;
+/** The read itself. */
 const DIRECT = 1;
-const DERIVED = 2;
+/** Derived from it: can grow / can shrink as the locktime grows. */
+const INC = 2;
+const DEC = 4;
+/** Derived so that even an EQUALITY on it can encode an order test (`lt / H === 1n`, `max(lt, H) === lt`). */
+const OPQ = 8;
+/** A boolean whose TRUE / FALSE outcome relies on a large locktime. */
+const BT = 16;
+const BF = 32;
+/** A boolean whose TRUE / FALSE outcome pins the locktime domain. */
+const PT = 64;
+const PF = 128;
+const ANY = INC | DEC | OPQ;
+const BOOL = BT | BF | PT | PF;
+/** A name whose bindings are not solved yet (solveLevels only). */
+const BOT = -1;
+
+/** The value as a number operand: a direct read grows with itself; a boolean is opaque. */
+const num = (lv: number): number =>
+  (lv & BOOL) !== 0 ? ANY : ((lv & DIRECT) !== 0 ? INC : 0) | (lv & ANY);
+const flipDir = (lv: number): number =>
+  (lv & OPQ) | ((lv & INC) !== 0 ? DEC : 0) | ((lv & DEC) !== 0 ? INC : 0);
+/** The value as a boolean: an opaque one may be an order test either way round. */
+const asBool = (lv: number): number => (lv & BOOL) | ((lv & OPQ) !== 0 ? BT | BF : 0);
+const notBits = (lv: number): number => {
+  const b = asBool(lv);
+  return ((b & BT) !== 0 ? BF : 0) | ((b & BF) !== 0 ? BT : 0) | ((b & PT) !== 0 ? PF : 0) | ((b & PF) !== 0 ? PT : 0);
+};
+/** A derived number (not the read itself): the operand of a failing operation. */
+const derived = (lv: number): boolean => lv > 0 && lv !== DIRECT;
+/** A number or byte string that carries the locktime (a boolean carries only BOOL bits). */
+const carries = (lv: number): boolean => lv > 0 && (lv & (DIRECT | ANY)) !== 0;
+/** A value the analysis may not lose sight of: it carries the locktime, or a boolean hazard. */
+const escapes = (lv: number): boolean => lv > 0 && (lv & (DIRECT | ANY | BT | BF)) !== 0;
+
+/** Level of a name with several bindings (or a helper with several returns). */
+function joinLevels(levels: number[]): number {
+  if (levels.length === 1) return levels[0]!;
+  const seen = levels.filter((l) => l !== BOT);
+  if (seen.length === 0) return levels.length === 0 ? NONE : BOT;
+  if (seen.every((l) => l === DIRECT)) return DIRECT;
+  // Pins do not survive a join: two bindings may pin different domains.
+  return seen.reduce((a, l) => a | ((l & DIRECT) !== 0 ? INC : 0) | (l & (ANY | BT | BF)), 0);
+}
+
+/** Least solution of the names' levels from their bindings, order-blind. */
+function solveLevels<B>(binds: Array<[string, B]>, level: (b: B, env: Map<string, number>) => number): Map<string, number> {
+  const of = new Map<string, B[]>();
+  for (const [n, b] of binds) {
+    const list = of.get(n);
+    if (list) list.push(b);
+    else of.set(n, [b]);
+  }
+  const env = new Map<string, number>([...of.keys()].map((n) => [n, BOT]));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [n, bs] of of) {
+      const lv = joinLevels(bs.map((b) => level(b, env)));
+      if (lv !== env.get(n)) {
+        env.set(n, lv);
+        changed = true;
+      }
+    }
+  }
+  // A name bound only to itself has no value: fail closed.
+  for (const [n, lv] of env) if (lv === BOT) env.set(n, ANY);
+  return env;
+}
+
+type Lit = bigint | boolean | null;
+const NEGATE: Record<Cmp, Cmp> = { '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
+
+/** Boolean bits of `l <op> r`; lowerIsGate: count what the G rule already charges at the compare. */
+function orderBits(op: Cmp, l: number, r: number, ll: Lit, rl: Lit, lowerIsGate: boolean): number {
+  const side = (lv: number, o: Cmp, other: Lit): number => {
+    const lower = o === '>=' || o === '>';
+    if (lv === NONE) return 0;
+    if (lv === DIRECT) {
+      const lit = typeof other === 'bigint' ? other : null;
+      const t = classify(o, lit);
+      const f = classify(NEGATE[o], lit);
+      return (
+        (t === 'gate' && lowerIsGate ? BT : 0) | (t === 'pin' ? PT : 0) | (f === 'gate' ? BF : 0) | (f === 'pin' ? PF : 0)
+      );
+    }
+    const n = num(lv);
+    if (lower) return (lowerIsGate ? BT : 0) | ((n & DEC) !== 0 ? BF : 0);
+    return ((n & DEC) !== 0 ? BT : 0) | ((n & INC) !== 0 ? BF : 0);
+  };
+  return side(l, op, rl) | side(r, FLIP[op], ll);
+}
+
 /** Binary / unary operators whose result derives from their operands (compares and logic do not). */
 const PROPAGATE = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>']);
 const PROPAGATE_UNARY = new Set(['-', '~']);
 
+/** Level of `c ? t : e`; a literal arm makes it a boolean value of c (`&&` / `||` are two such shapes). */
+function ternaryLevel(c: number, t: number, e: number, tl: Lit, el: Lit): number {
+  if (c === BOT || t === BOT || e === BOT) return BOT;
+  const arms = ((t | e) & BOOL) !== 0 ? ((t | e) & (INC | DEC | OPQ)) : num(t) | num(e);
+  const b = asBool(c);
+  let out = arms | ((t | e) & (BT | BF));
+  if (typeof tl !== 'boolean' && typeof el !== 'boolean') return out;
+  const on = (bit: number): boolean => (b & bit) !== 0;
+  if (tl !== false && el !== true && on(BT)) out |= BT;
+  if (el !== false && tl !== true && on(BF)) out |= BT;
+  if (tl !== true && el !== false && on(BT)) out |= BF;
+  if (el !== true && tl !== false && on(BF)) out |= BF;
+  // A pin needs the outcome to have ONE way: two ways may pin two domains.
+  if (el === false && tl !== false && (on(PT) || (t & PT) !== 0)) out = (out | PT) & ~BT;
+  if (tl === false && el !== false && (on(PF) || (e & PT) !== 0)) out = (out | PT) & ~BT;
+  if (el === true && tl !== true && (on(PT) || (t & PF) !== 0)) out = (out | PF) & ~BF;
+  if (tl === true && el !== true && (on(PF) || (e & PF) !== 0)) out = (out | PF) & ~BF;
+  return out;
+}
+
+/** Level of a binary operation from its operands' levels and literal values. */
+function binaryLevel(op: string, l: number, r: number, ll: Lit, rl: Lit): number {
+  if (l === BOT || r === BOT) return BOT;
+  if (op === '&&') return ternaryLevel(l, r, NONE, rl, false);
+  if (op === '||') return ternaryLevel(l, NONE, r, true, rl);
+  if (l === NONE && r === NONE) return NONE;
+  if (isCmp(op)) return orderBits(op, l, r, ll, rl, false);
+  if (op === '===' || op === '!==') {
+    const same = op === '===';
+    if (typeof rl === 'boolean') return rl === same ? asBool(l) : notBits(l);
+    if (typeof ll === 'boolean') return ll === same ? asBool(r) : notBits(r);
+    return ((l | r) & (OPQ | BT | BF)) !== 0 ? BT | BF : 0;
+  }
+  const positive = (x: Lit): boolean => typeof x === 'bigint' && x > 0n;
+  switch (op) {
+    case '+':
+      return num(l) | num(r);
+    case '-':
+      return num(l) | flipDir(num(r));
+    case '*':
+      return positive(rl) ? num(l) : positive(ll) ? num(r) : ANY;
+    case '/':
+      return positive(rl) ? num(l) | OPQ : ANY;
+    default:
+      return PROPAGATE.has(op) ? ANY : NONE;
+  }
+}
+
+function unaryLevel(op: string, lv: number): number {
+  if (lv === BOT || lv === NONE) return lv;
+  return op === '!' ? notBits(lv) : op === '-' ? flipDir(num(lv)) : PROPAGATE_UNARY.has(op) ? ANY : NONE;
+}
+
+/** Hashes and signature checks: an equality on the result is an equality on the argument, whatever it encodes. */
+const HASH_BUILTINS = new Set([
+  'sha256', 'ripemd160', 'hash160', 'hash256', 'sha256Compress', 'sha256Finalize', 'blake3Compress', 'blake3Hash',
+  'checkSig', 'checkMultiSig',
+]);
+/** Builtins whose result is a boolean. */
+function returnsBoolean(name: string): boolean {
+  return /^(within|bool|checkSig|checkMultiSig|checkPreimage|verify.*|.*OnCurve)$/.test(name);
+}
 /**
- * Taint of a set of names from their bindings, deterministic and
- * order-blind. `tainted(b, T)`: binding b yields a locktime-derived value when
- * the names in T are tainted; `direct(b, D)`: binding b is a direct read when
- * the names in D are. Least fixpoint for the tainted set, then greatest
- * fixpoint (within it) for the names all of whose bindings are direct reads.
+ * Encodings: exact for the read itself. An encoding of a DERIVED number is
+ * opaque: `bin2num(cat(num2bin(x, 4n), toByteString('00'))) === x` is `x >= 0`.
  */
-function solveTaint<B>(
-  binds: Array<[string, B]>,
-  tainted: (b: B, t: Set<string>) => boolean,
-  direct: (b: B, d: Set<string>) => boolean,
-): Map<string, number> {
-  const t = new Set<string>();
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const [name, b] of binds) {
-      if (!t.has(name) && tainted(b, t)) {
-        t.add(name);
-        changed = true;
-      }
-    }
+const ENCODE_BUILTINS = new Set([
+  'num2bin', 'bin2num', 'int2str', 'pack', 'unpack', 'cat', 'reverseBytes', 'toByteString',
+]);
+
+/** Level of a builtin call. */
+function builtinLevel(name: string, args: number[], lits: Lit[]): number {
+  if (args.includes(BOT)) return BOT;
+  if (args.every((a) => a === NONE)) return NONE;
+  if (name === 'within' && args.length === 3) {
+    // within(x, lo, hi) is x >= lo && x < hi.
+    const bits = orderBits('>=', args[0]!, args[1]!, lits[0]!, lits[1]!, true) |
+      orderBits('<', args[0]!, args[2]!, lits[0]!, lits[2]!, true);
+    return INC | DEC | (bits & (BF | PT)) | ((bits & PT) === 0 ? bits & BT : 0);
   }
-  const d = new Set(t);
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const [name, b] of binds) {
-      if (d.has(name) && !direct(b, d)) {
-        d.delete(name);
-        changed = true;
-      }
-    }
-  }
-  return new Map([...t].map((n) => [n, d.has(n) ? DIRECT : DERIVED]));
+  const opaque = args.some((a) => (a & (OPQ | BOOL)) !== 0);
+  if (name === 'bool') return INC | DEC | (opaque ? BT | BF : 0);
+  if (name === 'min' || name === 'max') return args.reduce((a, l) => a | num(l), OPQ);
+  if (HASH_BUILTINS.has(name) || name.startsWith('verify')) return INC | DEC | (opaque ? OPQ : 0);
+  return ENCODE_BUILTINS.has(name) ? INC | DEC | (args.some(derived) ? OPQ : 0) : ANY;
+}
+
+/** Builtins that cannot fail the script, whatever their arguments (audited; every other one may). */
+const SAFE_BUILTINS = new Set([
+  'sha256', 'ripemd160', 'hash160', 'hash256', 'len', 'cat', 'pack', 'unpack', 'bin2num', 'toByteString',
+  'abs', 'min', 'max', 'within', 'sign', 'bool',
+]);
+const neverFails = (name: string): boolean => SAFE_BUILTINS.has(name);
+/** Builtins that fail only when this argument is zero. */
+const FAILS_ZERO: Record<string, number> = { safediv: 1, safemod: 1, divmod: 1, mulDiv: 2, ecModReduce: 1 };
+
+/** Does this builtin call consume a boolean hazard, or may it fail for a small locktime? */
+function callConsumes(name: string, args: number[]): boolean {
+  if (args.some((a) => (a & (BT | BF)) !== 0)) return true;
+  if (Object.hasOwn(FAILS_ZERO, name)) return ((args[FAILS_ZERO[name]!] ?? NONE) & OPQ) !== 0;
+  return !neverFails(name) && args.some(derived);
+}
+/**
+ * Operators on the BYTES of a value. OP_AND / OP_OR / OP_XOR abort when their
+ * operands differ in length, and the length of a number is its magnitude.
+ * OP_LSHIFT / OP_RSHIFT / OP_INVERT abort by themselves only on a negative
+ * count, but all of them can leave a number that is not minimally encoded,
+ * which aborts the next numeric opcode where minimal encoding is enforced.
+ */
+const BYTE_OPS = new Set(['&', '|', '^', '<<', '>>', '~']);
+/** Operators that take booleans and answer with their truth value. */
+const LOGIC_OPS = new Set(['===', '!==', '&&', '||', '!']);
+/** A boolean with an outcome that relies on a large locktime. */
+const hazard = (lv: number): boolean => lv > 0 && (lv & (BT | BF)) !== 0;
+/**
+ * Does this operator fail for a small locktime (zero divisor, or a BYTE_OPS
+ * operand)? One that computes with a boolean hazard (only --ir can: `b & 0`,
+ * `1 / !b`) is read as one that does.
+ */
+const opFails = (op: string, l: number, r: number): boolean =>
+  (!LOGIC_OPS.has(op) && (hazard(l) || hazard(r))) ||
+  (op === '/' || op === '%' ? (r & OPQ) !== 0 : BYTE_OPS.has(op) && (carries(l) || (op === '<<' || op === '>>' ? derived(r) : carries(r))));
+/**
+ * May this operator fail at all, given its right operand's literal?
+ * A byte operator anywhere in the contract can leave a number that is not
+ * minimally encoded, in a local, a property, a helper's parameter or return
+ * value, and the next numeric opcode aborts on it. Where it flows is not
+ * followed: in such a contract every operator and builtin counts as able to fail.
+ */
+const opMayFail = (op: string, rl: Lit, byteOps: boolean): boolean =>
+  byteOps || (op === '/' || op === '%' ? typeof rl !== 'bigint' || rl <= 0n : BYTE_OPS.has(op));
+/** Output intrinsics: what they are given leaves the analysis. */
+const OUTPUTS = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
+
+/** States after `assert(v)`. */
+function assertStates(s: Set<number>, lv: number, lit: Lit): Set<number> {
+  if (lit === false) return orAll(s, DEAD);
+  const b = asBool(lv);
+  return orAll(s, ((b & BT) !== 0 ? G2 : 0) | ((b & PT) !== 0 ? P2 : 0));
+}
+
+/** What the walk needs to know about one arm of an `if` / ternary / `&&` / `||`. */
+interface Arm {
+  /** The boolean literal the arm is, or null. */
+  lit: Lit;
+  /** It may fail the script, or has an effect. */
+  active: boolean;
+  /** It has an effect (or calls a private helper, which may). */
+  effect: boolean;
+}
+
+/**
+ * States through `if (c) then else alt`. An arm is charged when the condition
+ * enters it on a large locktime, unless the whole is a boolean VALUE of the
+ * condition (one arm a literal), which carries the outcome itself. Such an arm
+ * is charged all the same when it has an effect, or when the OTHER arm may fail
+ * the script: completing through this one then says something the value does not
+ * (`x = lt < H && 1n / t === 1n; assert(x || y)`, t = 0). Not when it is the
+ * literal `false` of a value an assert requires (`must`): that path fails too.
+ * An arm that cannot complete asserts the other outcome.
+ */
+function branchStates(
+  s: Set<number>,
+  cond: number,
+  must: boolean,
+  arms: [Arm, Arm],
+  then: (s: Set<number>) => Set<number>,
+  alt: (s: Set<number>) => Set<number>,
+): [Set<number>, Set<number>] {
+  const c = asBool(cond);
+  const value = typeof arms[0].lit === 'boolean' || typeof arms[1].lit === 'boolean';
+  const charged = (arm: Arm, other: Arm): boolean =>
+    !value || arm.effect || (other.active && !(must && arm.lit === false));
+  const dead = (x: Set<number>): boolean => [...x].every((y) => (y & DEAD) !== 0);
+  let t = then((c & BT) !== 0 && charged(arms[0], arms[1]) ? orAll(s, G2) : s);
+  let e = alt((c & BF) !== 0 && charged(arms[1], arms[0]) ? orAll(s, G2) : s);
+  if (dead(t) && (c & PF) !== 0) e = orAll(e, P2);
+  else if (dead(e) && (c & PT) !== 0) t = orAll(t, P2);
+  return [t, e];
 }
 
 /**
@@ -150,7 +431,7 @@ function classifyCompare<T>(
   if (!isCmp(op)) return 'none';
   const side = (lv: number, o: Cmp, other: T): 'gate' | 'pin' | 'none' => {
     if (lv === DIRECT) return classify(o, literal(other));
-    if (lv === DERIVED) return o === '>=' || o === '>' ? 'gate' : 'none';
+    if (lv !== NONE) return o === '>=' || o === '>' ? 'gate' : 'none';
     return 'none';
   };
   const a = side(level(left), op, right);
@@ -241,7 +522,29 @@ export function contractReadsLocktime(contract: ContractNode): boolean {
 
 /** D26 (source path): true iff some path through public `method` carries an unpinned gate. */
 export function hasUnpinnedLocktimeGate(contract: ContractNode, method: MethodNode): boolean {
-  return unpinned(new SourceGates(contract).exits(method, new Map()));
+  return new SourceGates(contract).unpinned(method);
+}
+
+/** One method walked with given parameter levels (F-0459: and the names an equality ties to the locktime). */
+interface SourceAnalysis {
+  body: Statement[];
+  /** Levels of its locals and parameters. */
+  locals: Map<string, number>;
+  /** Parameters (by position) an equality in it ties to a locktime-derived value. */
+  tied: Set<number>;
+}
+
+/** Is there a BYTE_OPS operator anywhere in this source AST? */
+function hasByteOp(root: unknown): boolean {
+  const work: unknown[] = [root];
+  while (work.length > 0) {
+    const x = work.pop();
+    if (typeof x !== 'object' || x === null) continue;
+    const e = x as Expression;
+    if ((e.kind === 'binary_expr' || e.kind === 'unary_expr') && BYTE_OPS.has(e.op)) return true;
+    work.push(...Object.values(x));
+  }
+  return false;
 }
 
 class SourceGates {
@@ -255,52 +558,177 @@ class SourceGates {
   /** F-0178 round 2: the contract's property names (see `scopedBody`). */
   private readonly props: ReadonlySet<string>;
 
+  /** F-0459: does the contract use a byte operator (see `opMayFail`)? */
+  private readonly byteOps: boolean;
+
   constructor(contract: ContractNode) {
     for (const m of contract.methods) if (m.visibility === 'private') this.privates.set(m.name, m);
+    this.byteOps = contract.methods.some((m) => hasByteOp(m.body));
     this.props = new Set(contract.properties.map((p) => p.name));
   }
 
-  /** Helper return levels, by helper name and argument levels. */
-  private readonly returnLevels = new Map<string, number>();
-  private readonly returnInProgress = new Set<string>();
-
   /**
-   * Level of a private helper's return value: DIRECT when every `return`
-   * expression is a direct read, DERIVED when some is tainted, else NONE (the
-   * rule a local with several bindings follows). A call cycle contributes NONE.
+   * F-0459: properties an equality ties to a locktime-derived value, in the
+   * public method being checked or a helper it calls. Grows while that method
+   * is walked; the walk repeats until it does not.
    */
-  private helperReturn: HelperReturnLevel = (name, argLevels) => {
-    const m = this.privates.get(name);
-    if (!m) return undefined;
+  private readonly tiedProps = new Set<string>();
+
+  /** True iff some path through public `method` carries an unpinned gate. */
+  unpinned(method: MethodNode): boolean {
+    this.tiedProps.clear();
+    for (;;) {
+      this.analyses.clear();
+      this.helperExits.clear();
+      this.returnsReached.clear();
+      const before = this.tiedProps.size;
+      const ex = this.exits(method, new Map());
+      if (this.tiedProps.size === before) return unpinned(ex);
+    }
+  }
+
+  /** Analyses, by method name and argument levels; undefined while in progress. */
+  private readonly analyses = new Map<string, SourceAnalysis | undefined>();
+
+  private static helperParams(m: MethodNode, argLevels: number[]): { params: Map<string, number>; key: string } {
     const params = new Map<string, number>();
     m.params.forEach((p, i) => {
       const lv = argLevels[i] ?? NONE;
       if (lv !== NONE) params.set(p.name, lv);
     });
-    const key = `${m.name}|${m.params.map((p) => params.get(p.name) ?? NONE).join(',')}`;
-    const cached = this.returnLevels.get(key);
-    if (cached !== undefined) return cached;
-    if (this.returnInProgress.has(key)) return NONE;
-    this.returnInProgress.add(key);
+    return { params, key: `${m.name}|${m.params.map((p) => params.get(p.name) ?? NONE).join(',')}` };
+  }
+
+  /** The analysis of `m`; undefined inside a call cycle (the validator refuses those). */
+  private analyse(m: MethodNode, params: Map<string, number>, key: string): SourceAnalysis | undefined {
+    if (this.analyses.has(key)) return this.analyses.get(key);
+    this.analyses.set(key, undefined);
     const body = scopedBody(m, this.props);
-    const locals = collectLocktimeLocals(body, seedParams(m, params), this.helperReturn);
-    const levels = returnExpressions(body).map((r) => exprLevel(r, locals, this.helperReturn));
-    this.returnInProgress.delete(key);
-    const lv = levels.every((l) => l === NONE) ? NONE : levels.every((l) => l === DIRECT) ? DIRECT : DERIVED;
-    this.returnLevels.set(key, lv);
-    return lv;
+    const binds = localBindings(body);
+    const names = new Map<string, Expression[]>(m.params.map((p) => [p.name, []]));
+    for (const [n, e] of binds) names.set(n, [...(names.get(n) ?? []), e]);
+    const ties = new Set<string>();
+    for (;;) {
+      const locals = solveLevels<Expression | number>(
+        [...seedParams(m, params), ...[...ties].map((n): [string, number] => [n, INC | DEC]), ...binds],
+        (b, env) => (typeof b === 'number' ? b : this.levelIn(b, env)),
+      );
+      const before = this.tiedProps.size;
+      const reached = this.reach(names, this.equated(body, locals));
+      const fresh = m.params.filter((p) => reached.has(p.name) && locals.get(p.name) === NONE);
+      for (const p of fresh) ties.add(p.name);
+      if (fresh.length === 0 && this.tiedProps.size === before) {
+        const tied = new Set(m.params.flatMap((p, i) => (reached.has(p.name) ? [i] : [])));
+        const out = { body, locals, tied };
+        this.analyses.set(key, out);
+        return out;
+      }
+    }
+  }
+
+  /**
+   * F-0459: what the body equates with a locktime-derived value: both sides of
+   * an `===` / `!==`, the argument of `bool()` (a compare with zero), what it
+   * passes to a helper that does so, and what it stores in a property so tied.
+   */
+  private equated(body: Statement[], locals: Map<string, number>): Expression[] {
+    const level = (e: Expression): number => this.levelIn(e, locals);
+    const out: Expression[] = [];
+    const work: unknown[] = [body];
+    while (work.length > 0) {
+      const x = work.pop();
+      if (typeof x !== 'object' || x === null) continue;
+      if (Array.isArray(x)) {
+        work.push(...x);
+        continue;
+      }
+      const e = x as Expression | Statement;
+      if (e.kind === 'binary_expr' && (e.op === '===' || e.op === '!==')) {
+        const literal = e.left.kind === 'bool_literal' || e.right.kind === 'bool_literal';
+        if (!literal && (carries(level(e.left)) || carries(level(e.right)))) out.push(e.left, e.right);
+      } else if (e.kind === 'call_expr') {
+        const helper = this.privates.get(helperCallName(e) ?? '');
+        if (helper) {
+          const { params, key } = SourceGates.helperParams(helper, e.args.map(level));
+          for (const i of this.analyse(helper, params, key)?.tied ?? []) if (e.args[i]) out.push(e.args[i]!);
+        } else if (isCallTo(e, 'bool') && e.args[0] && carries(level(e.args[0]))) out.push(e.args[0]);
+      } else if (e.kind === 'assignment' && e.target.kind === 'property_access' && this.tiedProps.has(e.target.property)) {
+        out.push(e.value);
+      }
+      work.push(...Object.values(e));
+    }
+    return out;
+  }
+
+  /** Every parameter the expressions are computed from, through locals; adds the properties to `tiedProps`. */
+  private reach(names: Map<string, Expression[]>, roots: Expression[]): Set<string> {
+    const seen = new Set<string>();
+    const work: unknown[] = [...roots];
+    while (work.length > 0) {
+      const x = work.pop();
+      if (typeof x !== 'object' || x === null) continue;
+      if (Array.isArray(x)) {
+        work.push(...x);
+        continue;
+      }
+      const e = x as Expression;
+      if (e.kind === 'identifier') {
+        if (seen.has(e.name)) continue;
+        seen.add(e.name);
+        const binds = names.get(e.name);
+        if (binds) work.push(...binds);
+        else if (this.props.has(e.name)) this.tiedProps.add(e.name);
+      } else if (e.kind === 'property_access') this.tiedProps.add(e.property);
+      else if (e.kind === 'call_expr') {
+        // The read itself is no name.
+        if (isCallTo(e, 'extractLocktime')) continue;
+        const helper = this.privates.get(helperCallName(e) ?? '');
+        if (helper) this.reachReturn(helper);
+        work.push(...e.args);
+      } else work.push(...Object.values(e));
+    }
+    return seen;
+  }
+
+  /** Ties the properties a helper's return value is computed from. */
+  private reachReturn(m: MethodNode): void {
+    const key = `return ${m.name}`;
+    if (this.returnsReached.has(key)) return;
+    this.returnsReached.add(key);
+    const body = scopedBody(m, this.props);
+    const names = new Map<string, Expression[]>(m.params.map((p) => [p.name, []]));
+    for (const [n, e] of localBindings(body)) names.set(n, [...(names.get(n) ?? []), e]);
+    this.reach(names, returnExpressions(body));
+  }
+  private readonly returnsReached = new Set<string>();
+
+  /**
+   * Level of a private helper's return value: its `return` expressions joined
+   * (the rule a local with several bindings follows). A call cycle
+   * contributes NONE.
+   */
+  private helperReturn: HelperReturnLevel = (name, argLevels) => {
+    const m = this.privates.get(name);
+    if (!m) return undefined;
+    const { params, key } = SourceGates.helperParams(m, argLevels);
+    const a = this.analyse(m, params, key);
+    return a ? joinLevels(returnExpressions(a.body).map((r) => this.levelIn(r, a.locals))) : NONE;
   };
 
-  exits(method: MethodNode, params: Map<string, number>): Set<number> {
+  exits(method: MethodNode, params: Map<string, number>, key = `public ${method.name}`): Set<number> {
+    const a = this.analyse(method, params, key);
+    if (!a) return new Set([0]);
     const saved = this.locals;
-    const body = scopedBody(method, this.props);
-    this.locals = collectLocktimeLocals(body, seedParams(method, params), this.helperReturn);
-    const { live, returned } = this.stmts(body, new Set([0]));
+    this.locals = a.locals;
+    const { live, returned } = this.stmts(a.body, new Set([0]));
     this.locals = saved;
     return new Set([...live, ...returned]);
   }
 
-  private level = (e: Expression): number => exprLevel(e, this.locals, this.helperReturn);
+  private levelIn = (e: Expression, names: Map<string, number>): number =>
+    exprLevel(e, names, this.helperReturn, this.tiedProps);
+
+  private level = (e: Expression): number => this.levelIn(e, this.locals);
 
   private compare(e: Expression): 'gate' | 'pin' | 'none' {
     if (e.kind !== 'binary_expr') return 'none';
@@ -328,8 +756,12 @@ class SourceGates {
   private stmt(st: Statement, states: Set<number>): { live: Set<number>; returned: Set<number> } {
     const none = new Set<number>();
     switch (st.kind) {
-      case 'assignment':
-        return { live: this.expr(st.value, this.expr(st.target, states)), returned: none };
+      case 'assignment': {
+        const s = this.expr(st.value, this.expr(st.target, states));
+        // F-0459: a value stored in a property leaves the analysis.
+        const out = st.target.kind !== 'identifier' && escapes(this.level(st.value));
+        return { live: out ? orAll(s, G2) : s, returned: none };
+      }
       case 'expression_statement':
         return { live: this.expr(st.expression, states), returned: none };
       case 'variable_decl':
@@ -338,13 +770,24 @@ class SourceGates {
         return { live: none, returned: st.value ? this.expr(st.value, states) : states };
       case 'if_statement': {
         const c = this.expr(st.condition, states);
-        const t = this.stmts(st.then, c);
-        const e = st.else ? this.stmts(st.else, c) : { live: c, returned: none };
-        return { live: new Set([...t.live, ...e.live]), returned: new Set([...t.returned, ...e.returned]) };
+        // One set per arm for the walk: a returned state is tagged RET.
+        const arm = (body: Statement[]) => (s: Set<number>): Set<number> => {
+          const r = this.stmts(body, s);
+          return new Set([...r.live, ...[...r.returned].map((x) => x | RET)]);
+        };
+        const branch: Arm = { lit: null, active: true, effect: true };
+        const out = new Set(
+          branchStates(c, this.level(st.condition), false, [branch, branch], arm(st.then), arm(st.else ?? [])).flatMap((x) => [...x]),
+        );
+        return {
+          live: new Set([...out].filter((x) => (x & RET) === 0)),
+          returned: new Set([...out].filter((x) => (x & RET) !== 0).map((x) => x & ~RET)),
+        };
       }
       case 'for_statement': {
         const init = this.stmt(st.init, states);
-        const c = this.expr(st.condition, init.live);
+        const c0 = this.expr(st.condition, init.live);
+        const c = (asBool(this.level(st.condition)) & (BT | BF)) !== 0 ? orAll(c0, G2) : c0;
         const body = this.stmts(st.body, c);
         const upd = this.stmt(st.update, body.live);
         return {
@@ -357,43 +800,72 @@ class SourceGates {
     }
   }
 
-  private expr(e: Expression, states: Set<number>): Set<number> {
+  /** `must`: an assert requires `e` to be true (F-0459). */
+  private expr(e: Expression, states: Set<number>, must = false): Set<number> {
     switch (e.kind) {
       case 'call_expr': {
         let s = states;
         if (e.callee.kind !== 'identifier') s = this.expr(e.callee, s);
-        for (const a of e.args) s = this.expr(a, s);
-        if (isCallTo(e, 'assert') && e.args[0] !== undefined && this.assertedPin(e.args[0])) return orAll(s, P);
+        for (const a of e.args) s = this.expr(a, s, isCallTo(e, 'assert'));
+        if ((isCallTo(e, 'assert') || isCallTo(e, 'exit')) && e.args[0] !== undefined) {
+          s = assertStates(s, this.level(e.args[0]), sourceLiteral(e.args[0]));
+          return isCallTo(e, 'assert') && this.assertedPin(e.args[0]) ? orAll(s, P) : s;
+        }
         // A bare `h(...)` resolves to the private method first, as the ANF
         // lowerer resolves it (F-0175): it is how the Solidity, Move, Java, Go,
         // Rust, Python and Zig surfaces spell a helper call.
         const helper = this.privates.get(helperCallName(e) ?? '');
-        return helper ? compose(s, this.helper(helper, e.args.map(this.level))) : s;
+        const levels = e.args.map(this.level);
+        // F-0459: a value committed in an output leaves the analysis.
+        if (e.callee.kind !== 'identifier' && OUTPUTS.has(helperCallName(e) ?? '')) {
+          return levels.some(escapes) ? orAll(s, G2) : s;
+        }
+        if (helper) return compose(s, this.helper(helper, levels));
+        return callConsumes(e.callee.kind === 'identifier' ? e.callee.name : '', levels) ? orAll(s, G2) : s;
       }
       case 'binary_expr': {
         // The right operand of && / || runs on some paths only: union the
         // paths that skip it with the paths through it, as the ternary case
         // does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+        // F-0459: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
         if (e.op === '&&' || e.op === '||') {
-          const l = this.expr(e.left, states);
-          return new Set([...l, ...this.expr(e.right, l)]);
+          const and = e.op === '&&';
+          const l = this.expr(e.left, states, must && and);
+          const skip: Arm = { lit: !and, active: false, effect: false };
+          const right = (s: Set<number>): Set<number> => this.expr(e.right, s, must);
+          const same = (s: Set<number>): Set<number> => s;
+          const [t, a] = branchStates(
+            l, this.level(e.left), must, and ? [this.arm(e.right), skip] : [skip, this.arm(e.right)], and ? right : same, and ? same : right,
+          );
+          return new Set([...t, ...a]);
         }
         const s = this.expr(e.right, this.expr(e.left, states));
+        if (opFails(e.op, this.level(e.left), this.level(e.right))) return orAll(s, G2);
         return this.compare(e) === 'gate' ? orAll(s, G) : s;
       }
-      case 'unary_expr':
-        return this.expr(e.operand, states);
-      case 'ternary_expr': {
-        const c = this.expr(e.condition, states);
-        return new Set([...this.expr(e.consequent, c), ...this.expr(e.alternate, c)]);
+      case 'unary_expr': {
+        const s = this.expr(e.operand, states);
+        return opFails(e.op, this.level(e.operand), NONE) ? orAll(s, G2) : s;
       }
-      case 'index_access':
-        return this.expr(e.index, this.expr(e.object, states));
+      case 'ternary_expr': {
+        const c = this.expr(e.condition, states, must && sourceLiteral(e.alternate) === false);
+        const [t, a] = branchStates(
+          c, this.level(e.condition), must, [this.arm(e.consequent), this.arm(e.alternate)],
+          (s) => this.expr(e.consequent, s, must), (s) => this.expr(e.alternate, s, must),
+        );
+        return new Set([...t, ...a]);
+      }
+      case 'index_access': {
+        const s = this.expr(e.index, this.expr(e.object, states));
+        return derived(this.level(e.index)) ? orAll(s, G2) : s;
+      }
       case 'member_expr':
         return this.expr(e.object, states);
       case 'increment_expr':
-      case 'decrement_expr':
-        return this.expr(e.operand, states);
+      case 'decrement_expr': {
+        const s = this.expr(e.operand, states);
+        return e.operand.kind !== 'identifier' && escapes(this.level(e.operand)) ? orAll(s, G2) : s;
+      }
       case 'array_literal': {
         let s = states;
         for (const el of e.elements) s = this.expr(el, s);
@@ -404,19 +876,41 @@ class SourceGates {
     }
   }
 
+  /** F-0459: what `e` is as one arm of a boolean value (see branchStates). */
+  private arm(e: Expression): Arm {
+    const arm: Arm = { lit: sourceLiteral(e), active: false, effect: false };
+    const work: unknown[] = [e];
+    while (work.length > 0) {
+      const v = work.pop();
+      if (typeof v !== 'object' || v === null) continue;
+      if (Array.isArray(v)) {
+        work.push(...v);
+        continue;
+      }
+      const x = v as Expression;
+      if (x.kind === 'call_expr') {
+        if (this.privates.has(helperCallName(x) ?? '')) arm.active = arm.effect = true;
+        else if (x.callee.kind !== 'identifier' || this.byteOps || !neverFails(x.callee.name)) arm.active = true;
+      } else if (x.kind === 'binary_expr') {
+        if (opMayFail(x.op, sourceLiteral(x.right), this.byteOps && x.op !== '&&' && x.op !== '||')) arm.active = true;
+      } else if (x.kind === 'unary_expr') {
+        if (opMayFail(x.op, null, this.byteOps)) arm.active = true;
+      } else if (x.kind === 'index_access') {
+        if (x.index.kind !== 'bigint_literal') arm.active = true;
+      } else if (x.kind === 'increment_expr' || x.kind === 'decrement_expr') arm.active = arm.effect = true;
+      work.push(...Object.values(x));
+    }
+    return arm;
+  }
+
   private helper(m: MethodNode, argLevels: number[]): Set<number> {
-    const params = new Map<string, number>();
-    m.params.forEach((p, i) => {
-      const lv = argLevels[i] ?? NONE;
-      if (lv !== NONE) params.set(p.name, lv);
-    });
-    const key = `${m.name}|${m.params.map((p) => params.get(p.name) ?? NONE).join(',')}`;
+    const { params, key } = SourceGates.helperParams(m, argLevels);
     const cached = this.helperExits.get(key);
     if (cached) return cached;
     // Recursion is refused by the validator; a cycle contributes nothing.
     if (this.inProgress.has(m.name)) return new Set([0]);
     this.inProgress.add(m.name);
-    const ex = this.exits(m, params);
+    const ex = this.exits(m, params, key);
     this.inProgress.delete(m.name);
     this.helperExits.set(key, ex);
     return ex;
@@ -429,24 +923,38 @@ class SourceGates {
  */
 type HelperReturnLevel = (name: string, argLevels: number[]) => number | undefined;
 
-/** Taint level of a source expression, given the taint of the names in scope. */
-function exprLevel(e: Expression, names: Map<string, number>, helperReturn?: HelperReturnLevel): number {
+const sourceLiteral = (e: Expression): Lit =>
+  e.kind === 'bigint_literal' || e.kind === 'bool_literal' ? e.value : null;
+
+/** Level of a source expression, given the levels of the names in scope. Each operand is read once (#326). */
+function exprLevel(
+  e: Expression,
+  names: Map<string, number>,
+  helperReturn: HelperReturnLevel,
+  tiedProps: ReadonlySet<string>,
+): number {
   if (isCallTo(e, 'extractLocktime')) return DIRECT;
-  const any = (...xs: Expression[]): number =>
-    (xs.some((x) => exprLevel(x, names, helperReturn) !== NONE) ? DERIVED : NONE);
+  const of = (x: Expression): number => exprLevel(x, names, helperReturn, tiedProps);
+  const lit = sourceLiteral;
   switch (e.kind) {
     case 'identifier':
-      return names.get(e.name) ?? NONE;
+      return names.get(e.name) ?? (tiedProps.has(e.name) ? INC | DEC : NONE);
+    case 'property_access':
+      return tiedProps.has(e.property) ? INC | DEC : NONE;
     case 'binary_expr':
-      return PROPAGATE.has(e.op) ? any(e.left, e.right) : NONE;
+      return binaryLevel(e.op, of(e.left), of(e.right), lit(e.left), lit(e.right));
     case 'unary_expr':
-      return PROPAGATE_UNARY.has(e.op) ? any(e.operand) : NONE;
+      return unaryLevel(e.op, of(e.operand));
     // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
     case 'increment_expr':
     case 'decrement_expr':
-      return any(e.operand);
+      return binaryLevel('+', of(e.operand), NONE, null, null);
     case 'ternary_expr':
-      return any(e.consequent, e.alternate);
+      return ternaryLevel(of(e.condition), of(e.consequent), of(e.alternate), lit(e.consequent), lit(e.alternate));
+    case 'index_access':
+      return builtinLevel('', [of(e.object), of(e.index)], []);
+    case 'array_literal':
+      return builtinLevel('', e.elements.map(of), []);
     case 'call_expr': {
       // A private helper's return carries the locktime taint into the caller
       // (inlined, `this.height()` IS its returned expression): without this a
@@ -454,15 +962,13 @@ function exprLevel(e: Expression, names: Map<string, number>, helperReturn?: Hel
       // no pin, and any timestamp-domain nLockTime passed a height gate. A
       // bare `h(...)` naming a private method is that helper too (F-0175),
       // as the ANF lowerer resolves it.
-      // The argument levels are computed once for both readings: computing
-      // them again for the builtin doubled the work per nesting level (#326).
-      const levels = e.args.map((a) => exprLevel(a, names, helperReturn));
+      const levels = e.args.map(of);
+      if (levels.includes(BOT)) return BOT;
       const name = helperCallName(e);
-      const lv = name !== undefined && helperReturn !== undefined ? helperReturn(name, levels) : undefined;
+      const lv = name !== undefined ? helperReturn(name, levels) : undefined;
       if (lv !== undefined) return lv;
       // A builtin (identifier callee) derives from its arguments.
-      if (e.callee.kind === 'identifier') return levels.some((l) => l !== NONE) ? DERIVED : NONE;
-      return NONE;
+      return e.callee.kind === 'identifier' ? builtinLevel(e.callee.name, levels, e.args.map(lit)) : NONE;
     }
     default:
       return NONE;
@@ -635,20 +1141,13 @@ function scopedBody(m: MethodNode, props: ReadonlySet<string>): Statement[] {
 }
 
 /**
- * Taint of the method's locals and parameters, from every binding in the body
- * (declaration or assignment, anywhere) plus one binding per parameter (the
- * level its call passes it; F-0178: every parameter, NONE included). Run on
- * the alpha-renamed body (`scopedBody`), so a name is one binding of the
- * lowered program. Order-blind on purpose within a name: the ANF the --ir path
- * sees names a local's every binding the same.
+ * Every binding of the method's locals (declaration or assignment, anywhere in
+ * the body). Run on the alpha-renamed body (`scopedBody`), so a name is one
+ * binding of the lowered program. Order-blind on purpose within a name: the ANF
+ * the --ir path sees names a local's every binding the same.
  */
-function collectLocktimeLocals(
-  body: Statement[],
-  params: Map<string, number>,
-  helperReturn?: HelperReturnLevel,
-): Map<string, number> {
-  type B = Expression | number;
-  const binds: Array<[string, B]> = [...params].map(([n, lv]): [string, B] => [n, lv]);
+function localBindings(body: Statement[]): Array<[string, Expression]> {
+  const binds: Array<[string, Expression]> = [];
   const visit = (stmts: Statement[]): void => {
     for (const st of stmts) {
       if (st.kind === 'variable_decl') binds.push([st.name, st.init]);
@@ -659,6 +1158,7 @@ function collectLocktimeLocals(
       } else if (st.kind === 'for_statement') {
         visit([st.init]);
         visit(st.body);
+        visit([st.update]);
       }
     }
   };
@@ -678,19 +1178,7 @@ function collectLocktimeLocals(
     for (const v of Object.values(x)) if (typeof v === 'object' && v !== null) incs(v);
   };
   incs(body);
-  const asMap = (set: Set<string>): Map<string, number> => new Map([...set].map((n) => [n, DIRECT]));
-  return solveTaint<B>(
-    binds,
-    (b, t) => (typeof b === 'number' ? b !== NONE : exprLevel(b, asMap(t), helperReturn) !== NONE),
-    (b, d) =>
-      typeof b === 'number'
-        ? b === DIRECT
-        : isCallTo(b, 'extractLocktime') ||
-          (b.kind === 'identifier' && d.has(b.name)) ||
-          // A builtin call is never DIRECT (exprLevel derives it); a helper
-          // call, bare or `this.`, is DIRECT when its return is.
-          (b.kind === 'call_expr' && exprLevel(b, asMap(d), helperReturn) === DIRECT),
-  );
+  return binds;
 }
 
 // ---------------------------------------------------------------------------
@@ -746,66 +1234,125 @@ export function assertIrLocktimeDomain(program: ANFProgram): void {
   const privates = new Map(
     program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => [m.name, m]),
   );
+  // F-0459: as SourceGates.tiedProps: properties tied to the locktime by an equality.
+  const tiedProps = new Set<string>();
   const exitsOf = new Map<string, Set<number>>();
+  const gatesOf = new Map<string, IrGates | undefined>();
+  const returnsReached = new Set<string>();
+  const numbers = new Map<string, boolean>();
   const inProgress = new Set<string>();
-  const paramLevels = (m: ANFMethod, argLevels: number[]): { params: Map<string, number>; key: string } => {
+  /** The analysis of `m` for these argument levels; undefined inside a call cycle. */
+  const gates = (m: ANFMethod, argLevels: number[]): { key: string; g: IrGates | undefined } => {
     const params = new Map<string, number>();
     m.params.forEach((p, i) => {
       const lv = argLevels[i] ?? NONE;
       if (lv !== NONE) params.set(p.name, lv);
     });
-    return { params, key: `${m.name}|${m.params.map((p) => params.get(p.name) ?? NONE).join(',')}` };
+    const key = `${m.name}|${m.params.map((p) => params.get(p.name) ?? NONE).join(',')}`;
+    if (!gatesOf.has(key)) {
+      gatesOf.set(key, undefined);
+      gatesOf.set(key, new IrGates(m, params, helpers, tiedProps));
+    }
+    return { key, g: gatesOf.get(key) };
   };
-  const helperExits = (name: string, levels: number[]): Set<number> | undefined => {
-    const t = privates.get(name);
-    return t ? exits(t, levels) : undefined;
-  };
-  // A helper's RETURN level: the level of its last binding (the value the
-  // inlined call yields), given its argument levels. A cycle contributes NONE.
-  const returnOf = new Map<string, number>();
-  const returnInProgress = new Set<string>();
-  const helperReturn = (name: string, argLevels: number[]): number | undefined => {
-    const m = privates.get(name);
-    if (!m) return undefined;
-    const { params, key } = paramLevels(m, argLevels);
-    const cached = returnOf.get(key);
-    if (cached !== undefined) return cached;
-    if (returnInProgress.has(key)) return NONE;
-    returnInProgress.add(key);
-    const last = m.body[m.body.length - 1]?.name;
-    const lv = last === undefined ? NONE : new IrGates(m, params, helperExits, helperReturn).levelOf(last);
-    returnInProgress.delete(key);
-    returnOf.set(key, lv);
-    return lv;
+  const byteOp = (bs: ANFBinding[]): boolean =>
+    bs.some(({ value: v }) => {
+      if (v.kind === 'bin_op' || v.kind === 'unary_op') return BYTE_OPS.has(v.op);
+      if (v.kind === 'if') return byteOp(v.then) || byteOp(v.else);
+      return v.kind === 'loop' && byteOp(v.body);
+    });
+  const helpers: IrHelpers = {
+    byteOps: program.methods.some((m) => byteOp(m.body)),
+    exits: (name, levels) => {
+      const t = privates.get(name);
+      return t ? exits(t, levels) : undefined;
+    },
+    // A helper's RETURN level: the level of its last binding (the value the
+    // inlined call yields), given its argument levels. A cycle contributes NONE.
+    returns: (name, levels) => {
+      const m = privates.get(name);
+      if (!m) return undefined;
+      const last = m.body[m.body.length - 1]?.name;
+      return last === undefined ? NONE : gates(m, levels).g?.levelOf(last) ?? NONE;
+    },
+    tied: (name, levels) => {
+      const m = privates.get(name);
+      return m ? gates(m, levels).g?.tied ?? new Set() : new Set();
+    },
+    reachReturn: (name) => {
+      const m = privates.get(name);
+      if (!m || returnsReached.has(name)) return;
+      returnsReached.add(name);
+      gates(m, []).g?.reachLast();
+    },
+    returnsNumber: (name) => {
+      const m = privates.get(name);
+      if (!m) return false;
+      if (!numbers.has(name)) {
+        numbers.set(name, false); // a call cycle
+        numbers.set(name, gates(m, []).g?.isNumber(m.body[m.body.length - 1]?.name) ?? false);
+      }
+      return numbers.get(name)!;
+    },
   };
   const exits = (m: ANFMethod, argLevels: number[]): Set<number> => {
-    const { params, key } = paramLevels(m, argLevels);
+    const { key, g } = gates(m, argLevels);
     const cached = exitsOf.get(key);
     if (cached) return cached;
-    if (inProgress.has(m.name)) return new Set([0]);
+    if (!g || inProgress.has(m.name)) return new Set([0]);
     inProgress.add(m.name);
-    const ex = new IrGates(m, params, helperExits, helperReturn).run(m.body, new Set([0]));
+    const ex = g.run(m.body, new Set([0]));
     inProgress.delete(m.name);
     exitsOf.set(key, ex);
     return ex;
   };
   for (const method of program.methods) {
     if (!method.isPublic || method.name === 'constructor') continue;
-    if (unpinned(exits(method, []))) throw new Error(locktimeDomainMessage(method.name));
+    tiedProps.clear();
+    for (;;) {
+      exitsOf.clear();
+      gatesOf.clear();
+      returnsReached.clear();
+      numbers.clear();
+      const before = tiedProps.size;
+      const ex = exits(method, []);
+      if (tiedProps.size !== before) continue;
+      if (unpinned(ex)) throw new Error(locktimeDomainMessage(method.name));
+      break;
+    }
   }
+}
+
+/** What an IrGates asks about the private helpers its method calls (by name and argument levels). */
+interface IrHelpers {
+  /** F-0459: does the program use a byte operator (see `opMayFail`)? */
+  byteOps: boolean;
+  exits(name: string, levels: number[]): Set<number> | undefined;
+  returns(name: string, levels: number[]): number | undefined;
+  /** F-0459: as SourceAnalysis.tied. */
+  tied(name: string, levels: number[]): Set<number>;
+  /** F-0459: as SourceGates.reachReturn. */
+  reachReturn(name: string): void;
+  /** F-0459: IrGates.isNumber of the helper's return value. */
+  returnsNumber(name: string): boolean;
 }
 
 class IrGates {
   /** Every binding of the method, by name (a name bound more than once keeps all its values). */
   private readonly defs = new Map<string, ANFValue[]>();
+  /** The block each name is (last) bound in. */
+  private readonly home = new Map<string, ANFBinding[]>();
+  /** F-0459: values an assert requires to be true (SourceGates.expr's `must`). */
+  private readonly must = new Set<ANFValue>();
+  /** F-0459: as SourceAnalysis.tied. */
+  readonly tied = new Set<number>();
 
   constructor(
-    method: ANFMethod,
+    private readonly method: ANFMethod,
     /** Taint level of the method's parameters (a helper's, from its call). */
     params: Map<string, number>,
-    private readonly helperExits: (name: string, argLevels: number[]) => Set<number> | undefined,
-    /** A private helper's return level (see assertIrLocktimeDomain). */
-    helperReturn: (name: string, argLevels: number[]) => number | undefined = () => undefined,
+    private readonly helpers: IrHelpers,
+    private readonly tiedProps: Set<string>,
   ) {
     const index = (bs: ANFBinding[]): void => {
       for (const [i, b] of bs.entries()) {
@@ -813,60 +1360,206 @@ class IrGates {
           selfPinned.add(b.value);
           this.selfPinCompares.add(bs[i + 2]!.value);
         }
-        const list = this.defs.get(b.name) ?? [];
-        list.push(b.value);
-        this.defs.set(b.name, list);
         const v = b.value;
+        // Nested bindings first: an `if` value is read from its arms' last ones.
         if (v.kind === 'if') {
           index(v.then);
           index(v.else);
         } else if (v.kind === 'loop') index(v.body);
+        const list = this.defs.get(b.name) ?? [];
+        list.push(v);
+        this.defs.set(b.name, list);
+        this.home.set(b.name, bs);
       }
     };
     // currentBlockHeight()'s reads: not locktime reads (isSelfPinnedLocktimeRead).
     const selfPinned = new Set<ANFValue>();
     index(method.body);
+    this.requireAsserted(method.body);
     const binds: Array<[string, ANFValue]> = [];
     for (const [n, vs] of this.defs) for (const v of vs) binds.push([n, v]);
-    const ref = (v: ANFValue): string | undefined =>
-      v.kind === 'load_const' && typeof v.value === 'string' && v.value.startsWith('@ref:') ? v.value.slice(5) : undefined;
+    this.paramNames = new Set(method.params.map((p) => p.name));
+    const ties = new Set<string>();
     const last = (arm: ANFBinding[]): string | undefined => arm[arm.length - 1]?.name;
-    this.taint = solveTaint<ANFValue>(
-      binds,
-      (v, t) => {
-        const r = ref(v);
-        if (r !== undefined) return t.has(r);
-        switch (v.kind) {
-          case 'call':
-            return (v.func === 'extractLocktime' && !selfPinned.has(v)) || v.args.some((a) => t.has(a));
-          case 'load_param':
-            return (params.get(v.name) ?? NONE) !== NONE;
-          case 'bin_op':
-            return PROPAGATE.has(v.op) && (t.has(v.left) || t.has(v.right));
-          case 'unary_op':
-            return PROPAGATE_UNARY.has(v.op) && t.has(v.operand);
-          case 'if':
-            return [last(v.then), last(v.else)].some((n) => n !== undefined && t.has(n));
-          case 'method_call':
-            // The inlined call yields the helper's return value: it carries
-            // the helper's locktime taint into the caller.
-            return (helperReturn(v.method, v.args.map((a) => (t.has(a) ? DIRECT : NONE))) ?? NONE) !== NONE;
-          default:
-            return false;
+    const level = (v: ANFValue, env: Map<string, number>): number => {
+      const of = (n: string | undefined): number => (n === undefined ? NONE : env.get(n) ?? NONE);
+      const r = irRef(v);
+      if (r !== undefined) return of(r);
+      switch (v.kind) {
+        case 'call':
+          if (v.func === 'extractLocktime') return selfPinned.has(v) ? NONE : DIRECT;
+          return builtinLevel(v.func, v.args.map(of), v.args.map(this.lit));
+        case 'load_param': {
+          // A reassigned parameter is bound under its own name, and read back
+          // with load_param all the same (F-0459, X-0024).
+          const own = joinLevels([params.get(v.name) ?? NONE, ...(ties.has(v.name) ? [INC | DEC] : [])]);
+          return env.has(v.name) ? joinLevels([own, of(v.name)]) : own;
         }
-      },
-      (v, d) => {
-        const r = ref(v);
-        if (r !== undefined) return d.has(r);
-        if (v.kind === 'call') return v.func === 'extractLocktime' && !selfPinned.has(v);
-        if (v.kind === 'load_param') return params.get(v.name) === DIRECT;
-        if (v.kind === 'method_call') {
-          return helperReturn(v.method, v.args.map((a) => (d.has(a) ? DIRECT : NONE))) === DIRECT;
+        case 'load_prop':
+          return tiedProps.has(v.name) ? INC | DEC : NONE;
+        case 'bin_op':
+          return binaryLevel(v.op, of(v.left), of(v.right), this.lit(v.left), this.lit(v.right));
+        case 'unary_op':
+          return unaryLevel(v.op, of(v.operand));
+        case 'if': {
+          const [tl, el] = this.valueArms(v);
+          return ternaryLevel(of(v.cond), of(last(v.then)), of(last(v.else)), tl, el);
         }
-        return false;
-      },
-    );
+        case 'array_literal':
+          return builtinLevel('', v.elements.map(of), []);
+        case 'method_call': {
+          // The inlined call yields the helper's return value: it carries
+          // the helper's locktime taint into the caller.
+          const levels = v.args.map(of);
+          return levels.includes(BOT) ? BOT : helpers.returns(v.method, levels) ?? NONE;
+        }
+        default:
+          return NONE;
+      }
+    };
+    for (;;) {
+      this.taint = solveLevels<ANFValue>(binds, level);
+      const before = tiedProps.size;
+      const reached = this.reach(this.equated());
+      // A parameter's own level, its reassignments aside, as the source path solves it.
+      const fresh = method.params.filter(
+        (p) => reached.has(p.name) && !ties.has(p.name) && joinLevels([params.get(p.name) ?? NONE, this.level(p.name)]) === NONE,
+      );
+      for (const p of fresh) ties.add(p.name);
+      if (fresh.length > 0 || tiedProps.size !== before) continue;
+      method.params.forEach((p, i) => reached.has(p.name) && this.tied.add(i));
+      break;
+    }
   }
+
+  /**
+   * F-0459: marks the `if`s an assert of the same block requires to be true:
+   * the asserted one, and through it what each arm yields and (when the else
+   * arm is the literal `false`, the `&&` lowering) the condition.
+   */
+  private requireAsserted(bs: ANFBinding[]): void {
+    const mark = (name: string | undefined, block: ANFBinding[]): void => {
+      const vs = name === undefined ? [] : this.defs.get(name) ?? [];
+      const v = vs[0];
+      if (vs.length !== 1 || v === undefined || v.kind !== 'if' || this.home.get(name!) !== block) return;
+      this.must.add(v);
+      if (isConstFalseArm(v.else)) mark(v.cond, block);
+      mark(v.then[v.then.length - 1]?.name, v.then);
+      mark(v.else[v.else.length - 1]?.name, v.else);
+    };
+    for (const { value: v } of bs) {
+      if (v.kind === 'assert') mark(v.value, bs);
+      else if (v.kind === 'if') {
+        this.requireAsserted(v.then);
+        this.requireAsserted(v.else);
+      } else if (v.kind === 'loop') this.requireAsserted(v.body);
+    }
+  }
+
+  /** F-0459: as SourceGates.equated: the names the method equates with a locktime-derived value. */
+  private equated(): string[] {
+    const out: string[] = [];
+    for (const vs of this.defs.values()) {
+      for (const v of vs) {
+        const tests: string[] = [];
+        if (v.kind === 'bin_op' && (v.op === '===' || v.op === '!==')) {
+          const literal = [v.left, v.right].some((n) => typeof this.lit(n) === 'boolean');
+          if (literal) tests.push(v.left, v.right);
+          else if (carries(this.level(v.left)) || carries(this.level(v.right))) out.push(v.left, v.right);
+        } else if (v.kind === 'method_call') {
+          for (const i of this.helpers.tied(v.method, v.args.map(this.level))) if (v.args[i] !== undefined) out.push(v.args[i]!);
+        } else if (v.kind === 'call' && v.func === 'bool' && v.args[0] !== undefined) {
+          if (carries(this.level(v.args[0]))) out.push(v.args[0]);
+        } else if (v.kind === 'update_prop' && this.tiedProps.has(v.name)) out.push(v.value);
+        // A number used as a boolean (hand-written IR only) is a compare with zero.
+        if (v.kind === 'if') tests.push(v.cond);
+        if (v.kind === 'unary_op' && v.op === '!') tests.push(v.operand);
+        out.push(...tests.filter((n) => this.isNumber(n) && carries(this.level(n))));
+      }
+    }
+    return out;
+  }
+
+  /** May this value be a number (or byte string), not a boolean? */
+  isNumber(name: string | undefined, seen = new Set<string>()): boolean {
+    if (name === undefined || seen.has(name)) return false;
+    seen.add(name);
+    return (this.defs.get(name) ?? []).some((v) => {
+      const r = irRef(v);
+      if (r !== undefined) return this.isNumber(r, seen);
+      if (v.kind === 'bin_op') return PROPAGATE.has(v.op);
+      if (v.kind === 'unary_op') return PROPAGATE_UNARY.has(v.op);
+      if (v.kind === 'call') return !returnsBoolean(v.func);
+      if (v.kind === 'method_call') return this.helpers.returnsNumber(v.method);
+      if (v.kind === 'if') return [v.then, v.else].some((arm) => this.isNumber(arm[arm.length - 1]?.name, seen));
+      return v.kind === 'load_param' && this.method.params.some((p) => p.name === v.name && p.type !== 'boolean');
+    });
+  }
+
+  /** F-0459: as SourceGates.reach, over temps. */
+  private reach(roots: string[]): Set<string> {
+    const seen = new Set<string>();
+    const params = new Set<string>();
+    const work = [...roots];
+    while (work.length > 0) {
+      const n = work.pop()!;
+      if (seen.has(n)) continue;
+      seen.add(n);
+      for (const v of this.defs.get(n) ?? []) {
+        const r = irRef(v);
+        if (r !== undefined) work.push(r);
+        else if (v.kind === 'load_param') {
+          if (this.paramNames.has(v.name)) params.add(v.name);
+          work.push(v.name);
+        } else if (v.kind === 'load_prop') this.tiedProps.add(v.name);
+        else if (v.kind === 'bin_op') work.push(v.left, v.right);
+        else if (v.kind === 'unary_op') work.push(v.operand);
+        else if (v.kind === 'call') {
+          // The read itself is no name.
+          if (v.func !== 'extractLocktime') work.push(...v.args);
+        } else if (v.kind === 'method_call') {
+          this.helpers.reachReturn(v.method);
+          work.push(...v.args);
+        } else if (v.kind === 'array_literal') work.push(...v.elements);
+        else if (v.kind === 'if') {
+          work.push(v.cond);
+          for (const arm of [v.then, v.else]) if (arm.length > 0) work.push(arm[arm.length - 1]!.name);
+        }
+      }
+    }
+    return params;
+  }
+
+  /** F-0459: ties the properties the method's return value is computed from. */
+  reachLast(): void {
+    const last = this.method.body[this.method.body.length - 1]?.name;
+    if (last !== undefined) this.reach([last]);
+  }
+
+  private readonly paramNames: Set<string>;
+
+  /**
+   * The boolean literal each arm of a VALUE `if` is (`&&`, `||`, a ternary with
+   * a literal arm), or null. An arm that assigns a name the method binds
+   * elsewhere (or a parameter) is a statement, not a value.
+   */
+  private valueArms(v: Extract<ANFValue, { kind: 'if' }>): [Lit, Lit] {
+    const arm = (bs: ANFBinding[]): Lit => {
+      const b = bs[0];
+      if (bs.length !== 1 || b === undefined || b.value.kind !== 'load_const' || typeof b.value.value !== 'boolean') return null;
+      return (this.defs.get(b.name) ?? []).length === 1 && !this.paramNames.has(b.name) ? b.value.value : null;
+    };
+    return v.then.length === 0 || v.else.length === 0 ? [null, null] : [arm(v.then), arm(v.else)];
+  }
+
+  /** The bigint or boolean constant a temp is bound to, or null. */
+  private lit = (name: string): Lit => {
+    const vs = this.defs.get(name) ?? [];
+    const v = vs[0];
+    if (vs.length !== 1 || v === undefined || v.kind !== 'load_const') return null;
+    if (typeof v.value === 'bigint' || typeof v.value === 'boolean') return v.value;
+    return typeof v.value === 'string' && v.value.startsWith('@ref:') ? this.lit(v.value.slice(5)) : null;
+  };
 
   /**
    * The `bin_op <` of each currentBlockHeight() image. Its read is no
@@ -877,8 +1570,8 @@ class IrGates {
    */
   private readonly selfPinCompares = new Set<ANFValue>();
 
-  /** Taint level of every temp (solveTaint over the method's bindings). */
-  private readonly taint: Map<string, number>;
+  /** Taint level of every temp (solveLevels over the method's bindings). */
+  private taint = new Map<string, number>();
   private level = (name: string): number => this.taint.get(name) ?? NONE;
 
   /** Taint level of one binding name (a helper's return: its last binding). */
@@ -887,13 +1580,8 @@ class IrGates {
   }
 
   private literal = (name: string): bigint | null => {
-    const vs = this.defs.get(name) ?? [];
-    if (vs.length !== 1) return null;
-    const v = vs[0]!;
-    if (v.kind !== 'load_const') return null;
-    if (typeof v.value === 'bigint') return v.value;
-    if (typeof v.value === 'string' && v.value.startsWith('@ref:')) return this.literal(v.value.slice(5));
-    return null;
+    const v = this.lit(name);
+    return typeof v === 'bigint' ? v : null;
   };
 
   private compare(v: ANFValue): 'gate' | 'pin' | 'none' {
@@ -919,19 +1607,98 @@ class IrGates {
     return false;
   }
 
+  /** F-0459: as SourceGates.arm. */
+  private arm(bs: ANFBinding[], lit: Lit): Arm {
+    const arm: Arm = { lit, active: false, effect: false };
+    const work = [...bs];
+    while (work.length > 0) {
+      const { name, value: v } = work.pop()!;
+      if ((this.defs.get(name) ?? []).length !== 1 || this.paramNames.has(name)) arm.active = arm.effect = true;
+      switch (v.kind) {
+        case 'load_param':
+        case 'load_prop':
+        case 'load_const':
+        case 'array_literal':
+          break;
+        case 'unary_op':
+          if (opMayFail(v.op, null, this.helpers.byteOps)) arm.active = true;
+          break;
+        case 'bin_op':
+          if (opMayFail(v.op, this.directLit(v.right), this.helpers.byteOps)) arm.active = true;
+          break;
+        case 'call':
+          if (this.helpers.byteOps || !neverFails(v.func)) arm.active = true;
+          break;
+        case 'if':
+          work.push(...v.then, ...v.else);
+          break;
+        case 'assert':
+        case 'check_preimage':
+        case 'get_state_script':
+        case 'deserialize_state':
+          arm.active = true;
+          break;
+        default:
+          arm.active = arm.effect = true;
+      }
+    }
+    return arm;
+  }
+
+  /** The constant a temp is bound to itself (not through a local, as the source path reads a literal). */
+  private directLit(name: string): Lit {
+    const v = this.defs.get(name)?.[0];
+    return v !== undefined && irRef(v) === undefined ? this.lit(name) : null;
+  }
+
+  /**
+   * F-0459: does storing `value` in property `prop` lose sight of the locktime?
+   * An arm that stores the property's own value back stores nothing: a store in
+   * one arm of a statement `if` is lowered to `prop = if c then value else prop`.
+   */
+  private storeEscapes(prop: string, value: string): boolean {
+    const vs = this.defs.get(value) ?? [];
+    const v = vs[0];
+    if (vs.length > 0 && vs.every((d) => d.kind === 'load_prop' && d.name === prop)) return false;
+    if (vs.length === 1 && v !== undefined) {
+      if (v.kind === 'if' && v.then.length > 0 && v.else.length > 0 && this.valueArms(v).every((l) => l === null)) {
+        return [v.then, v.else].some((arm) => this.storeEscapes(prop, arm[arm.length - 1]!.name));
+      }
+    }
+    return escapes(this.level(value));
+  }
+
   run(bs: ANFBinding[], states: Set<number>): Set<number> {
     let s = states;
     for (const b of bs) {
       const v = b.value;
       if (v.kind === 'bin_op') {
         if (this.compare(v) === 'gate') s = orAll(s, G);
+        if (opFails(v.op, this.level(v.left), this.level(v.right))) s = orAll(s, G2);
+      } else if (v.kind === 'unary_op') {
+        if (opFails(v.op, this.level(v.operand), NONE)) s = orAll(s, G2);
+      } else if (v.kind === 'call') {
+        if (v.func === 'exit' && v.args[0] !== undefined) s = assertStates(s, this.level(v.args[0]), this.lit(v.args[0]));
+        else if (callConsumes(v.func, v.args.map((a) => this.level(a)))) s = orAll(s, G2);
+      } else if (v.kind === 'update_prop') {
+        if (this.storeEscapes(v.name, v.value)) s = orAll(s, G2);
+      } else if (v.kind === 'add_output') {
+        if ([v.satoshis, ...v.stateValues].some((a) => escapes(this.level(a)))) s = orAll(s, G2);
+      } else if (v.kind === 'add_raw_output' || v.kind === 'add_data_output') {
+        if ([v.satoshis, v.scriptBytes].some((a) => escapes(this.level(a)))) s = orAll(s, G2);
       } else if (v.kind === 'assert') {
+        s = assertStates(s, this.level(v.value), this.lit(v.value));
         if (this.assertedPin(v.value)) s = orAll(s, P);
       } else if (v.kind === 'method_call') {
-        const ex = this.helperExits(v.method, v.args.map((a) => this.level(a)));
+        const ex = this.helpers.exits(v.method, v.args.map((a) => this.level(a)));
         if (ex) s = compose(s, ex);
       } else if (v.kind === 'if') {
-        s = new Set([...this.run(v.then, s), ...this.run(v.else, s)]);
+        const [tl, el] = this.valueArms(v);
+        const [t, e] = branchStates(
+          s, this.level(v.cond), this.must.has(v), [this.arm(v.then, tl), this.arm(v.else, el)],
+          (x) => this.run(v.then, x), (x) => this.run(v.else, x),
+        );
+        s = new Set([...t, ...e]);
       } else if (v.kind === 'loop') {
         s = new Set([...s, ...this.run(v.body, s)]);
       }
@@ -939,6 +1706,10 @@ class IrGates {
     return s;
   }
 }
+
+/** The name a `load_const "@ref:x"` aliases, or undefined. */
+const irRef = (v: ANFValue): string | undefined =>
+  v.kind === 'load_const' && typeof v.value === 'string' && v.value.startsWith('@ref:') ? v.value.slice(5) : undefined;
 
 function isConstFalseArm(arm: ANFBinding[]): boolean {
   if (arm.length !== 1) return false;

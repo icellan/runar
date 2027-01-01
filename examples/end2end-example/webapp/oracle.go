@@ -20,9 +20,9 @@ import (
 // h = SHA256(msg) as an unsigned little-endian integer, and the signature is
 // (sig, padding) with (sig^2 + padding) mod n == h mod n.
 
-// rabinPrimeBits sizes each Blum prime. 2 x 136 bits gives a ~272-bit modulus,
-// larger than any SHA-256 digest (the conformance witness uses ~2^260).
-const rabinPrimeBits = 136
+// rabinPrimeBits sizes each Blum prime. The modulus is what protects the pot: a
+// party who factors it signs any price, so it is 2048 bits (F-0542).
+const rabinPrimeBits = 1024
 
 type RabinKey struct {
 	P, Q, N *big.Int

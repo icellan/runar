@@ -656,6 +656,7 @@ mod tests {
                     is_public: true,
                     is_terminal: None, uses_code_part: None,
                     sig_hash_type: None,
+                    binding_variant: None,
                 }],
             },
             script: script.to_string(),

@@ -11,5 +11,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "PriceBet.runar.zig",
+        "price_bet_test.zig",
     },
 }

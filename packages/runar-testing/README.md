@@ -2,7 +2,7 @@
 
 **Test infrastructure for Rúnar: Bitcoin Script VM, reference interpreter, program fuzzer, and test helpers.**
 
-This package provides everything needed to verify that compiled Rúnar contracts behave correctly. It contains four major components: a Bitcoin Script virtual machine, a definitional interpreter that serves as a correctness oracle, a program fuzzer for differential testing, and utility helpers for writing contract tests.
+This package provides everything needed to verify that compiled Rúnar contracts behave correctly. It contains four major components: a Bitcoin Script virtual machine, an AST interpreter used as a second execution of a contract's source (not independent of the compiler frontend), a program fuzzer for differential testing, and utility helpers for writing contract tests.
 
 ---
 
@@ -24,11 +24,12 @@ and throws when they disagree or when the script cannot be run
 > funding input. It does not cover the SDK's transaction building or a node's
 > relay policy.
 
-The paths that cover a whole transaction:
+The paths that execute the compiled script, and how much of a transaction each
+covers:
 
 | Path | What it proves | Where |
 |---|---|---|
-| `ScriptVM` | Compiled script bytes execute; **real** `OP_CHECKSIG` (real secp256k1, real BIP-143 sighash) | this package, `src/vm/script-vm.ts` |
+| `ScriptVM` | Compiled script bytes execute; **real** `OP_CHECKSIG` (real secp256k1, real BIP-143 sighash) against a synthetic one-input context, **not** a real transaction | this package, `src/vm/script-vm.ts` |
 | `runDifferentialExecution` | Interpreter and the `@bsv/sdk` engine agree — **on the verdict only** | `src/oracle/differential-execution.ts` |
 | `runStatefulSpend` / `runStatelessSigned` | Real deploy→call→`Spend` with real signatures, **plus** a hand-authored post-spend state pin | `src/oracle/real-crypto-execution.ts`, driven by `conformance/witnesses/real-crypto/*.json` |
 | `MockProvider` deploy/call | Whole-transaction acceptance through the real `Spend` engine | `runar-sdk` — **validation is ON by default** |
@@ -173,7 +174,9 @@ the BSV post-Genesis opcode set is whatever the pinned `@bsv/sdk` implements.
 
 ## Reference Interpreter
 
-The `RunarInterpreter` is a definitional interpreter that evaluates Rúnar contracts by walking the AST directly, without compiling to Bitcoin Script. It serves as a correctness oracle.
+The `RunarInterpreter` evaluates Rúnar contracts by walking the AST directly, without compiling to Bitcoin Script.
+
+It is **not an independent oracle**. The AST it walks comes from the same parser, validator, type checker and `expandFixedArrays` pass as the compiled script. It can catch a defect in ANF lowering, stack lowering or emission, but a defect in a parser or in the fixed-array expander gives the same wrong verdict on both sides. Where the source semantics matter, assert hand-derived expected results, or run the contract in its host language where the format has a native runtime (Go, Rust, Python, Zig, Ruby, Java).
 
 ```typescript
 import { RunarInterpreter } from 'runar-testing';

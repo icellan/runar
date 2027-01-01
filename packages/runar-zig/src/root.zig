@@ -212,6 +212,7 @@ pub const requireOutputP2PKH = builtins.requireOutputP2PKH;
 pub const setMockSerialisedOutputs = builtins.setMockSerialisedOutputs;
 pub const currentBlockHeight = builtins.currentBlockHeight;
 pub const setMockBlockHeight = builtins.setMockBlockHeight;
+pub const setMockSequence = builtins.setMockSequence;
 pub const within = builtins.within;
 pub const clamp = builtins.clamp;
 pub const safediv = builtins.safediv;
@@ -278,6 +279,7 @@ test {
     _ = @import("base_f1742_onchain_state_test.zig");
     _ = @import("builtins.zig");
     _ = @import("sdk_der.zig"); // F-0668: run sdk_der.zig's own tests
+    _ = @import("sdk_test_key_guard.zig");
     _ = @import("builtins_n111_ec_gates_test.zig");
     _ = @import("builtins_n183_ec_make_point_test.zig");
     _ = @import("builtins_n375_native_gaps_test.zig");
@@ -403,6 +405,7 @@ test {
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
     _ = @import("sdk_f0262_preimage_params_test.zig");
     _ = @import("sdk_f0204_script_code_params_test.zig");
+    _ = @import("sdk_f0901_binding_variant_spend_test.zig");
     _ = @import("sdk_f0451_input_validation_test.zig");
     _ = @import("sdk_f0463_merge_null_args_test.zig");
     _ = @import("sdk_f0448_outputs_then_call_test.zig");
@@ -410,5 +413,7 @@ test {
     _ = @import("sdk_f0392_change_pkh_test.zig");
     _ = @import("sdk_f0991_prepare_call_parity_test.zig");
     _ = @import("sdk_f1743_method_arg_hex_test.zig");
+    _ = @import("sdk_f0227_onchain_preimage_test.zig");
+    _ = @import("sdk_finalize_call_strict_der_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }

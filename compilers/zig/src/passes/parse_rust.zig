@@ -19,7 +19,7 @@
 //!   - `for i in 0..n { ... }` for range loops
 //!   - `fn init(&mut self) { ... }` method is extracted as property initializers
 //!   - `fn new(params) -> Self { Self { field: value, ... } }` for constructor
-//!   - Type mappings: i128/Bigint/Int → bigint, bool/Bool → boolean, ByteString/Vec<u8> → ByteString
+//!   - Type mappings: i128/Bigint/Int → bigint, bool/Bool → boolean, ByteString → ByteString (`Vec<u8>` is refused)
 
 const std = @import("std");
 const lex_diag = @import("lex_diag.zig");
@@ -29,6 +29,7 @@ const types = @import("../ir/types.zig");
 const loop_condition = @import("loop_condition.zig");
 const constructor_writes = @import("constructor_writes.zig");
 const operand_loc = @import("operand_loc.zig");
+const tail_return = @import("tail_return.zig");
 const identifier_collision = @import("identifier_collision.zig");
 
 const Allocator = std.mem.Allocator;
@@ -540,9 +541,7 @@ fn mapRustType(name: []const u8) []const u8 {
         .{ "BigintBig", "bigint" },
         .{ "Int", "bigint" },
         .{ "i64", "bigint" },
-        .{ "u64", "bigint" },
         .{ "i128", "bigint" },
-        .{ "u128", "bigint" },
         .{ "Bool", "boolean" },
         .{ "bool", "boolean" },
         .{ "ByteString", "ByteString" },
@@ -1174,9 +1173,15 @@ const Parser = struct {
         }
 
         if (self.current.kind == .ident) {
+            if (lex_diag.isUnsignedType(self.current.text)) {
+                self.addErrorFmt(lex_diag.UNSIGNED_TYPE_FMT, .{self.current.text});
+                _ = self.bump();
+                return .{ .primitive_type = .bigint };
+            }
             const name = self.bump().text;
-            // Skip generic type args: Type<...>
+            // F-0723: no type takes arguments here. Skip them after the error.
             if (self.current.kind == .lt) {
+                self.addErrorFmt("type '{s}' takes no type arguments", .{name});
                 self.skipTypeArgs();
             }
             return resolveRustTypeName(name);
@@ -1385,7 +1390,7 @@ const Parser = struct {
             } else {
                 _ = self.bump();
             }
-            _ = self.match(.comma);
+            if (self.current.kind != .rparen) _ = self.expect(.comma);
         }
         _ = self.expect(.rparen);
 
@@ -1396,7 +1401,8 @@ const Parser = struct {
         // Optional return type: -> Type
         var declared_return: ?types.RunarType = null;
         var declared_return_name: []const u8 = "";
-        if (self.current.kind == .arrow) {
+        const has_return_type = self.current.kind == .arrow;
+        if (has_return_type) {
             _ = self.bump();
             // N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
             const rt = self.parseRustType();
@@ -1421,6 +1427,9 @@ const Parser = struct {
             if (self.parseStatement()) |s| body.append(self.allocator, s) catch {};
         }
         _ = self.expect(.rbrace);
+        // N-511: as on .runar.move, only a declared return type makes the last
+        // expression the return value.
+        if (has_return_type) tail_return.promoteTailReturns(body.items, true);
 
         return .{ .name = name, .is_public = is_public, .params = params.items, .body = body.items, .source_loc = method_loc, .return_type = declared_return, .return_type_name = declared_return_name };
     }
@@ -1790,12 +1799,7 @@ const Parser = struct {
             return self.buildAssignment(expr, compound_rhs, loc);
         }
 
-        const had_semi = self.match(.semicolon);
-        // Implicit return: expression without semicolon right before }
-        if (!had_semi and self.current.kind == .rbrace) {
-            return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
-        }
-
+        _ = self.match(.semicolon);
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
@@ -2247,9 +2251,6 @@ const Parser = struct {
                 if (std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
                 if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "self" };
                 if (std.mem.eql(u8, name, "Self")) break :blk Expression{ .identifier = "Self" };
-
-                // Skip `as Type` cast expressions
-                // (handled after parsing — caller sees the operand only)
 
                 // Map builtin names
                 const mapped = mapBuiltin(self.allocator, name);

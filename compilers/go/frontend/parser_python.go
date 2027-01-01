@@ -894,10 +894,24 @@ func (p *pyParser) advance() pyToken {
 	return tok
 }
 
+// pyTokText is how a kind passed to expect is written in source (F-0944).
+var pyTokText = map[pyTokenKind]string{
+	pyTokColon:    ":",
+	pyTokComma:    ",",
+	pyTokDot:      ".",
+	pyTokIdent:    "identifier",
+	pyTokIndent:   "indent",
+	pyTokLBracket: "[",
+	pyTokLParen:   "(",
+	pyTokNumber:   "number",
+	pyTokRBracket: "]",
+	pyTokRParen:   ")",
+}
+
 func (p *pyParser) expect(kind pyTokenKind) pyToken {
 	tok := p.advance()
 	if tok.kind != kind {
-		p.addError(fmt.Sprintf("line %d: expected token kind %d, got %d (%q)", tok.line, kind, tok.kind, tok.value))
+		p.errors = append(p.errors, lexDiag(expectedTokenMessage(pyTokText[kind], tok.value), p.fileName, tok.line, tok.col))
 	}
 	return tok
 }
@@ -1043,7 +1057,7 @@ func (p *pyParser) parsePyTypeAnnotation() TypeNode {
 
 	// Generic subscript: SomeType[...]
 	if p.check(pyTokLBracket) {
-		// Skip subscript for unknown generic types
+		p.errors = append(p.errors, lexDiag(PyNoTypeArgsMsg, p.fileName, tok.line, tok.col))
 		p.advance()
 		depth := 1
 		for depth > 0 && !p.check(pyTokEOF) {
@@ -2319,11 +2333,9 @@ func (p *pyParser) parsePyPrimary() Expression {
 			p.errors = append(p.errors, Diagnostic{Message: PyNoneValueMsg, Severity: SeverityError, Loc: &noneLoc})
 			return BigIntLiteral{Value: big.NewInt(0)}
 		}
-		if name == "true" {
-			return BoolLiteral{Value: true}
-		}
-		if name == "false" {
-			return BoolLiteral{Value: false}
+		if name == "true" || name == "false" {
+			p.errors = append(p.errors, lexDiag(PyLowercaseBoolMsg, p.fileName, tok.line, tok.col))
+			return BoolLiteral{Value: name == "true"}
 		}
 		if name == "self" {
 			return Identifier{Name: "self"}

@@ -160,7 +160,7 @@ fn expectClaimPaysFeeFloor(via: Via) !void {
             try std.testing.expectEqual(@as(usize, 1), prepared.sighashes.len);
             // Only its size matters here: a DER signature plus its sighash byte
             // is at most 72 bytes, and MockProvider runs no script.
-            const sigs = [_][]const u8{"30" ** 72};
+            const sigs = [_][]const u8{"3045022100" ++ "ff" ** 32 ++ "0220" ++ "22" ** 32 ++ "41"};
             break :blk try contract.finalizeCall(&prepared, &sigs, prov.provider());
         },
     };

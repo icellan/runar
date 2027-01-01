@@ -119,6 +119,15 @@ module Runar
         bytes[index]
       end
 
+      # `array[i]` on a FixedArray: the script fails when there is no element at
+      # `i`. Ruby would count a negative index from the end (F-0721).
+      def check_array_index(array, index)
+        index.refuse if index.is_a?(RawNumber)
+        return if index.between?(0, array.length - 1)
+
+        raise "index #{index} is outside a FixedArray of #{array.length} elements"
+      end
+
       # The numeric value OP_NUM2BIN and OP_BIN2NUM (`pack`) take from a stack
       # item. They are the numeric opcodes that accept a non-minimal encoding.
       def num2bin_operand(value)
@@ -221,7 +230,7 @@ module Runar
       end
 
       def script_operators?(source)
-        return true if Ripper.sexp(source).flatten.include?(:aref)
+        return true if Ripper.sexp(source).flatten.any? { |t| %i[aref aref_field].include?(t) }
 
         Ripper.lex(source).any? do |_, type, token, _|
           type == :on_op && OPERATORS.include?(token.delete_suffix('='))
@@ -247,12 +256,24 @@ module Runar
             define_method(:%) { |other| Runar.send(:_script_mod, self, other, 'OP_MOD') }
             define_method(:**) { |other| Runar.pow(self, other) }
           end
+          # `[]` on an Array is refined inside this module too, so these bodies do
+          # not use it.
+          refine Array do
+            define_method(:[]) do |index, *rest|
+              ScriptOps.check_array_index(self, index) if rest.empty? && ScriptOps.number?(index)
+              super(index, *rest)
+            end
+            define_method(:[]=) do |index, *rest|
+              ScriptOps.check_array_index(self, index) if rest.length == 1 && ScriptOps.number?(index)
+              super(index, *rest)
+            end
+          end
           # A ByteString is a hex String.
           refine String do
             %w[& | ^].each { |op| define_method(op) { |other| ScriptOps.bitwise_hex(op, self, other) } }
             define_method(:~) { ScriptOps.invert_hex(self) }
             define_method(:[]) do |*args|
-              args.length == 1 && ScriptOps.number?(args[0]) ? ScriptOps.byte_at(self, args[0]) : super(*args)
+              args.length == 1 && ScriptOps.number?(args.first) ? ScriptOps.byte_at(self, args.first) : super(*args)
             end
           end
         end)

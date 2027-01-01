@@ -320,9 +320,7 @@ public final class RustParser {
         TYPE_MAP.put("BigintBig", "bigint");
         TYPE_MAP.put("Int", "bigint");
         TYPE_MAP.put("i64", "bigint");
-        TYPE_MAP.put("u64", "bigint");
         TYPE_MAP.put("i128", "bigint");
-        TYPE_MAP.put("u128", "bigint");
         TYPE_MAP.put("bigint", "bigint");
         TYPE_MAP.put("Bool", "boolean");
         TYPE_MAP.put("bool", "boolean");
@@ -699,12 +697,36 @@ public final class RustParser {
             return false;
         }
 
+        /** The name of a kind passed to {@link #expect}, for LexDiag.expected (F-0944). */
+        private static String tokenText(int kind) {
+            return switch (kind) {
+                case TOK_COLON -> "COLON";
+                case TOK_COMMA -> "COMMA";
+                case TOK_DOT -> "DOT";
+                case TOK_DOTDOT -> "DOTDOT";
+                case TOK_EQ -> "EQ";
+                case TOK_FN -> "FN";
+                case TOK_GT -> "GT";
+                case TOK_IDENT -> "IDENT";
+                case TOK_IMPL -> "IMPL";
+                case TOK_IN -> "IN";
+                case TOK_LBRACE -> "LBRACE";
+                case TOK_LBRACKET -> "LBRACKET";
+                case TOK_LPAREN -> "LPAREN";
+                case TOK_NUMBER -> "NUMBER";
+                case TOK_RBRACE -> "RBRACE";
+                case TOK_RBRACKET -> "RBRACKET";
+                case TOK_RPAREN -> "RPAREN";
+                case TOK_SEMI -> "SEMI";
+                case TOK_STRUCT -> "STRUCT";
+                default -> "token";
+            };
+        }
+
         Token expect(int kind) {
             Token tok = peek();
             if (tok.kind != kind) {
-                addError("line " + tok.line + ":" + tok.col
-                    + ": expected token kind " + kind + ", got " + tok.kind
-                    + " (\"" + tok.value + "\")");
+                errors.add(LexDiag.expected(filename, tok.line, tok.col, tokenText(kind), tok.value));
             }
             return advance();
         }
@@ -852,6 +874,11 @@ public final class RustParser {
         if (tok.kind == TOK_IDENT) {
             String name = tok.value;
             s.advance();
+            String unsigned = LexDiag.unsignedType(name);
+            if (unsigned != null) {
+                s.addError(LexDiag.at(s.filename, tok.line, tok.col, unsigned));
+                return new PrimitiveType(PrimitiveTypeName.BIGINT);
+            }
 
             // FixedArray<T, N>
             if (name.equals("FixedArray") && s.check(TOK_LT)) {
@@ -870,8 +897,9 @@ public final class RustParser {
                 return new FixedArrayType(element, size);
             }
 
-            // Skip generic parameters (e.g., Vec<u8>)
+            // F-0723: no other type takes arguments. Skip them after the error.
             if (s.check(TOK_LT)) {
+                s.addError("type '" + name + "' takes no type arguments");
                 s.advance();
                 int depth = 1;
                 while (depth > 0 && !s.check(TOK_EOF)) {
@@ -1363,7 +1391,7 @@ public final class RustParser {
             } else {
                 s.advance();
             }
-            s.matchTok(TOK_COMMA);
+            if (!s.check(TOK_RPAREN)) s.expect(TOK_COMMA);
         }
 
         s.expect(TOK_RPAREN);
@@ -1850,7 +1878,7 @@ public final class RustParser {
                 List<Expression> args = new ArrayList<>();
                 while (!s.check(TOK_RPAREN) && !s.check(TOK_EOF)) {
                     args.add(parseExpression(s));
-                    if (s.check(TOK_COMMA)) s.advance();
+                    if (!s.check(TOK_RPAREN)) s.expect(TOK_COMMA);
                 }
                 s.expect(TOK_RPAREN);
                 // .clone() — strip Rust borrow-checker artifact.

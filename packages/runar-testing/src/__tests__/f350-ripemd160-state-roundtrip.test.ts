@@ -29,24 +29,13 @@
  * TestContract / the ANF interpreter.
  *
  * Verified by hand against two one-line production mutations in
- * `05-stack-lower.ts` (reverted after each check):
+ * `05-stack-lower.ts` (reverted after each check); both turn this file red:
  *   1. `case 'Ripemd160': propSizes.push(20);` (the deserialize_state field
- *      extractor width, ~line 4053) changed to `push(21)`. This file's
- *      single property is unconditionally overwritten and never read back
- *      inside `update`, so the mis-sized decode is dead on this exact
- *      contract shape and this test stays GREEN — only `05-stack-lower-
- *      state-types.test.ts`'s Stack-IR-level assertion (which inspects the
- *      extractor opcode directly, not the contract's execution) catches it.
- *      Recorded here so the gap is visible rather than silently assumed
- *      closed: a contract that reads `this.h` before overwriting it would
- *      be needed to make THIS test sensitive to that mutation too.
+ *      extractor width) changed to `push(21)`. `update` reads `this.h` before
+ *      it overwrites it, so the mis-sized decode is executed (F-1582).
  *   2. `case 'Ripemd160': return 20;` (`fixedWidthStateBytes`, the N-045
- *      write-side width guard's single source of truth, ~line 6806)
- *      changed to `return 21`. This makes the continuation's `OP_SIZE 21
- *      OP_NUMEQUALVERIFY` guard check a value that is actually 20 bytes, so
- *      the honest update below is rejected by the real Spend engine
- *      (`OP_NUMEQUALVERIFY requires the top stack item to be truthy`); this
- *      test goes RED. Reverting restores GREEN.
+ *      write-side width guard) changed to `return 21`, which rejects the honest
+ *      update.
  *
  * What this proves: a mutable Ripemd160 state field, compiled by the TS
  * reference compiler, round-trips an honest new 20-byte value through a
@@ -57,20 +46,16 @@
  * wrong-width inputs for Ripemd160 specifically (covered statically, not
  * executed, by `n045-state-fixed-width-spend.test.ts`); anything about
  * `addOutput`-based continuations (only the auto-continuation writer is
- * exercised here); or a wrong-width DESERIALIZE-side extractor on a
- * property that is read before being overwritten (mutation 1 above) — this
- * contract's single property is always fully replaced, so that mutation is
- * dead code on this exact shape and only `05-stack-lower-state-types.
- * test.ts`'s Stack-IR assertion catches it.
+ * exercised here).
  */
 import { describe, it, expect } from 'vitest';
 import { compile } from 'runar-compiler';
-import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runar-sdk';
+import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript, extractStateFromScript } from 'runar-sdk';
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
 
-const SOURCE = `import { StatefulSmartContract } from 'runar-lang';
+const SOURCE = `import { StatefulSmartContract, assert } from 'runar-lang';
 import type { Ripemd160 } from 'runar-lang';
 
 class HashCarrier extends StatefulSmartContract {
@@ -81,7 +66,9 @@ class HashCarrier extends StatefulSmartContract {
     this.h = h;
   }
 
-  public update(next: Ripemd160) {
+  public update(prev: Ripemd160, next: Ripemd160) {
+    // F-1582: reading the field first makes the decoded width observable.
+    assert(this.h === prev);
     this.h = next;
   }
 }
@@ -115,7 +102,7 @@ describe('F-350: stateful Ripemd160 property round-trips through a real spend', 
     await contract.deploy(provider, signer, { satoshis: DEPLOY_SATS });
     const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
 
-    await contract.call('update', [H1], provider, signer, {
+    await contract.call('update', [H0, H1], provider, signer, {
       dryRun: true,
       satoshis: DEPLOY_SATS,
     });
@@ -123,6 +110,9 @@ describe('F-350: stateful Ripemd160 property round-trips through a real spend', 
 
     const accepted = validateContractInput(callTx, 0, deployTx, 0);
     expect(accepted, 'honest Ripemd160 update must be accepted by the real Spend engine').toBe(true);
-    expect(contract.state).toEqual({ h: H1, _spentOutpointHash: expect.any(String) });
+    // F-1582: decoded from the spending transaction. `contract.state` is the
+    // interpreter's answer, not what the output holds.
+    const next = callTx.outputs[0]!.lockingScript.toHex();
+    expect(extractStateFromScript(artifact, next)).toEqual({ h: H1, _spentOutpointHash: expect.any(String) });
   }, 60_000);
 });

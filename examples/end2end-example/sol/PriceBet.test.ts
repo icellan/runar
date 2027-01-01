@@ -133,6 +133,37 @@ describe('PriceBet (Solidity)', () => {
     expect(result.error).toMatch(/assert/i);
   });
 
+  // F-1137: with both signatures valid the branch taken is unobservable. The empty
+  // signature is the well-formed way to make a checkSig answer false (NULLFAIL).
+  describe('settle authorization (winner vs loser signature slot)', () => {
+    for (const [name, price, winner] of [
+      ['above strike', 60000n, 'alice'],
+      ['below strike', 30000n, 'bob'],
+      ['at strike', STRIKE, 'bob'],
+    ] as const) {
+      const sigs = (signer: 'alice' | 'bob') => ({
+        aliceSig: signer === 'alice' ? ALICE_SIG : '',
+        bobSig: signer === 'bob' ? BOB_SIG : '',
+      });
+      it(`${name}: only the ${winner} signature settles`, () => {
+        const { rabinSig, padding } = signPrice(price);
+        const loser = winner === 'alice' ? 'bob' : 'alice';
+        expect(makeBet().call('settle', { price, rabinSig, padding, ...sigs(winner) }).success).toBe(true);
+        expect(makeBet().call('settle', { price, rabinSig, padding, ...sigs(loser) }).success).toBe(false);
+      });
+    }
+  });
+
+  // F-1138: each participant's signature is required on its own.
+  it.each([
+    ['Alice empty', '', BOB_SIG],
+    ['Bob empty', ALICE_SIG, ''],
+    ['Alice slot holds Bob signature', BOB_SIG, BOB_SIG],
+    ['Bob slot holds Alice signature', ALICE_SIG, ALICE_SIG],
+  ])('cancel is rejected: %s', (_name, aliceSig, bobSig) => {
+    expect(makeBet().call('cancel', { aliceSig, bobSig }).success).toBe(false);
+  });
+
   it('cancel succeeds with both signatures', () => {
     const bet = makeBet();
     const result = bet.call('cancel', {

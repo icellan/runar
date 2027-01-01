@@ -25,4 +25,14 @@ public interface Provider {
     default long getFeeRate() {
         return 100L;
     }
+
+    /**
+     * The network this provider is connected to: {@code "mainnet"},
+     * {@code "testnet"} or {@code "regtest"}, or an empty string when it is not
+     * known. A deploy refuses the published test keys unless this is a test
+     * network, so a test provider overrides it (F-1693).
+     */
+    default String getNetwork() {
+        return "";
+    }
 }

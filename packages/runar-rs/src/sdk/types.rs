@@ -343,6 +343,10 @@ pub struct AbiMethod {
     /// Absent = default `ALL|FORKID` (0x41); the SDK falls back to 0x41.
     #[serde(default)]
     pub sig_hash_type: Option<i64>,
+    /// F-0901: `"all"` when the method verifies its preimage with the
+    /// `@bindingVariant all` construction, whose spends need nVersion 2.
+    #[serde(default)]
+    pub binding_variant: Option<String>,
 }
 
 /// A parameter in the ABI.

@@ -9,8 +9,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import runar.compiler.canonical.Jcs;
 import runar.compiler.frontend.ParserDispatch;
@@ -18,8 +20,10 @@ import runar.compiler.ir.anf.AnfBinding;
 import runar.compiler.ir.anf.AnfMethod;
 import runar.compiler.ir.anf.AnfProgram;
 import runar.compiler.ir.anf.AnfValue;
+import runar.compiler.ir.anf.CheckPreimage;
 import runar.compiler.ir.anf.If;
 import runar.compiler.ir.anf.Loop;
+import runar.compiler.ir.anf.MethodCall;
 import runar.compiler.ir.ast.ContractNode;
 import runar.compiler.ir.ast.SourceLocation;
 import runar.compiler.ir.stack.StackProgram;
@@ -675,6 +679,11 @@ public final class Cli {
                     && m.sighashType() != SighashDirective.SIGHASH_DEFAULT) {
                     mb.append(", \"sigHashType\": ").append(m.sighashType());
                 }
+                // F-0901: only a transaction with nVersion > 1 can satisfy the
+                // `all` construction, so the SDK builds version 2 for it.
+                if (m.isPublic() && usesAllVariant(anf, m.body())) {
+                    mb.append(", \"bindingVariant\": \"all\"");
+                }
                 mb.append('}');
                 methodJson.add(mb.toString());
             }
@@ -862,6 +871,33 @@ public final class Cli {
 
     /** Artifact schema version. Matches the Go tier's {@code schemaVersion}. */
     private static final String SCHEMA_VERSION = "runar-v" + Version.VALUE;
+
+    /**
+     * Whether a check_preimage in {@code body}, or in a private helper it calls,
+     * has the {@code @bindingVariant all} construction (F-0901).
+     */
+    private static boolean usesAllVariant(AnfProgram anf, List<AnfBinding> body) {
+        Set<String> seen = new HashSet<>();
+        // N-264: nesting adds up across the helpers, so keep a work list instead of recursing.
+        List<List<AnfBinding>> pending = new ArrayList<>(List.of(body));
+        while (!pending.isEmpty()) {
+            for (AnfBinding b : pending.remove(pending.size() - 1)) {
+                AnfValue v = b.value();
+                if (v instanceof CheckPreimage cp && "all".equals(cp.bindingVariant())) return true;
+                if (v instanceof If i) {
+                    pending.add(i.thenBranch());
+                    pending.add(i.elseBranch());
+                }
+                if (v instanceof Loop l) pending.add(l.body());
+                if (v instanceof MethodCall call && seen.add(call.method())) {
+                    for (AnfMethod h : anf.methods()) {
+                        if (h.name().equals(call.method()) && !h.isPublic()) pending.add(h.body());
+                    }
+                }
+            }
+        }
+        return false;
+    }
 
     private static boolean hasParam(AnfMethod m, String name) {
         for (var p : m.params()) {

@@ -56,18 +56,18 @@
  *     of a value OP_BIN2NUM just minimised, so an operand encoding the same
  *     number differently is rejected. Executed below against `@bsv/sdk`'s
  *     interpreter, which is this repo's execution oracle. Note the honest
- *     bound: a node applying SCRIPT_VERIFY_MINIMALDATA would abort an
- *     OP_NUMEQUAL over that same non-minimal operand instead of accepting it,
- *     so on a standard relay path both opcodes end in "spend fails" and the
- *     defect is a semantic and cross-tier one rather than a live fund loss.
+ *     bound: in a version-1 transaction the minimal-encoding rule aborts an
+ *     OP_NUMEQUAL over that same non-minimal operand, so there both opcodes end
+ *     in "spend fails". The spender chooses nVersion, and version > 1 is exempt
+ *     from the rule (see `consensus-spend.ts`).
  *
  *   byte extractor + OP_NUMEQUAL   — UNDER-STRICT. OP_NUMEQUAL reads both
  *     operands as little-endian script numbers, so a trailing high-order zero
  *     byte and a `80` negative zero compare equal to values they are not
  *     byte-equal to: a hash or scriptCode comparison that accepts a padded
- *     variant is a covenant bypass. Executed below. Same bound as above —
- *     under MINIMALDATA the padded operand aborts the script instead of
- *     passing; the bypass needs consensus-only evaluation.
+ *     variant is a covenant bypass. Executed below. Same bound as above: in a
+ *     version-1 transaction the padded operand aborts the script instead of
+ *     passing, and a spender who sets version > 1 is not bound by that.
  *
  * What is unconditional in all three is the cross-tier divergence itself,
  * which conformance invariant 2 does not permit at any severity.

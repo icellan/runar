@@ -1455,12 +1455,14 @@ const Parser = struct {
                 elem_ptr.* = elem_node;
                 return .{ .fixed_array_type = .{ .element = elem_ptr, .length = length } };
             }
-            // Unsupported generic — skip args and treat as custom type.
+            // F-0723: `Bigint<Bigint>` used to be read as Bigint.
+            self.addErrorFmt("unsupported generic type {s}", .{name_text});
             self.skipTypeArgs();
         }
 
-        // Optional Java array brackets: `Type[]`, `Type[][]` — not in subset, skip.
+        // F-0723: `T[]` used to be read as T.
         while (self.current.kind == .lbracket) {
+            self.addError("bare array types (T[]) are not supported; use FixedArray<T, N>");
             _ = self.bump();
             _ = self.expect(.rbracket);
         }
@@ -1689,6 +1691,8 @@ const Parser = struct {
         if (self.expect(.lparen) == null) return null;
 
         var var_name: []const u8 = "_i";
+        var var_type: ?RunarType = null;
+        var var_type_name: []const u8 = "";
         var init_value: i64 = 0;
         // N-137: a start that is not a compile-time literal cannot be unrolled.
         var init_is_const: bool = true;
@@ -1717,7 +1721,9 @@ const Parser = struct {
                 self.tokenizer.line = save_line;
                 self.tokenizer.col = save_col;
                 self.current = save_current;
-                _ = self.parseType(); // consume the type
+                const type_node = self.parseType();
+                var_type = types.typeNodeToRunarType(type_node);
+                var_type_name = types.typeNodeName(type_node);
                 if (self.current.kind == .ident) {
                     var_name = self.bump().text;
                 }
@@ -1877,7 +1883,7 @@ const Parser = struct {
         _ = self.expect(.rparen);
 
         const body = self.parseStmtOrBlock();
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .header_requires_update = true, .body = body, .source_loc = loc, .cond_op = cond_op } };
+        return .{ .for_stmt = .{ .var_name = var_name, .var_type = var_type, .var_type_name = var_type_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .header_requires_update = true, .body = body, .source_loc = loc, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {

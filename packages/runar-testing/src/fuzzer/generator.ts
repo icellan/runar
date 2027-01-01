@@ -298,11 +298,8 @@ function arbMethodBody(
       }),
     )
     .map(([decls, ifs, asserts]) => {
-      const allBigintVars = [
-        ...bigintVars,
-        ...decls.map((d) => d.name),
-      ];
-      // Build body with all available vars for the final asserts.
+      // The asserts are drawn from the properties and params only: they are
+      // generated before the locals above are chosen, so none reads a local.
       const lines: string[] = [];
       for (const d of decls) {
         lines.push(d.stmt);
@@ -313,7 +310,6 @@ function arbMethodBody(
       for (const a of asserts) {
         lines.push(a);
       }
-      void allBigintVars; // used above transitively
       return lines.join('\n');
     });
 }
@@ -1650,14 +1646,12 @@ function arbAddOutputStmt(
 
 /**
  * Method names are drawn independently per method (`method0`..`method9`), so a
- * contract with several methods can draw the same name twice. The surface
- * languages do NOT agree on what that means: TypeScript and Ruby take the LAST
- * definition and discard the first, while Java sees two different parameter
- * lists and treats them as an OVERLOAD, keeping both. The same
- * `GeneratedContract` therefore renders to genuinely different PROGRAMS per
- * tier, and the "cross-tier divergence" that follows is a generator artifact,
- * not a compiler bug. (Seed 987654 at `--num 200` hit it: {ts,go,rust,python}
- * vs {java,ruby}, 2 bytes apart.)
+ * contract with several methods can draw the same name twice. The compiler
+ * refuses a re-declared method, and the host languages do not agree on what a
+ * duplicate means (Ruby keeps the last definition, Java overloads on parameter
+ * lists), so such a draw is a generator artifact, not a compiler bug. (Seed
+ * 987654 at `--num 200` hit it: {ts,go,rust,python} vs {java,ruby}, 2 bytes
+ * apart.)
  *
  * Uniquify with the same `X`-suffix convention the property and parameter draws
  * already use.
@@ -1867,7 +1861,7 @@ function ensureEveryMutablePropertyIsWritten(
  * arbitraries are untouched, so every fixed-seed corpus stays byte-stable.
  *
  * Per contract, independently (each with probability 1/2):
- *   - a private `helper0(a: bigint)` method plus a call to it from a public
+ *   - a private `helper0(delta: bigint)` method plus a call to it from a public
  *     method. Stateful: the helper writes a mutable bigint property (the
  *     shape of `conformance/tests/private-helper-outputs`); stateless: it
  *     asserts. The call precedes every other statement of the caller.
@@ -2052,8 +2046,9 @@ export const arbGeneratedStatefulContractWideLoops: fc.Arbitrary<GeneratedContra
 // PROPERTY mode shrinks both the contract structure and the failing inputs to
 // a minimal repro. Cases are constructed to always be valid, in-range Rúnar
 // (fixed-length ByteStrings + statically-safe substr bounds + additive,
-// magnitude-bounded loop bodies) so the ONLY way the three engines disagree is
-// a real compiler bug — never a harness artifact.
+// magnitude-bounded loop bodies) so that a disagreement between the three
+// engines is not explained by an invalid or out-of-range case. It still needs
+// triage: the fault can be in the interpreter, the VM harness or the compiler.
 // ===========================================================================
 
 /** Concrete witness/constructor value for an execution-oracle case. */

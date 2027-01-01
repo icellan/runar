@@ -8,6 +8,7 @@
  * Bitcoin Script's OP_MOD / OP_ADD behavior.
  */
 
+import { hexToBytes } from '../vm/utils.js';
 import { createHash } from 'node:crypto';
 
 /**
@@ -186,10 +187,3 @@ function bytesToUnsignedLE(bytes: Uint8Array): bigint {
   return result;
 }
 
-function hexToBytes(hex: string): Uint8Array {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < hex.length; i += 2) {
-    bytes[i / 2] = parseInt(hex.slice(i, i + 2), 16);
-  }
-  return bytes;
-}
