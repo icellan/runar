@@ -1294,15 +1294,15 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               | cons r0 rs =>
                   cases hInH : inInlinedHelper with
                   | false =>
-                      simp only [hInH, Bool.false_eq_true, ↓reduceIte] at hC' ⊢
+                      simp only [hInH] at hC' ⊢
                       exact hC'.1
                   | true =>
                       cases declaredArm with
                       | none =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.1
                       | some da =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.1
             exact hB false hCThn
           · intro dC hD hTy hTag
@@ -1338,15 +1338,15 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               | cons r0 rs =>
                   cases hInH : inInlinedHelper with
                   | false =>
-                      simp only [hInH, Bool.false_eq_true, ↓reduceIte] at hC' ⊢
+                      simp only [hInH] at hC' ⊢
                       exact hC'.2
                   | true =>
                       cases declaredArm with
                       | none =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.2
                       | some da =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.2
             exact hB false hCEls
       | loop count body iterVar start step =>
