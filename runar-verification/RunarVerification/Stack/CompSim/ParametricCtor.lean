@@ -1006,7 +1006,7 @@ private theorem removeConsumedAtDepthsGo_noPH :
       unfold Lower.removeConsumedAtDepths.go
       dsimp only
       have hStep : hasPlaceholderOps (if d = 0 then [StackOp.drop] else if d = 1 then [StackOp.nip]
-          else if d = 2 then [.opcode "OP_ROT", .drop] else [.push (.bigint (Int.ofNat d)), .opcode "OP_ROLL", .drop]) = false := by
+          else if d = 2 then [.rot, .drop] else [.roll d, .drop]) = false := by
         split; · rfl
         · split; · rfl
           · split <;> rfl

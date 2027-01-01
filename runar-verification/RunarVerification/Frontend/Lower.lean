@@ -103,8 +103,11 @@ def lowerExprs (ctx : LowerCtx) : List Expr → List String × LowerCtx
 end
 
 mutual
-/-- Lower a single AST statement into `LowerCtx`. -/
-def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
+/-- Lower a single AST statement into `LowerCtx`. `readsAfter` carries the
+identifiers read after this statement (enclosing statements + loop continuation),
+used by X-0032 `collectNestedMergedLocals` (`04-anf-lower.ts:2038`). -/
+def lowerStmt (ctx : LowerCtx) (st : Stmt) (readsAfter : List String := []) : LowerCtx :=
+  match st with
   | .varDecl nm init =>
       let (valRef, ctx1) := lowerExpr ctx init
       let ctx2 := ctx1.emitNamed nm (.loadConst (.refAlias valRef))
@@ -117,13 +120,17 @@ def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
       (ctx1.emitFresh (.assert cRef)).2
   | .ifStmt cond thn els =>
       let (cRef, ctx1) := lowerExpr ctx cond
-      let reassigned :=
+      let directLocals :=
         (dedupStringsOrder [] (directAssignedNamesStmts thn ++ directAssignedNamesStmts els)).filter
           (ctx1.locals.contains ·)
+      let nestedLocals :=
+        (dedupStringsOrder directLocals (nestedAssignedNamesStmts false thn ++ nestedAssignedNamesStmts false els)).filter
+          (fun nm => ctx1.locals.contains nm && readsAfter.contains nm)
+      let reassigned := directLocals ++ nestedLocals
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let tCtx := lowerStmts tInit thn
+      let tCtx := lowerStmts tInit thn readsAfter
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let eCtx := lowerStmts eInit els
+      let eCtx := lowerStmts eInit els readsAfter
       let (thnBs, elsBs, results) :=
         if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then
           (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned)
@@ -132,8 +139,9 @@ def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
       let ctxMerged : LowerCtx := { ctx1 with nextTemp := eCtx.nextTemp }
       (ctxMerged.emitFresh (.ifVal cRef thnBs elsBs results)).2
   | .forLoop iv start count step body =>
+      let bodyReads := stmtsReads body ++ readsAfter
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      let bCtx := lowerStmts bInit body
+      let bCtx := lowerStmts bInit body bodyReads
       let ctxAfter : LowerCtx := { ctx with nextTemp := bCtx.nextTemp }
       (ctxAfter.emitFresh (.loop count bCtx.bindings iv start step)).2
   | .exprStmt e =>
@@ -146,9 +154,10 @@ def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
       (ctx.emitFresh (.rawScript bytes inA outA)).2
 
 /-- Lower a sequence of AST statements into `LowerCtx`. -/
-def lowerStmts (ctx : LowerCtx) : List Stmt → LowerCtx
+def lowerStmts (ctx : LowerCtx) (ss : List Stmt) (readsAfter : List String := []) : LowerCtx :=
+  match ss with
   | [] => ctx
-  | st :: rest => lowerStmts (lowerStmt ctx st) rest
+  | st :: rest => lowerStmts (lowerStmt ctx st (stmtsReads rest ++ readsAfter)) rest readsAfter
 end
 
 /-- Lower a single `MethodAST` into an `ANFMethod`. -/

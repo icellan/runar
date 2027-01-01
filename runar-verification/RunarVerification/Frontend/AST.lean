@@ -105,6 +105,55 @@ def directAssignedNamesStmts : List Stmt → List String
   | .assign nm _ :: rest => nm :: directAssignedNamesStmts rest
   | _ :: rest => directAssignedNamesStmts rest
 
+mutual
+/-- Collect every local/param variable name read by an expression (`04-anf-lower.ts:1270`). -/
+def exprReads : Expr → List String
+  | .var nm => [nm]
+  | .binOp _ l r _ => exprReads l ++ exprReads r
+  | .unaryOp _ o _ => exprReads o
+  | .call _ args => exprsReads args
+  | .methodCall _ args => exprsReads args
+  | .ternary c t e => exprReads c ++ exprReads t ++ exprReads e
+  | .arrayLit elems => exprsReads elems
+  | _ => []
+
+def exprsReads : List Expr → List String
+  | [] => []
+  | e :: es => exprReads e ++ exprsReads es
+end
+
+mutual
+/-- Collect every variable name read by a statement (`04-anf-lower.ts:1238`).
+Plain identifier assignment targets are writes, not reads. -/
+def stmtReads : Stmt → List String
+  | .varDecl _ init => exprReads init
+  | .assign _ val => exprReads val
+  | .assert cond => exprReads cond
+  | .ifStmt cond thn els => exprReads cond ++ stmtsReads thn ++ stmtsReads els
+  | .forLoop _ _ _ _ body => stmtsReads body
+  | .exprStmt e => exprReads e
+  | .returnStmt e => exprReads e
+  | .rawScript _ _ _ => []
+
+def stmtsReads : List Stmt → List String
+  | [] => []
+  | s :: rest => stmtReads s ++ stmtsReads rest
+end
+
+/-- X-0032: collect local variable names reassigned inside a nested `if` arm
+(at any depth; loop bodies reset `inNested := false` per F-0130), matching TS
+`collectNestedMergedLocals` (`04-anf-lower.ts:2038`). -/
+def nestedAssignedNamesStmts (inNested : Bool) : List Stmt → List String
+  | [] => []
+  | .ifStmt _ thn els :: rest =>
+      nestedAssignedNamesStmts true thn ++ nestedAssignedNamesStmts true els ++
+        nestedAssignedNamesStmts inNested rest
+  | .forLoop _ _ _ _ body :: rest =>
+      nestedAssignedNamesStmts false body ++ nestedAssignedNamesStmts inNested rest
+  | .assign nm _ :: rest =>
+      (if inNested then [nm] else []) ++ nestedAssignedNamesStmts inNested rest
+  | _ :: rest => nestedAssignedNamesStmts inNested rest
+
 /-- Deduplicate a list of strings preserving first-occurrence order. -/
 def dedupStrings : List String → List String
   | [] => []
