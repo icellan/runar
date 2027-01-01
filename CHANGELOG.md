@@ -224,6 +224,12 @@ keeps the script it was created with. This list is not complete.
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.
 
+### All compilers: a loop in one arm of an `if` / `else` compiles (#280)
+
+- An `if` with an `else` was refused when an arm assigned an outer local only inside a `for` loop and neither arm
+  assigned a local or a property outside one, as in `if (c) { } else { for (...) { x = 2n; } }`. All seven compilers
+  now compile it. No in-repo contract compiles to different bytes.
+
 ### All compilers: `data[i]` on a ByteString is defined (F-1420)
 
 - `data[i]` on a `ByteString` (or `PubKey`, `Sha256`, ...) is the unsigned value, 0 to 255, of the byte at index `i`,
@@ -453,6 +459,9 @@ keeps the script it was created with. This list is not complete.
 - Fixed: `WhatsOnChainProvider.buildTxPath` returns the path that the provider requests, `/tx/{txid}/hex`. It returned
   `/tx/hash/{txid}`, which the provider no longer uses (F-1605).
 - Fixed: a refusal text in `sdk_errors` that is longer than its buffer is cut and ends in `...`. It was empty (F-1730).
+- Changed: `buildLeanDeployedVerifySpecJson` returns `error.InvalidIrJson` when `ir_json` is not exactly one JSON object
+  without repeated keys. It copied the text into the spec unchecked, so text after the object could add or repeat
+  fields of the spec, such as `templateHex`.
 
 ### SDKs: `fromUtxo` and `fromTxId` refuse a script of another contract (F-0308)
 

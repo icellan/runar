@@ -1033,28 +1033,33 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- regenerated the 6 moved anchors (`convergence-proof`, `ec-demo`,
 -- `ec-primitives`, `ec-unit`, `schnorr-zkp`, `state-covenant`), confirmed the
 -- other 16 `[fresh]`, and verified 105/106 byte-exact (0ms–3410ms).
-  ⟨"babybear",           .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1246582b:bfa14cc6028d2339"⟩,
+-- 2027-01-01 (issue #280): `Lower.armDeclaredOf` gives each arm of an `if` with an
+-- else-arm a declared-arm context, moving the executable model fingerprint to
+-- v2:28f:1246822b:cf93d64d54e651fa. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- re-derived all 22 anchors: every one `[fresh]` and byte-identical to the stored
+-- constant, 105/106 byte-exact. Only the fingerprints move.
+  ⟨"babybear",           .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1246822b:cf93d64d54e651fa"⟩,
 ]
 
 /--

@@ -1329,6 +1329,60 @@ export class HelperOwnLoop extends SmartContract {
 }
 `,
   },
+  {
+    // Issue #280: a loop in one arm of an `if`/`else` that declares no results.
+    name: 'i280-loop-in-else',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class LoopInElse extends SmartContract {
+  constructor() { super(); }
+  public unlock(c: boolean, e: bigint) {
+    let x = 1n;
+    if (c) { } else { for (let i = 0n; i < 3n; i++) { x = i + 5n; } }
+    assert(x === e);
+  }
+}
+`,
+  },
+  {
+    // The same in a stateful body, where the slot drop runs in `checkStatefulLoopIters`.
+    name: 'i280-stateful-loop-in-then',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert } from 'runar-lang';
+export class StatefulLoopInThen extends StatefulSmartContract {
+  a: bigint;
+  b: bigint;
+  constructor(a: bigint, b: bigint) { super(a, b); this.a = a; this.b = b; }
+  public m(x: bigint, limit: bigint) {
+    let na = 0n;
+    let nb = 0n;
+    if (x < limit) { for (let i = 0n; i < 2n; i++) { na = na + x; nb = nb + na; } } else { assert(x > 0n); }
+    this.addOutput(1000n, na, nb);
+  }
+}
+`,
+  },
+  {
+    // Compiled before issue #280 too, and must keep its certificate.
+    name: 'i280-stateful-loop-in-else',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert } from 'runar-lang';
+export class StatefulLoopInElse extends StatefulSmartContract {
+  a: bigint;
+  b: bigint;
+  constructor(a: bigint, b: bigint) { super(a, b); this.a = a; this.b = b; }
+  public m(x: bigint, limit: bigint) {
+    let na = 0n;
+    let nb = 0n;
+    if (x < limit) { } else { for (let i = 0n; i < 2n; i++) { na = na + x; } }
+    this.addOutput(1000n, na, nb);
+  }
+}
+`,
+  },
 ];
 
 function compileSource(name: string, src: string, fold: boolean) {

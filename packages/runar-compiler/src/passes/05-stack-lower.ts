@@ -3535,15 +3535,17 @@ class LoweringContext {
     // trims its arms down to them, so its arms get the rule. An `if` WITHOUT
     // results nested in such an arm gets it too, against its own parent's
     // counts: whatever its arms leave behind flows straight into the enclosing
-    // arm's trim, results of the enclosing `if` included. Every other `if`
-    // keeps its existing paths.
+    // arm's trim, results of the enclosing `if` included. So does an `if` with
+    // an else-arm (issue #280): its arms must leave the same slots, and only
+    // the arm with the loop holds the extra copy. Every other `if` keeps its
+    // existing paths.
     let declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
     const parentCounts = new Map<string, number>();
     for (let d = 0; d < this.stackMap.depth; d++) {
       const n = this.stackMap.peekAtDepth(d);
       if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
     }
-    if ((results.length > 0 || this.declaredArm !== null) && !terminalAssert && !this.inInlinedHelper) {
+    if ((results.length > 0 || elseBindings.length > 0 || this.declaredArm !== null) && !terminalAssert && !this.inInlinedHelper) {
       declaredArm = { parentCounts, results };
     }
     thenCtx.declaredArm = declaredArm;

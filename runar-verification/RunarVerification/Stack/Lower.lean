@@ -4799,12 +4799,24 @@ def drainBranchPrivateResidue (preIfNames : List String) (sm : StackMap) :
     (List StackOp × StackMap) :=
   removeConsumedAtDepths.go sm (drainBranchPrivateResidueDepths preIfNames sm)
 
-/-- F-0130: enclosing declared-results `if` arm context (`parentSm` records the
+/-- F-0130: enclosing `if` arm context (`parentSm` records the
 parent stack at arm entry; `results` are the declared results). -/
 structure DeclaredArm where
   parentSm : StackMap
   results  : List String
   deriving Repr, BEq, DecidableEq
+
+/-- F-0130: the context the arms of an `if` get. `none` inside an inlined helper,
+and for an `if` without results and without an else-arm (issue #280) that is not
+nested in an arm with a context of its own. `declaredArm` is the enclosing arm's
+context, whose results do not carry over: the `if` applies its own list
+(`05-stack-lower.ts`, `lowerIf`). -/
+def armDeclaredOf (inInlinedHelper : Bool) (smBranch : StackMap)
+    (results : List String) (els : List ANFBinding)
+    (declaredArm : Option DeclaredArm) : Option DeclaredArm :=
+  if inInlinedHelper then none
+  else if results.isEmpty && els.isEmpty && declaredArm.isNone then none
+  else some { parentSm := smBranch, results := results }
 
 /-- F-0130 inner loop: drop the 2nd occurrence of `name` (immediately below the
 new top-of-stack slot) until `sm.countName name ≤ held`. -/
@@ -5666,19 +5678,8 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       let thnLocal := thn.map (fun b => b.name)
       let elsLocal := els.map (fun b => b.name)
       let preIfNames := smBranch.names
-      -- F-0130: arms of a declared-results `if` (or an `if` nested inside one,
-      -- outside an inlined helper) carry `declaredArm` so loop rebinds drop
-      -- stale predecessors (`05-stack-lower.ts:3187-3198`).
-      let enclosingResults : Option (List String) :=
-        match results with
-        | _ :: _ => some results
-        | []     => declaredArm.map (·.results)
-      let armDeclared : Option DeclaredArm :=
-        if inInlinedHelper then none
-        else
-          match enclosingResults with
-          | none => none
-          | some res => some { parentSm := smBranch, results := res }
+      -- F-0130: with a context, loop rebinds in the arms drop stale predecessors.
+      let armDeclared := armDeclaredOf inInlinedHelper smBranch results els declaredArm
       -- Each arm inherits the parent's raw-slot markers
       -- (`05-stack-lower.ts:2485`, `2503`); `collectRawSlots` already folded
       -- both arms' own contributions into the method-wide set.

@@ -4823,9 +4823,9 @@ public final class StackLower {
             LoweringContext thenCtx = subContext();
             thenCtx.outerProtectedRefs = protectedRefs;
             thenCtx.insideBranch = true;
-            // F-0130: see dropRebindPredecessors. Only an `if` that declares
-            // results trims its arms down to them; every other `if` keeps its
-            // existing paths. The else-arm takes the same value in lowerIfMid.
+            // F-0130: see dropRebindPredecessors. An `if` that declares
+            // results trims its arms down to them; the other cases are below,
+            // where `declaredArm` is set. The else-arm takes the same value in lowerIfMid.
             thenCtx.inInlinedHelper = inInlinedHelper;
             // F-0032: names an enclosing loop reads again although nothing after
             // this `if` in its body does, unless the rest of the body rebinds them.
@@ -4839,8 +4839,10 @@ public final class StackLower {
             // An `if` WITHOUT results nested in such an arm gets the rule too,
             // against its own parent's counts: whatever its arms leave behind
             // flows straight into the enclosing arm's trim, results of the
-            // enclosing `if` included.
-            if ((!results.isEmpty() || declaredArm != null) && !f.terminalAssert && !inInlinedHelper) {
+            // enclosing `if` included. So does an `if` with an else-arm (issue
+            // #280): its arms must leave the same slots, and only the arm with
+            // the loop holds the extra copy.
+            if ((!results.isEmpty() || (f.elseB != null && !f.elseB.isEmpty()) || declaredArm != null) && !f.terminalAssert && !inInlinedHelper) {
                 thenCtx.declaredArm = new DeclaredArm(thenCtx.parentCounts, results);
             }
             f.protectedRefs = protectedRefs;

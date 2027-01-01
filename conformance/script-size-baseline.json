@@ -50,7 +50,7 @@
     "intent-current-block-height": 733,
     "intent-output-p2pkh": 508,
     "intent-prev-output-script": 694,
-    "loop-if-merged-locals": 1507,
+    "loop-if-merged-locals": 2258,
     "loop-shapes": 5,
     "math-demo": 14320,
     "merge-locals-prop-updates": 756,

@@ -4,6 +4,8 @@ import runar.lang.StatefulSmartContract;
 import runar.lang.annotations.Public;
 import runar.lang.types.Bigint;
 
+import static runar.lang.Builtins.assertThat;
+
 /**
  * LoopIfMergedLocals -- branch-merged locals whose merged values are DEAD in
  * the enclosing scope, which is what an {@code if} inside a loop body always
@@ -47,6 +49,21 @@ class LoopIfMergedLocals extends StatefulSmartContract {
                 na = na.plus(x);
             }
             nb = nb.plus(na);
+        }
+        this.addOutput(1000L, na, nb, this.c);
+    }
+
+    @Public
+    void oneArm(Bigint x, Bigint limit) {
+        Bigint na = Bigint.ZERO;
+        Bigint nb = Bigint.ZERO;
+        if (x.lt(limit)) {
+            for (Bigint i = Bigint.ZERO; i.lt(Bigint.of(2)); i = i.plus(Bigint.ONE)) {
+                na = na.plus(x);
+                nb = nb.plus(na);
+            }
+        } else {
+            assertThat(x.gt(Bigint.ZERO));
         }
         this.addOutput(1000L, na, nb, this.c);
     }

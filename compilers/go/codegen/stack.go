@@ -3894,11 +3894,13 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	// its arms down to them, so its arms get the rule. An `if` WITHOUT results
 	// nested in such an arm gets it too, against its own parent's counts:
 	// whatever its arms leave behind flows straight into the enclosing arm's
-	// trim, results of the enclosing `if` included. Every other `if` keeps its
+	// trim, results of the enclosing `if` included. So does an `if` with an
+	// else-arm (issue #280): its arms must leave the same slots, and only the
+	// arm with the loop holds the extra copy. Every other `if` keeps its
 	// existing paths.
 	var declaredArm *declaredArmInfo
 	parentCounts := countNamedSlots(ctx.sm)
-	if (len(results) > 0 || ctx.declaredArm != nil) && !ta && !ctx.inInlinedHelper {
+	if (len(results) > 0 || len(elseBindings) > 0 || ctx.declaredArm != nil) && !ta && !ctx.inInlinedHelper {
 		declaredArm = &declaredArmInfo{parentCounts: parentCounts, results: results}
 	}
 	thenCtx.declaredArm = declaredArm
