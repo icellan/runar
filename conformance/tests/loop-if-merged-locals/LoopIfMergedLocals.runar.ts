@@ -1,4 +1,4 @@
-import { StatefulSmartContract } from 'runar-lang';
+import { StatefulSmartContract, assert } from 'runar-lang';
 
 /**
  * LoopIfMergedLocals -- branch-merged locals whose merged values are DEAD in
@@ -21,6 +21,9 @@ import { StatefulSmartContract } from 'runar-lang';
  *   afterIf -- the K=1 arity of the same gap: the local is rebound inside the
  *              `if` and read AFTER it but still inside the loop body. Pre-fix
  *              this was REJECTED outright with `Value 'na' not found on stack`.
+ *   oneArm  -- the loop in one arm of an `if`/`else`. The `if` declares no
+ *              results, because nothing outside the loop is assigned. All seven
+ *              tiers refused this shape before issue #280.
  */
 class LoopIfMergedLocals extends StatefulSmartContract {
   a: bigint;
@@ -54,6 +57,20 @@ class LoopIfMergedLocals extends StatefulSmartContract {
         na = na + x;
       }
       nb = nb + na;
+    }
+    this.addOutput(1000n, na, nb, this.c);
+  }
+
+  public oneArm(x: bigint, limit: bigint) {
+    let na: bigint = 0n;
+    let nb: bigint = 0n;
+    if (x < limit) {
+      for (let i: bigint = 0n; i < 2n; i++) {
+        na = na + x;
+        nb = nb + na;
+      }
+    } else {
+      assert(x > 0n);
     }
     this.addOutput(1000n, na, nb, this.c);
   }

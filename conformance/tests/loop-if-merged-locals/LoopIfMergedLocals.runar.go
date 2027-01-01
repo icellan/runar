@@ -40,3 +40,19 @@ func (c *LoopIfMergedLocals) AfterIf(x runar.Bigint, limit runar.Bigint) {
 	}
 	c.AddOutput(1000, na, nb, c.C)
 }
+
+// OneArm has the loop in one arm of an if/else. The `if` declares no results,
+// because nothing outside the loop is assigned (issue #280).
+func (c *LoopIfMergedLocals) OneArm(x runar.Bigint, limit runar.Bigint) {
+	na := runar.Bigint(0)
+	nb := runar.Bigint(0)
+	if x < limit {
+		for i := runar.Bigint(0); i < 2; i++ {
+			na = na + x
+			nb = nb + na
+		}
+	} else {
+		runar.Assert(x > 0)
+	}
+	c.AddOutput(1000, na, nb, c.C)
+}

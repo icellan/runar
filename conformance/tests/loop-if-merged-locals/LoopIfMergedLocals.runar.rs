@@ -36,4 +36,18 @@ impl LoopIfMergedLocals {
         }
         self.add_output(1000, na, nb, self.c);
     }
+
+    pub fn one_arm(&mut self, x: Bigint, limit: Bigint) {
+        let mut na: Bigint = 0;
+        let mut nb: Bigint = 0;
+        if x < limit {
+            for i in 0..2 {
+                na = na + x;
+                nb = nb + na;
+            }
+        } else {
+            assert!(x > 0);
+        }
+        self.add_output(1000, na, nb, self.c);
+    }
 }

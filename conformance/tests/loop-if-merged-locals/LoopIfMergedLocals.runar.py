@@ -1,5 +1,5 @@
 from runar import (
-    StatefulSmartContract, Bigint, public,
+    StatefulSmartContract, Bigint, public, assert_,
 )
 
 
@@ -38,4 +38,16 @@ class LoopIfMergedLocals(StatefulSmartContract):
             if i < limit:
                 na = na + x
             nb = nb + na
+        self.add_output(1000, na, nb, self.c)
+
+    @public
+    def one_arm(self, x: Bigint, limit: Bigint):
+        na: Bigint = 0
+        nb: Bigint = 0
+        if x < limit:
+            for i in range(2):
+                na = na + x
+                nb = nb + na
+        else:
+            assert_(x > 0)
         self.add_output(1000, na, nb, self.c)
