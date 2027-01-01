@@ -236,13 +236,21 @@ private theorem liftUpdateChainsWithWritten_append_assert
           exact congrArg ((liftUpdateChainToSStmts nextId x branches).1 ++ ·)
             (ih written (liftUpdateChainToSStmts nextId x branches).2)
 
-private theorem lowerSStmts_append (propNames : List String) (ctx : LowerCtx) (xs ys : List SStmt) :
-    lowerSStmts propNames ctx (xs ++ ys) = lowerSStmts propNames (lowerSStmts propNames ctx xs) ys := by
+private theorem sstmtsReads_append (xs ys : List SStmt) :
+    sstmtsReads (xs ++ ys) = sstmtsReads xs ++ sstmtsReads ys := by
+  induction xs with
+  | nil => rfl
+  | cons s rest ih => simp [sstmtsReads, ih, List.append_assoc]
+
+private theorem lowerSStmts_append (propNames : List String) (ctx : LowerCtx) (xs ys : List SStmt)
+    (ra : List String := []) :
+    lowerSStmts propNames ctx (xs ++ ys) ra =
+      lowerSStmts propNames (lowerSStmts propNames ctx xs (sstmtsReads ys ++ ra)) ys ra := by
   induction xs generalizing ctx with
   | nil => rfl
   | cons st rest ih =>
-      simp only [List.cons_append, lowerSStmts]
-      exact ih (lowerSStmt propNames ctx st)
+      simp only [List.cons_append, lowerSStmts, sstmtsReads_append, List.append_assoc]
+      exact ih (lowerSStmt propNames ctx st (sstmtsReads rest ++ (sstmtsReads ys ++ ra)))
 
 private theorem statefulContinuationEpilogue_ends_with_hashOutputs
     (includesChange : Bool) (outNames dataNames : List String) (hasReplayGuard : Bool) :
@@ -319,16 +327,16 @@ theorem lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
     (propNames : List String) (methods : List SMethodAST) (m : SMethodAST)
     (hPub : m.isPublic = true)
     (hCont : isStatefulContinuationMode m.continuation = true)
-    (hNoLoc : ∀ pref e,
+    (hNoLoc : ∀ pref e ra,
       liftUpdateChainsGo propNames 0 (expandStatefulBodyWith methods m) = pref ++ [.assert e] →
       let initCtx : LowerCtx :=
         { nextTemp := 0, params := (effectiveStatefulParams m).map (·.name), locals := [], bindings := [] }
-      (lowerSStmts propNames initCtx pref).locals.contains "txPreimage" = false)
-    (hNoLoop : ∀ pref e,
+      (lowerSStmts propNames initCtx pref ra).locals.contains "txPreimage" = false)
+    (hNoLoop : ∀ pref e ra,
       liftUpdateChainsGo propNames 0 (expandStatefulBodyWith methods m) = pref ++ [.assert e] →
       let initCtx : LowerCtx :=
         { nextTemp := 0, params := (effectiveStatefulParams m).map (·.name), locals := [], bindings := [] }
-      noLoopIterVarBindings "txPreimage" (lowerSStmts propNames initCtx pref).bindings = true) :
+      noLoopIterVarBindings "txPreimage" (lowerSStmts propNames initCtx pref ra).bindings = true) :
     ∃ ep, splitHashOutputsEpilogue (lowerStatefulMethodIn propNames methods m).body = some ep := by
   have hExp : ∃ pref0 allOut,
       expandStatefulBodyWith methods m =
@@ -368,12 +376,16 @@ theorem lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
         [.assert (.binOp "===" (.call "hash256" [allOut])
                   (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes"))] := by
     rw [hExpEq]; exact liftUpdateChainsWithWritten_append_assert propNames [] 0 pref0 _
-  have hNoLoc' := hNoLoc (liftUpdateChainsGo propNames 0 pref0) _ hLiftEq
-  have hNoLoop' := hNoLoop (liftUpdateChainsGo propNames 0 pref0) _ hLiftEq
+  let finalStmt : SStmt :=
+    .assert (.binOp "===" (.call "hash256" [allOut])
+              (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes"))
+  let raPref := sstmtsReads [finalStmt] ++ []
+  have hNoLoc' := hNoLoc (liftUpdateChainsGo propNames 0 pref0) _ raPref hLiftEq
+  have hNoLoop' := hNoLoop (liftUpdateChainsGo propNames 0 pref0) _ raPref hLiftEq
   unfold lowerStatefulMethodIn
   simp only [hPub, ↓reduceIte, hLiftEq, lowerSStmts_append, lowerSStmts]
   exact splitHashOutputsEpilogue_lowerFinalAssert propNames
-    (lowerSStmts propNames initCtx (liftUpdateChainsGo propNames 0 pref0))
+    (lowerSStmts propNames initCtx (liftUpdateChainsGo propNames 0 pref0) raPref)
     allOut hNoLoc' hNoLoop'
 
 /-! ## Part 2: Universal Wire-Level `scriptSig` Push-Only & Extra-Item / Selector Converse (`F3`) -/

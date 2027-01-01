@@ -643,6 +643,61 @@ def directAssignedNamesSStmts : List SStmt → List String
   | .assign nm _ :: rest => nm :: directAssignedNamesSStmts rest
   | _ :: rest => directAssignedNamesSStmts rest
 
+mutual
+/-- Collect every local/param variable name read by a stateful expression (`04-anf-lower.ts:1270`). -/
+def sexprReads : SExpr → List String
+  | .var nm => [nm]
+  | .binOp _ l r _ => sexprReads l ++ sexprReads r
+  | .unaryOp _ o _ => sexprReads o
+  | .call _ args => sexprsReads args
+  | .methodCall _ args => sexprsReads args
+  | .ternary c t e => sexprReads c ++ sexprReads t ++ sexprReads e
+  | .arrayLit elems => sexprsReads elems
+  | .checkPreimage p _ => sexprReads p
+  | _ => []
+
+def sexprsReads : List SExpr → List String
+  | [] => []
+  | e :: es => sexprReads e ++ sexprsReads es
+end
+
+mutual
+/-- Collect every variable name read by a stateful statement (`04-anf-lower.ts:1238`). -/
+def sstmtReads : SStmt → List String
+  | .varDecl _ init => sexprReads init
+  | .assign _ val => sexprReads val
+  | .updateProp _ val => sexprReads val
+  | .assert cond => sexprReads cond
+  | .ifStmt cond thn els => sexprReads cond ++ sstmtsReads thn ++ sstmtsReads els
+  | .ifOutput cond thn els _ => sexprReads cond ++ sstmtsReads thn ++ sstmtsReads els
+  | .forLoop _ _ _ _ body => sstmtsReads body
+  | .deserializeState pre => sexprReads pre
+  | .addOutput sats svs _ => sexprReads sats ++ sexprsReads svs
+  | .addRawOutput sats sb _ => sexprReads sats ++ sexprReads sb
+  | .addDataOutput sats sb _ => sexprReads sats ++ sexprReads sb
+  | .callMethod _ args => sexprsReads args
+  | .exprStmt e => sexprReads e
+  | .returnStmt e => sexprReads e
+
+def sstmtsReads : List SStmt → List String
+  | [] => []
+  | s :: rest => sstmtReads s ++ sstmtsReads rest
+end
+
+/-- X-0032: collect local variable names reassigned inside a nested `if` arm
+in a stateful statement list (loop bodies reset `inNested := false` per F-0130),
+matching TS `collectNestedMergedLocals` (`04-anf-lower.ts:2038`). -/
+def nestedAssignedNamesSStmts (inNested : Bool) : List SStmt → List String
+  | [] => []
+  | .ifStmt _ thn els :: rest | .ifOutput _ thn els _ :: rest =>
+      nestedAssignedNamesSStmts true thn ++ nestedAssignedNamesSStmts true els ++
+        nestedAssignedNamesSStmts inNested rest
+  | .forLoop _ _ _ _ body :: rest =>
+      nestedAssignedNamesSStmts false body ++ nestedAssignedNamesSStmts inNested rest
+  | .assign nm _ :: rest =>
+      (if inNested then [nm] else []) ++ nestedAssignedNamesSStmts inNested rest
+  | _ :: rest => nestedAssignedNamesSStmts inNested rest
+
 /-! ### Reserved `___lu_` Prefix Check -/
 
 mutual
@@ -740,7 +795,7 @@ def checkSStmtsWF (propNames : List String) (methods : List SMethodAST)
       checkSStmtsWF propNames methods allowReturn allowCall params locals rest
   | .ifStmt cond thn els :: rest =>
       let reassigned :=
-        (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter
+        (dedupStringsOrder [] (assignedNamesSStmts thn ++ assignedNamesSStmts els)).filter
           (locals.contains ·)
       let armProps := updatedPropsSStmts thn ++ updatedPropsSStmts els
       reassigned.all (fun r => !armProps.contains r) &&
@@ -1445,7 +1500,9 @@ def renameLastBinding? (bs : List ANFBinding) (ref nm : String) : Option (List A
   | [] => none
 
 mutual
-def lowerSStmt (propNames : List String) (ctx : LowerCtx) : SStmt → LowerCtx
+def lowerSStmt (propNames : List String) (ctx : LowerCtx) (st : SStmt)
+    (readsAfter : List String := []) : LowerCtx :=
+  match st with
   | .varDecl nm init =>
       let (valRef, initCtx) := lowerSExpr { ctx with bindings := [] } init
       let ctx1 : LowerCtx := { initCtx with bindings := ctx.bindings ++ initCtx.bindings }
@@ -1468,16 +1525,20 @@ def lowerSStmt (propNames : List String) (ctx : LowerCtx) : SStmt → LowerCtx
       (ctx1.emitFresh (.assert cRef)).2
   | .ifStmt cond thn els =>
       let (cRef, ctx1) := lowerSExpr ctx cond
-      let reassigned :=
+      let directLocals :=
         (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter
           (ctx1.locals.contains ·)
+      let nestedLocals :=
+        (dedupStringsOrder directLocals (nestedAssignedNamesSStmts false thn ++ nestedAssignedNamesSStmts false els)).filter
+          (fun nm => ctx1.locals.contains nm && readsAfter.contains nm)
+      let reassigned := directLocals ++ nestedLocals
       let armProps := updatedPropsSStmts thn ++ updatedPropsSStmts els
       let propResults := propNames.filter (armProps.contains ·)
       let resultNames := reassigned ++ propResults
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let tCtx := lowerSStmts propNames tInit thn
+      let tCtx := lowerSStmts propNames tInit thn readsAfter
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let eCtx := lowerSStmts propNames eInit els
+      let eCtx := lowerSStmts propNames eInit els readsAfter
       let declares := reassigned.length ≥ 2 || (resultNames.length ≥ 1 && !eCtx.bindings.isEmpty)
       let (thnBs, elsBs, results, finalTemp) :=
         if declares then
@@ -1491,12 +1552,12 @@ def lowerSStmt (propNames : List String) (ctx : LowerCtx) : SStmt → LowerCtx
   | .ifOutput cond thn els bindName =>
       let (cRef, ctx1) := lowerSExpr ctx cond
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let tCtx0 := lowerSStmts propNames tInit thn
+      let tCtx0 := lowerSStmts propNames tInit thn readsAfter
       let tCtx :=
         if hasAnyOutputSStmts thn then tCtx0
         else (tCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      let eCtx0 := lowerSStmts propNames eInit els
+      let eCtx0 := lowerSStmts propNames eInit els readsAfter
       let eCtx :=
         if hasAnyOutputSStmts els then eCtx0
         else (eCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
@@ -1504,8 +1565,9 @@ def lowerSStmt (propNames : List String) (ctx : LowerCtx) : SStmt → LowerCtx
       let ctx2 := ctxMerged.emitNamed bindName (.ifVal cRef tCtx.bindings eCtx.bindings [])
       { ctx2 with locals := bindName :: ctx2.locals }
   | .forLoop iv start count step body =>
+      let bodyReads := sstmtsReads body ++ readsAfter
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      let bCtx := lowerSStmts propNames bInit body
+      let bCtx := lowerSStmts propNames bInit body bodyReads
       let ctxAfter : LowerCtx := { ctx with nextTemp := bCtx.nextTemp }
       (ctxAfter.emitFresh (.loop count bCtx.bindings iv start step)).2
   | .deserializeState pre =>
@@ -1546,9 +1608,12 @@ def lowerSStmt (propNames : List String) (ctx : LowerCtx) : SStmt → LowerCtx
       if !needsRefMaterialize ctx1.bindings rRef then ctx1
       else (ctx1.emitFresh (.loadConst (.refAlias rRef))).2
 
-def lowerSStmts (propNames : List String) (ctx : LowerCtx) : List SStmt → LowerCtx
+def lowerSStmts (propNames : List String) (ctx : LowerCtx) (ss : List SStmt)
+    (readsAfter : List String := []) : LowerCtx :=
+  match ss with
   | [] => ctx
-  | st :: rest => lowerSStmts propNames (lowerSStmt propNames ctx st) rest
+  | st :: rest =>
+      lowerSStmts propNames (lowerSStmt propNames ctx st (sstmtsReads rest ++ readsAfter)) rest readsAfter
 end
 
 /-- Lower a stateful method within contract context `(propNames, methods)`,

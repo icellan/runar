@@ -496,7 +496,8 @@ private def gcdIterOps : List StackOp :=
     .ifOp [.opcode "OP_TUCK", .opcode "OP_MOD"] none ]
 
 private def gcdBodyOps : List StackOp :=
-  gcdHeaderOps ++ (List.range 256).flatMap (fun _ => gcdIterOps) ++ [.drop]
+  gcdHeaderOps ++ (List.range 256).flatMap (fun _ => gcdIterOps) ++
+    [.opcode "OP_NOT", .opcode "OP_VERIFY"]
 
 private theorem structureFlatIfs_gcdIterOps :
     structureFlatIfs gcdIterOps = some gcdIterOps := by
@@ -549,12 +550,14 @@ private theorem runOps_gcdLoop :
     ∀ (k : Nat) (x y : Int), 0 ≤ x → 0 ≤ y →
       ∀ (stk : StackState) (rest : List Value),
         stk.stack = .vBigint y :: .vBigint x :: rest →
-        ∃ y', runOps ((List.range k).flatMap (fun _ => gcdIterOps)) stk =
-          .ok { stk with stack := .vBigint y' :: .vBigint (ANF.Eval.gcdEuclidLoop k x y) :: rest }
+        let res := ANF.Eval.gcdEuclidLoop k x y
+        runOps ((List.range k).flatMap (fun _ => gcdIterOps)) stk =
+          .ok { stk with stack := .vBigint res.2 :: .vBigint res.1 :: rest }
   | 0, x, y, _, _, stk, rest, hStk => by
       cases stk; simp only at hStk; subst hStk
-      exact ⟨y, by simp [ANF.Eval.gcdEuclidLoop, runOps]⟩
+      simp [ANF.Eval.gcdEuclidLoop, runOps]
   | k + 1, x, y, hx, hy0, stk, rest, hStk => by
+      dsimp only
       have hRange : (List.range (k + 1)).flatMap (fun _ => gcdIterOps) =
           gcdIterOps ++ (List.range k).flatMap (fun _ => gcdIterOps) := by
         rw [List.range_succ_eq_map, List.flatMap_cons, List.flatMap_map]
@@ -569,27 +572,37 @@ private theorem runOps_gcdLoop :
 
 private theorem runOps_gcdBody (a b : Int) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBigint b :: .vBigint a :: rest) :
-    let resG := ANF.Eval.gcdEuclidLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
-    runOps gcdBodyOps stk = .ok { stk with stack := .vBigint resG :: rest } := by
+    let res := ANF.Eval.gcdEuclidLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
+    (res.2 = 0 → runOps gcdBodyOps stk = .ok { stk with stack := .vBigint res.1 :: rest }) ∧
+    (res.2 ≠ 0 → ∃ e, runOps gcdBodyOps stk = .error e) := by
   dsimp only
   cases stk with | mk st alt o p pre =>
   simp only at hStk; subst hStk
   let s0 : StackState := { stack := [], altstack := alt, outputs := o, props := p, preimage := pre }
+  let res := ANF.Eval.gcdEuclidLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
   have hHead : runOps gcdHeaderOps { s0 with stack := .vBigint b :: .vBigint a :: rest } =
       .ok { s0 with stack := .vBigint (Int.ofNat b.natAbs) :: .vBigint (Int.ofNat a.natAbs) :: rest } := by
     unfold gcdHeaderOps
     rw [m_abs, m_swap, m_abs, m_swap, Stack.Eval.runOps_nil]
-  unfold gcdBodyOps
-  change runOps (gcdHeaderOps ++ (List.range 256).flatMap (fun _ => gcdIterOps) ++ [.drop])
-    { s0 with stack := .vBigint b :: .vBigint a :: rest } = _
-  rw [runOps_append, runOps_append, hHead]
-  dsimp only
-  obtain ⟨y', hLoop⟩ := runOps_gcdLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
-    (Int.natCast_nonneg _) (Int.natCast_nonneg _)
-    { s0 with stack := .vBigint (Int.ofNat b.natAbs) :: .vBigint (Int.ofNat a.natAbs) :: rest } rest rfl
-  rw [hLoop]
-  dsimp only
-  rw [m_drop, Stack.Eval.runOps_nil]
+  have hPre :
+      runOps gcdBodyOps { s0 with stack := .vBigint b :: .vBigint a :: rest } =
+      runOps [.opcode "OP_NOT", .opcode "OP_VERIFY"]
+        { s0 with stack := .vBigint res.2 :: .vBigint res.1 :: rest } := by
+    unfold gcdBodyOps
+    rw [runOps_append, runOps_append, hHead]
+    dsimp only
+    rw [runOps_gcdLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
+      (Int.natCast_nonneg _) (Int.natCast_nonneg _)
+      { s0 with stack := .vBigint (Int.ofNat b.natAbs) :: .vBigint (Int.ofNat a.natAbs) :: rest } rest rfl]
+  constructor
+  · intro hZero
+    rw [hPre, hZero]
+    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, asBool?, res, s0]
+  · intro hNe
+    rw [hPre]
+    refine ⟨.assertFailed, ?_⟩
+    have hDecF : decide (res.2 = 0) = false := decide_eq_false hNe
+    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, asBool?, hDecF]
 
 /-! ## 5. `log2(n)` (N-103) — Exact `⌊log2(n)⌋` Bridge Proof -/
 
@@ -1250,15 +1263,27 @@ theorem sim_statefulBinding_math
                       rw [lowerValueP_call_gcd]
                       refine ⟨rfl, rfl, _, structureFlatIfs_append hLoadS structureFlatIfs_gcdBodyOps, ?_⟩
                       have hNotExt : String.startsWith "gcd" "extract" = false := by decide +kernel
-                      let resG := ANF.Eval.gcdEuclidLoop 256 (Int.ofNat ia.natAbs) (Int.ofNat ib.natAbs)
-                      left
-                      refine ⟨anf.addBinding bn (.vBigint resG),
-                        { stk2 with stack := .vBigint resG :: tail },
-                        by rw [evalValuePS_call_helper]; simp [resG, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa hSha, lookupRef_of_lookupBinding_h hLb hShb, ANF.Eval.callBuiltinStateful?, ANF.Eval.gcdStateful, hNotExt, Bind.bind, Except.bind, Pure.pure, Except.pure],
-                        by rw [runOps_append, hRunLoad]; dsimp only; exact runOps_gcdBody ia ib stk2 tail hStk2,
-                        ?_⟩
-                      simpa [StackState.push, sm1, t1, c1] using
-                        sStateInv_push_bind_helper hInvPop bn (.vBigint resG) .tInt trivial
+                      let res := ANF.Eval.gcdEuclidLoop 256 (Int.ofNat ia.natAbs) (Int.ofNat ib.natAbs)
+                      have hGcdRun := runOps_gcdBody ia ib stk2 tail hStk2
+                      by_cases hConv : res.2 = 0
+                      · left
+                        have hConv' : (ANF.Eval.gcdEuclidLoop 256 (ia.natAbs : Int) (ib.natAbs : Int)).2 = 0 := hConv
+                        refine ⟨anf.addBinding bn (.vBigint res.1),
+                          { stk2 with stack := .vBigint res.1 :: tail },
+                          by rw [evalValuePS_call_helper]; simp [res, List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa hSha, lookupRef_of_lookupBinding_h hLb hShb, ANF.Eval.callBuiltinStateful?, ANF.Eval.gcdStateful, hNotExt, hConv', Bind.bind, Except.bind, Pure.pure, Except.pure],
+                          by rw [runOps_append, hRunLoad]; dsimp only; exact hGcdRun.1 hConv,
+                          ?_⟩
+                        simpa [StackState.push, sm1, t1, c1] using
+                          sStateInv_push_bind_helper hInvPop bn (.vBigint res.1) .tInt trivial
+                      · obtain ⟨eStk, hErrStk⟩ := hGcdRun.2 hConv
+                        have hConv' : (ANF.Eval.gcdEuclidLoop 256 (ia.natAbs : Int) (ib.natAbs : Int)).2 ≠ 0 := hConv
+                        right
+                        refine ⟨.assertFailed, eStk, ?_, ?_⟩
+                        · rw [evalValuePS_call_helper]
+                          simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding_h hLa hSha,
+                            lookupRef_of_lookupBinding_h hLb hShb, ANF.Eval.callBuiltinStateful?,
+                            ANF.Eval.gcdStateful, hNotExt, hConv', Bind.bind, Except.bind, Pure.pure, Except.pure]
+                        · rw [runOps_append, hRunLoad]; dsimp only; exact hErrStk
                   · simp only [t1, c1, hTgb, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
             · simp only [hTga, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
   · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hChk

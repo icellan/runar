@@ -453,12 +453,9 @@ private theorem runOps_reconcileRoll_drop_so (d : Nat) (hd : d ≥ 2) (stk : Sta
               rcases st with _ | ⟨a, _ | ⟨b, _ | ⟨c, rs⟩⟩⟩ <;> simp at hLen
               simp [runOps, stepNonIf, applyRot, applyDrop]
           | succ n =>
-              have hNN : ¬(((n : Int) + 3) < 0) := by omega
-              have hTN : ((n : Int) + 3).toNat = n + 3 := by omega
-              have hNotLe : ¬(st.length ≤ n + 3) := by omega
+              have hNotGe : ¬(n + 3 ≥ st.length) := by omega
               have hEqN : n + 1 + 1 + 1 = n + 3 := by omega
-              simp [runOps, stepNonIf, runOpcode, applyRoll, applyDrop, StackState.push, StackState.pop?,
-                asNonNegativeNat?, asInt?, hNN, hTN, hNotLe, hEqN]
+              simp [runOps, stepNonIf, applyRoll, applyDrop, hNotGe, hEqN]
 
 private theorem removePropEntryAux_spec (propName : String) :
     ∀ (d : Nat) (preVals : List Value) (tailSm : StackMap) (tailVals : List Value)

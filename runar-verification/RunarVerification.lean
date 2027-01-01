@@ -130,6 +130,7 @@ import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.Stack.CompSim.BindingVariantAllProof
 import RunarVerification.Stack.CompSim.WireUnlockConverse
 import RunarVerification.Stack.CompSim.FtMultiByteMerge
+import RunarVerification.Stack.CompSim.LargeScriptCheckers
 import RunarVerification.AxiomAuditCmd
 
 /-!
