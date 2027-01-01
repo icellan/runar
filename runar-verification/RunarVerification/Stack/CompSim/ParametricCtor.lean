@@ -1451,7 +1451,7 @@ private theorem list_isEmpty_append {α : Type} (xs ys : List α) :
     (xs ++ ys).isEmpty = (xs.isEmpty && ys.isEmpty) := by
   cases xs <;> rfl
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 400000 in
 private theorem lower_bindReadonlyCtor_ifVal_nil_none
     (progMethods : List ANFMethod) (props : List ANFProperty) (ctorArgs : Nat → PushVal)
     (budget idx : Nat) (lu : List (String × Nat)) (prot lb : List String)
@@ -1555,7 +1555,7 @@ private theorem lower_bindReadonlyCtor_ifVal_nil_none
                   substitutePlaceholdersTree.eq_2, substitutePlaceholdersTree.eq_1,
                   substTree_ifOp_none, substTree_ifOp_some, List.append_nil]
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 400000 in
 private theorem lower_bindReadonlyCtor_ifVal_nil_some
     (progMethods : List ANFMethod) (props : List ANFProperty) (ctorArgs : Nat → PushVal)
     (budget idx : Nat) (lu : List (String × Nat)) (prot lb : List String)
