@@ -32,6 +32,12 @@ import (
 // whether a boolean's true / false outcome relies on a large locktime, and a
 // second, stricter-only gate (ltGate2) is charged where that outcome is
 // consumed.
+//
+// Not seen here (full list in locktime-domain.ts): a locktime equated with
+// `continuationAmount()` and a gate on that amount, which the other six tiers accept
+// from source. Go refuses it there too, because its source path also runs the
+// --ir rule, which ties the amount as the parameter `_newAmount`. And the plain
+// read as a size argument, `num2bin(x, lt)`, in every tier and on --ir.
 
 // LocktimeDomainMessage is the shared D26 error text.
 func LocktimeDomainMessage(method string) string {

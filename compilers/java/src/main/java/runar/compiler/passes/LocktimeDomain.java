@@ -80,6 +80,11 @@ import runar.compiler.ir.ast.Visibility;
  * a level (the DIRECT.. bits) saying whether a boolean's true / false outcome
  * relies on a large locktime, and a second, stricter-only gate (G2) is charged
  * where that outcome is consumed.
+ *
+ * <p>Not seen here (full list in locktime-domain.ts): a locktime equated with
+ * {@code continuationAmount()} and a gate on that amount, which this source rule accepts
+ * (as do the other tiers except Go) and every --ir path refuses. And the plain
+ * read as a size argument, {@code num2bin(x, lt)}, in every tier and on --ir.
  */
 public final class LocktimeDomain {
 

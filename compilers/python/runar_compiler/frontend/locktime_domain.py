@@ -28,6 +28,11 @@ F-0459: a lower bound also has spellings that are no lower-bound compare
 { assert(false) }``). Each value carries a level (the DIRECT.. bits) saying
 whether a boolean's true / false outcome relies on a large locktime, and a
 second, stricter-only gate (G2) is charged where that outcome is consumed.
+
+Not seen here (full list in locktime-domain.ts): a locktime equated with
+``continuationAmount()`` and a gate on that amount, which this source rule accepts
+(as do the other tiers except Go) and every --ir path refuses. And the plain
+read as a size argument, ``num2bin(x, lt)``, in every tier and on --ir.
 """
 
 from __future__ import annotations

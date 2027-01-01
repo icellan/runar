@@ -64,8 +64,18 @@
  * (`assert(false)`). It only ever adds refusals: the first rule's gates and pins
  * are untouched.
  *
- * Not seen (no gate, so no error): a locktime read by slicing the raw preimage
- * instead of extractLocktime, or inside `asm` bytes.
+ * Not seen (no gate, so no error):
+ *   - a locktime read by slicing the raw preimage instead of extractLocktime,
+ *     or inside `asm` bytes;
+ *   - from source only: `assert(lt === continuationAmount())` with a gate on
+ *     `continuationAmount()`. The source rule has no name to tie for that
+ *     builtin. TS, Rust, Python, Ruby, Java and Zig accept such a source. Every
+ *     `--ir` path refuses it, because there the amount is the parameter
+ *     `_newAmount`, and so does Go from source, because Go also runs the `--ir`
+ *     rule on its source path. Both refuse the equality alone too;
+ *   - the plain read as a size argument: `num2bin(x, lt)` aborts when lt is
+ *     below the byte length of x. Only numbers computed from the read are
+ *     charged there. A lock at height H would need an H-byte x.
  */
 import type { ANFBinding, ANFMethod, ANFProgram, ANFValue } from '../ir/index.js';
 import type { ContractNode, Expression, MethodNode, Statement } from '../ir/index.js';
