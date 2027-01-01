@@ -3158,7 +3158,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
             let thnLU := Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn)
             let elsLU := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
             let preIfNames := smBranch.names
-            let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+            let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
             match checkStatefulBindings progMethods props uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared,
                   checkStatefulBindings progMethods props uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared with
             | some stThnBody, some stElsBody =>
@@ -4710,7 +4710,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
               let thnLU := Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn)
               let elsLU := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
               let preIfNames := smBranch.names
-              let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+              let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
               cases hThn : checkStatefulBindings progMethods props uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared with
               | none =>
                   have hThn' := hThn
@@ -7786,7 +7786,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
               let thnLU := Lower.extendLastUsesForHelpers progMethods props thn (Lower.computeLastUses thn)
               let elsLU := Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els)
               let preIfNames := smBranch.names
-              let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+              let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
               cases hThn : checkStatefulBindings progMethods props uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared with
               | none =>
                   have hThn' := hThn

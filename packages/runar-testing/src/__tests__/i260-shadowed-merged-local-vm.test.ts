@@ -102,6 +102,20 @@ const NESTED: Record<string, string> = {
     if (n > 0n) { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }`,
   m281: `let v0: bigint = 3n; let v1: bigint = 4n;
     if (n > 0n) { if (v1 > 1n) { v0 = 1n; v0 = v0 + v1; } }`,
+  // #280 as filed: valid source the compiler refused.
+  i280: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (v0 > 4n) { } else { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }`,
+  // The same gap with a runtime condition and more laps: a one-lap loop hides
+  // a first-lap value, and the other arm must keep the inherited one.
+  i280else3: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 7n) { } else { for (let i = 0n; i < 3n; i++) { v0 = i + n; } }`,
+  i280then3: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 7n) { for (let i = 0n; i < 3n; i++) { v0 = v0 + 1n; v1 = v0; } } else { assert(n >= 0n); }`,
+  // Controls: neighbours of the gap that compiled correctly before the fix.
+  i280both: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 7n) { for (let i = 0n; i < 2n; i++) { v0 = v0 + n; } } else { for (let i = 0n; i < 3n; i++) { v1 = v1 + 2n; } }`,
+  i280inner: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 7n) { if (n > 8n) { for (let i = 0n; i < 2n; i++) { v0 = v0 + n; } } } else { assert(n >= 0n); }`,
 };
 
 /**
@@ -217,41 +231,21 @@ class N extends SmartContract {
   }
 }
 `;
-      const evaluate = new Function('n', `${body.replace(/: bigint/g, '')}; return [v0, v1];`) as
-        (n: bigint) => [bigint, bigint];
+      const evaluate = new Function('n', 'assert', `${body.replace(/: bigint/g, '')}; return [v0, v1];`) as
+        (n: bigint, assert: (ok: boolean) => void) => [bigint, bigint];
       const tc = TestContract.fromSource(source, { k: 1n }, 'N.runar.ts');
-      const sc = ScriptExecutionContract.fromSource(source, { k: 1n }, 'N.runar.ts');
-      for (const n of [0n, 1n, 7n, 8n, 9n, 10n, 11n]) {
-        const [e0, e1] = evaluate(n);
-        expect(tc.call('v', { n, e0, e1 }).success, `${shape} n=${n} source`).toBe(true);
-        expect(sc.execute('v', [n, e0, e1]).success, `${shape} n=${n} script`).toBe(true);
-        expect(sc.execute('v', [n, e0 + 1n, e1]).success, `${shape} n=${n} wrong e0`).toBe(false);
+      for (const disableConstantFolding of [true, false]) {
+        const sc = ScriptExecutionContract.fromSource(source, { k: 1n }, 'N.runar.ts', { disableConstantFolding });
+        for (const n of [0n, 1n, 7n, 8n, 9n, 10n, 11n]) {
+          const [e0, e1] = evaluate(n, (ok) => { if (!ok) throw new Error('assert'); });
+          const tag = `${shape} n=${n} fold=${!disableConstantFolding}`;
+          expect(tc.call('v', { n, e0, e1 }).success, `${tag} source`).toBe(true);
+          expect(sc.execute('v', [n, e0, e1]).success, `${tag} script`).toBe(true);
+          expect(sc.execute('v', [n, e0 + 1n, e1]).success, `${tag} wrong e0`).toBe(false);
+          expect(sc.execute('v', [n, e0, e1 + 1n]).success, `${tag} wrong e1`).toBe(false);
+        }
       }
     });
-  }
-});
-
-/**
- * #280 is still open: this valid source does not compile. The refusal is safe
- * (no script), so it is pinned here. When #280 is fixed this test fails; move
- * the body into `NESTED` as `i280` so that the script is executed instead.
- */
-it('#280 (open): a local rebound only in a loop inside an else arm is refused, not miscompiled', () => {
-  const source = `import { SmartContract, assert } from 'runar-lang';
-
-class N extends SmartContract {
-  readonly k: bigint;
-  constructor(k: bigint) { super(k); this.k = k; }
-  public v(n: bigint, e0: bigint, e1: bigint) {
-    let v0: bigint = 3n; let v1: bigint = 4n;
-    if (v0 > 4n) { } else { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }
-    assert(v0 === e0); assert(v1 === e1);
-  }
-}
-`;
-  for (const disableConstantFolding of [true, false]) {
-    expect(() => ScriptExecutionContract.fromSource(source, { k: 1n }, 'N.runar.ts', { disableConstantFolding }))
-      .toThrow(/reassigns local 'v0' only inside a nested conditional of one arm/);
   }
 });
 

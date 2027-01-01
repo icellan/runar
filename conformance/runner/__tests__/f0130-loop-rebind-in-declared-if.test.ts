@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ScriptVM } from 'runar-testing';
 
-import { buildSourceTiers, compileHex, judge, type Tier } from '../../negatives/tier-harness.js';
+import { buildSourceTiers, compileHex, type Tier } from '../../negatives/tier-harness.js';
 import { isCiEnv } from '../../env.js';
 
 // ---------------------------------------------------------------------------
@@ -58,8 +58,8 @@ import { isCiEnv } from '../../env.js';
 // already-correct shapes keep the exact bytes the pre-fix compiler emitted,
 // except the three in NOW_HEX (stateless ones are executed too, stateful ones are compile-only); that the
 // correct shapes whose bytes the fix does move still execute correctly; and
-// that the out-of-scope shapes at the bottom are refused or compiled
-// correctly, never compiled wrong.
+// that an `if` with an else arm and no declared results, which every tier
+// refused until issue #280 was fixed, now compiles correctly (NO_RESULTS).
 //
 // What it does NOT prove: anything with constant folding disabled (the CLIs'
 // default folding is on; the fold-off run was done by hand, see the F-0130
@@ -67,8 +67,7 @@ import { isCiEnv } from '../../env.js';
 // after every parser); stateful execution (a TS-only spend of the stateful
 // variant is in packages/runar-testing/src/__tests__/
 // f0130-loop-rebind-in-declared-if-vm.test.ts). It does not fix the
-// neighbouring defects it pins or leaves alone: an `if` with code in both
-// arms and no declared results is still refused; a private helper's
+// neighbouring defects it pins or leaves alone: a private helper's
 // parameter or local named like a caller's local can still shadow it; and the
 // defect itself is NOT fixed when the `if` sits inside a private helper.
 
@@ -546,12 +545,11 @@ const STATEFUL_UNCHANGED: Record<string, string> = {
 };
 
 /**
- * Out of scope, held to "refused or correct, never compiled wrong":
- *
- * the same loop under an `if` that declares NO results but has code in both
- * arms. Refused before and after (stack-imbalanced arms).
+ * Issue #280: the same loop under an `if` that has an else arm but declares NO
+ * results. Refused by every tier (stack-imbalanced arms) until its arms got the
+ * rule too.
  */
-const REFUSED_OR_CORRECT: Record<string, Shape> = {
+const NO_RESULTS: Record<string, Shape> = {
   NoResultsElseAsserts: {
     body: `    let b = 0n;
     if (c) { ${RB(1)} } else { assert(e === 0n); }
@@ -563,6 +561,17 @@ const REFUSED_OR_CORRECT: Record<string, Shape> = {
     if (c) { ${RB(2)} } else { ${RB(1, 3)} }
     acc = acc * 10n + b;`,
     cases: [[true, 22n], [false, 33n]],
+  },
+  // Issue #280: only the else arm has code, and the loop is all of it.
+  EmptyThenLoopInElse: {
+    body: `    if (c) { } else { for (let i = 0n; i < 3n; i++) { acc = i + 5n; } }`,
+    cases: [[true, 0n], [false, 7n]],
+  },
+  LoopUnderInnerIf: {
+    body: `    let b = 0n;
+    if (c) { if (e > 0n) { ${RB(3)} } } else { assert(e === 0n); }
+    acc = acc * 10n + b;`,
+    cases: [[true, 33n], [false, 0n]],
   },
 };
 /**
@@ -890,13 +899,14 @@ describe('F-0130: a local rebound in a loop inside an if arm survives the if (al
     }
   }
 
-  for (const [name, shape] of Object.entries(REFUSED_OR_CORRECT)) {
+  for (const [name, shape] of Object.entries(NO_RESULTS)) {
     for (const tier of available) {
-      it(`${tier.id} refuses ${name} or compiles it correctly`, () => {
-        const file = write(name, stateless(name, shape.body));
-        if (judge(tier, file).verdict === 'rejected') return;
-        expectCorrect(compileHex(tier, file), shape);
+      it(`${tier.id} compiles ${name}, an if without declared results, correctly`, () => {
+        expectCorrect(hexOf(tier, name, stateless(name, shape.body)), shape);
       }, SPAWN_TIMEOUT);
     }
+    it(`all tiers emit the same bytes for ${name}`, () => {
+      expectAllTiersAgree(name, stateless(name, shape.body));
+    }, SPAWN_TIMEOUT);
   }
 });

@@ -6779,9 +6779,9 @@ const LowerCtx = struct {
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         then_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         then_ctx.in_branch = true;
-        // F-0130: see `dropRebindPredecessors`. Only an `if` that declares
-        // results trims its arms down to them; every other `if` keeps its
-        // existing paths. The else-arm takes the same value in `lowerIfMid`.
+        // F-0130: see `dropRebindPredecessors`. An `if` that declares
+        // results trims its arms down to them; the other cases are below,
+        // where `declared_arm` is set. The else-arm takes the same value in `lowerIfMid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
         then_ctx.slots_read_by_position = self.slots_read_by_position;
         then_ctx.helper_outputs = self.helper_outputs;
@@ -6790,8 +6790,11 @@ const LowerCtx = struct {
         // An `if` WITHOUT results nested in such an arm gets the rule too,
         // against its own parent's counts: whatever its arms leave behind
         // flows straight into the enclosing arm's trim, results of the
-        // enclosing `if` included.
-        if ((ie.results.len > 0 or self.declared_arm != null) and !t.terminal_assert and !self.in_inlined_helper) {
+        // enclosing `if` included. So does an `if` with an else-arm (issue
+        // #280): its arms must leave the same slots, and only the arm with the
+        // loop holds the extra copy.
+        const has_else_arm = if (ie.else_bindings) |eb| eb.len > 0 else false;
+        if ((ie.results.len > 0 or has_else_arm or self.declared_arm != null) and !t.terminal_assert and !self.in_inlined_helper) {
             then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = ie.results };
         }
         then_ctx.copy_ref_aliases = self.copy_ref_aliases;

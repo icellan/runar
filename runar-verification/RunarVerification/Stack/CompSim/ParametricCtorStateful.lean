@@ -545,7 +545,7 @@ private theorem checkStatefulBinding_ifVal_congr_abstract
                 ++ results.filter (fun n => (smBranch.depth? n).isSome)
         let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
         let thnLU := Lower.extendLastUsesForHelpers progMethods p0 thn (Lower.computeLastUses thn)
-        let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+        let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
         checkStatefulBindings progMethods p1 uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared =
         checkStatefulBindings progMethods p2 uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared)
     (hElsEq : ∀ dC,
@@ -561,7 +561,7 @@ private theorem checkStatefulBinding_ifVal_congr_abstract
                 ++ results.filter (fun n => (smBranch.depth? n).isSome)
         let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
         let elsLU := Lower.extendLastUsesForHelpers progMethods p0 els (Lower.computeLastUses els)
-        let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+        let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
         checkStatefulBindings progMethods p1 uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared =
         checkStatefulBindings progMethods p2 uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared) :
     checkStatefulBinding progMethods p1 uc γP budget idx lu outerProt constInts insideBranch arrayElems st ⟨bn, .ifVal cond thn els results, loc⟩ stateProt inInlinedHelper declaredArm =
@@ -1280,7 +1280,7 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               { st with sm := (Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1,
                         tags := (bringToTopSTags st.tags dC (!Lower.listContains outerProt cond && Lower.isLastUse lu cond idx)).drop 1,
                         localBindings := thn.map (·.name) }
-              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm)
+              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm)
             have hNoGss : Lower.valueHasGetStateScript (.ifVal cond thn els results) = false ∨ Lower.valueHasGetStateScript (.ifVal cond thn els results) = true := by
               cases Lower.valueHasGetStateScript (.ifVal cond thn els results) <;> simp
             have hCThn : checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget 0
@@ -1289,7 +1289,7 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                  else Lower.computeBranchProtected ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) lu idx outerProt
                       ++ results.filter (fun n => (((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1).depth? n).isSome))
                 (thn.map (·.name)) constInts ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) thn [] true arrayElems stateProt inInlinedHelper
-                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm) false = true := by
+                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm) false = true := by
               dsimp only [mkArmDeclared]
               cases results with
               | nil =>
@@ -1326,14 +1326,14 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               { st with sm := (Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1,
                         tags := (bringToTopSTags st.tags dC (!Lower.listContains outerProt cond && Lower.isLastUse lu cond idx)).drop 1,
                         localBindings := els.map (·.name) }
-              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm)
+              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm)
             have hCEls : checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget 0
                 (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
                 (if results.isEmpty then Lower.computeBranchProtected ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) lu idx outerProt
                  else Lower.computeBranchProtected ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) lu idx outerProt
                       ++ results.filter (fun n => (((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1).depth? n).isSome))
                 (els.map (·.name)) constInts ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) els [] true arrayElems stateProt inInlinedHelper
-                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm) false = true := by
+                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm) false = true := by
               dsimp only [mkArmDeclared]
               cases results with
               | nil =>

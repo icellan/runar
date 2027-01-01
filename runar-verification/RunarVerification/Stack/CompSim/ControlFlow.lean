@@ -1167,16 +1167,9 @@ def lowerIfValPost (condOps : List StackOp) (smBranch : StackMap)
 /-- Helper computing `armDeclared` without triggering dependent-match reversion
 in tactic proofs (`F-0130`). -/
 def mkArmDeclared (inInlinedHelper : Bool) (smBranch : StackMap)
-    (results : List String) (declaredArm : Option Lower.DeclaredArm) : Option Lower.DeclaredArm :=
-  if inInlinedHelper then none
-  else
-    let enclosingResults : Option (List String) :=
-      match results with
-      | _ :: _ => some results
-      | []     => declaredArm.map (·.results)
-    match enclosingResults with
-    | none => none
-    | some res => some { parentSm := smBranch, results := res }
+    (results : List String) (els : List ANFBinding)
+    (declaredArm : Option Lower.DeclaredArm) : Option Lower.DeclaredArm :=
+  Lower.armDeclaredOf inInlinedHelper smBranch results els declaredArm
 
 set_option maxHeartbeats 400000 in
 theorem lowerValueP_ifVal (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -1203,7 +1196,7 @@ theorem lowerValueP_ifVal (progMethods : List ANFMethod) (props : List ANFProper
      let thnLocal := thn.map (fun b => b.name)
      let elsLocal := els.map (fun b => b.name)
      let preIfNames := smBranch.names
-     let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+     let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
      let (thnBodyOps, smThnBody) := Lower.lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems stateProtected inInlinedHelper armDeclared false
      let (thnDrainOps, smThn) := Lower.drainBranchPrivateResidue preIfNames smThnBody
      let thnOps := thnBodyOps ++ thnDrainOps
@@ -2001,7 +1994,7 @@ def checkValueCF (progMethods : List ANFMethod) (props : List ANFProperty)
             let thnLocal := thn.map (fun b => b.name)
             let elsLocal := els.map (fun b => b.name)
             let preIfNames := smBranch.names
-            let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+            let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
             match checkBindingsCF progMethods props paramNames budget 0 thnLastUses innerProtected
                     thnLocal constInts rawSlots true arrayElems smBranch tagsBranch Γ ΓP thn
                     inInlinedHelper armDeclared false,
@@ -3414,7 +3407,7 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
                         let thnLocal := thn.map (fun b => b.name)
                         let elsLocal := els.map (fun b => b.name)
                         let preIfNames := smBranch.names
-                        let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+                        let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
                         cases hThn : checkBindingsCF progMethods props paramNames budget 0 thnLastUses innerProtected
                                 thnLocal constInts rawSlots true arrayElems smBranch tagsBranch Γ ΓP thn
                                 inInlinedHelper armDeclared false with
@@ -7312,7 +7305,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                         let thnLocal := thn.map (fun b => b.name)
                         let elsLocal := els.map (fun b => b.name)
                         let preIfNames := smBranch.names
-                        let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+                        let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
                         cases hThn : checkBindingsCF progMethods props paramNames budget 0 thnLastUses innerProtected
                                 thnLocal constInts rawSlots true arrayElems smBranch tagsBranch Γ ΓP thn
                                 inInlinedHelper armDeclared false with
