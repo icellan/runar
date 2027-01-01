@@ -994,7 +994,13 @@ counts only as an asserted condition or a top-level `&&` conjunct of one, on
 a plain read; a pin on a computed value, under `!` or `||`, or on the other
 branch does not count. A lower bound that is itself a timestamp literal
 (`>= 1700000000n`) pins the domain on its own, and a vacuous bound (`>= 0n`)
-is no gate. Every compiler refuses an unpinned path (on the `--ir` path too):
+is no gate. The spelling of the gate does not matter: `!(extractLocktime(p) < H)`,
+`within(extractLocktime(p), H, max)`, `max(extractLocktime(p), H) === extractLocktime(p)`,
+`if (extractLocktime(p) < H) { assert(false); }`, choosing a branch or storing a
+boolean by such a test, and an operation that fails for a small locktime (a
+divisor, a shift count, a length) all need the pin. When the compiler cannot
+tell whether a test relies on a large locktime, it asks for the pin. Every
+compiler refuses an unpinned path (on the `--ir` path too):
 
 ```
 method 'm' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate

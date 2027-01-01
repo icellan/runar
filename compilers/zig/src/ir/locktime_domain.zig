@@ -34,15 +34,6 @@ fn lastName(arm: []const types.ANFBinding) ?[]const u8 {
     return if (arm.len == 0) null else arm[arm.len - 1].name;
 }
 
-fn isPropagateBin(op: []const u8) bool {
-    for ([_][]const u8{ "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>" }) |p| if (eql(op, p)) return true;
-    return false;
-}
-
-fn isPropagateUnary(op: []const u8) bool {
-    return eql(op, "-") or eql(op, "~");
-}
-
 /// `bs[i]` is the ANF image of `currentBlockHeight()` (anf_lower.zig): a
 /// `call extractLocktime` followed in the same block by `load_const 500000000;
 /// bin_op < (bs[i], that const); assert (that compare)`. The assert runs on
@@ -85,79 +76,87 @@ fn reads(bs: []const types.ANFBinding) bool {
 
 const Defs = std.StringHashMapUnmanaged(std.ArrayListUnmanaged(types.ANFValue));
 
-const IrTaintCtx = struct {
+const IrLevelCtx = struct {
     params: *const ld.Levels,
-    prog: *Program,
+    gates: *const Gates,
 
-    fn helperLevel(c: IrTaintCtx, mc: types.ANFMethodCall, set: *const ld.Levels) u2 {
-        const levels = c.prog.a.alloc(u2, mc.args.len) catch @panic("out of memory");
-        for (mc.args, 0..) |x, i| levels[i] = if (set.contains(x)) ld.DIRECT else ld.NONE;
-        return (c.prog.helperReturn(mc.method, levels) catch @panic("out of memory")) orelse ld.NONE;
+    fn levelsOf(c: IrLevelCtx, names: []const []const u8, env: *const ld.Levels) []ld.Level {
+        const out = c.gates.prog.a.alloc(ld.Level, names.len) catch @panic("out of memory");
+        for (names, 0..) |n, i| out[i] = env.get(n) orelse ld.NONE;
+        return out;
     }
 
-    pub fn tainted(c: IrTaintCtx, v: types.ANFValue, t: *const ld.Levels) bool {
-        if (refOf(v)) |r| return t.contains(r);
-        return switch (v) {
-            .call => |call| blk: {
-                if (eql(call.func, "extractLocktime")) break :blk true;
-                for (call.args) |a| if (t.contains(a)) break :blk true;
-                break :blk false;
+    fn lastLevel(arm: []const types.ANFBinding, env: *const ld.Levels) ld.Level {
+        return if (lastName(arm)) |n| env.get(n) orelse ld.NONE else ld.NONE;
+    }
+
+    pub fn level(c: IrLevelCtx, v: types.ANFValue, env: *const ld.Levels) ld.Level {
+        if (refOf(v)) |r| return env.get(r) orelse ld.NONE;
+        const g = c.gates;
+        switch (v) {
+            .call => |call| {
+                if (eql(call.func, "extractLocktime")) return ld.DIRECT;
+                const lits = g.prog.a.alloc(ld.Lit, call.args.len) catch @panic("out of memory");
+                for (call.args, 0..) |x, i| lits[i] = g.lit(x);
+                return ld.builtinLevel(call.func, c.levelsOf(call.args, env), lits);
             },
-            .load_param => |lp| (c.params.get(lp.name) orelse ld.NONE) != ld.NONE,
-            .bin_op => |b| isPropagateBin(b.op) and (t.contains(b.left) or t.contains(b.right)),
-            .unary_op => |u| isPropagateUnary(u.op) and t.contains(u.operand),
-            .@"if" => |iff| blk: {
-                if (lastName(iff.then)) |n| if (t.contains(n)) break :blk true;
-                if (lastName(iff.@"else")) |n| if (t.contains(n)) break :blk true;
-                break :blk false;
+            .load_param => |lp| {
+                // A reassigned parameter is bound under its own name, and read
+                // back with load_param all the same (F-0459, X-0024).
+                const own = c.params.get(lp.name) orelse ld.NONE;
+                const bound = env.get(lp.name) orelse return own;
+                return ld.joinLevels(&.{ own, bound });
             },
+            .bin_op => |b| return ld.binaryLevel(
+                types.BinOperator.fromTsString(b.op),
+                env.get(b.left) orelse ld.NONE,
+                env.get(b.right) orelse ld.NONE,
+                g.lit(b.left),
+                g.lit(b.right),
+            ),
+            .unary_op => |u| return ld.unaryLevel(types.UnaryOperator.fromTsString(u.op), env.get(u.operand) orelse ld.NONE),
+            .@"if" => |iff| {
+                const arms = g.valueArms(iff);
+                return ld.ternaryLevel(env.get(iff.cond) orelse ld.NONE, lastLevel(iff.then, env), lastLevel(iff.@"else", env), arms[0], arms[1]);
+            },
+            .array_literal => |al| return ld.builtinLevel("", c.levelsOf(al.elements, env), &.{}),
             // The inlined call yields the helper's return value: it carries
             // the helper's locktime taint into the caller.
-            .method_call => |mc| c.helperLevel(mc, t) != ld.NONE,
-            else => false,
-        };
-    }
-    pub fn direct(c: IrTaintCtx, v: types.ANFValue, d: *const ld.Levels) bool {
-        if (refOf(v)) |r| return d.contains(r);
-        return switch (v) {
-            .call => |call| eql(call.func, "extractLocktime"),
-            .load_param => |lp| (c.params.get(lp.name) orelse ld.NONE) == ld.DIRECT,
-            .method_call => |mc| c.helperLevel(mc, d) == ld.DIRECT,
-            else => false,
-        };
+            .method_call => |mc| {
+                const levels = c.levelsOf(mc.args, env);
+                for (levels) |lv| if (lv == ld.BOT) return ld.BOT;
+                return (g.prog.helperReturn(mc.method, levels) catch @panic("out of memory")) orelse ld.NONE;
+            },
+            else => return ld.NONE,
+        }
     }
 };
 
 const Program = struct {
     a: Allocator,
     methods: []const types.ANFMethod,
-    exits_of: std.StringHashMapUnmanaged(u4) = .empty,
+    exits_of: std.StringHashMapUnmanaged(ld.PathSet) = .empty,
     in_progress: std.StringHashMapUnmanaged(void) = .empty,
-    returns_of: std.StringHashMapUnmanaged(u2) = .empty,
+    returns_of: std.StringHashMapUnmanaged(ld.Level) = .empty,
     returns_in_progress: std.StringHashMapUnmanaged(void) = .empty,
 
     /// A helper's RETURN level: the level of its last binding (the value the
     /// inlined call yields), given its argument levels. A cycle contributes
     /// NONE; null when `name` is no private helper.
-    fn helperReturn(p: *Program, name: []const u8, arg_levels: []const u2) Allocator.Error!?u2 {
+    fn helperReturn(p: *Program, name: []const u8, arg_levels: []const ld.Level) Allocator.Error!?ld.Level {
         const m = p.private(name) orelse return null;
         var params: ld.Levels = .empty;
-        var key: std.ArrayListUnmanaged(u8) = .empty;
-        try key.appendSlice(p.a, m.name);
-        try key.append(p.a, '|');
         for (m.params, 0..) |prm, i| {
-            const lv = if (i < arg_levels.len) arg_levels[i] else ld.NONE;
-            if (lv != ld.NONE) try params.put(p.a, prm.name, lv);
-            if (i > 0) try key.append(p.a, ',');
-            try key.append(p.a, '0' + @as(u8, lv));
+            if (i < arg_levels.len and arg_levels[i] != ld.NONE) try params.put(p.a, prm.name, arg_levels[i]);
         }
-        if (p.returns_of.get(key.items)) |lv| return lv;
-        if (p.returns_in_progress.contains(key.items) or m.body.len == 0) return ld.NONE;
-        try p.returns_in_progress.put(p.a, key.items, {});
+        const key = try ld.helperKey(p.a, m.name, m.params.len, arg_levels);
+        if (p.returns_of.get(key)) |lv| return lv;
+        if (p.returns_in_progress.contains(key) or m.body.len == 0) return ld.NONE;
+        try p.returns_in_progress.put(p.a, key, {});
         var g = try Gates.init(p, m, params);
         const lv = g.level(m.body[m.body.len - 1].name);
-        _ = p.returns_in_progress.remove(key.items);
-        try p.returns_of.put(p.a, key.items, lv);
+        _ = p.returns_in_progress.remove(key);
+        try p.returns_of.put(p.a, key, lv);
         return lv;
     }
 
@@ -169,24 +168,19 @@ const Program = struct {
         return null;
     }
 
-    fn exits(p: *Program, m: types.ANFMethod, arg_levels: []const u2) Allocator.Error!u4 {
+    fn exits(p: *Program, m: types.ANFMethod, arg_levels: []const ld.Level) Allocator.Error!ld.PathSet {
         var params: ld.Levels = .empty;
-        var key: std.ArrayListUnmanaged(u8) = .empty;
-        try key.appendSlice(p.a, m.name);
-        try key.append(p.a, '|');
         for (m.params, 0..) |prm, i| {
-            const lv = if (i < arg_levels.len) arg_levels[i] else ld.NONE;
-            if (lv != ld.NONE) try params.put(p.a, prm.name, lv);
-            if (i > 0) try key.append(p.a, ',');
-            try key.append(p.a, '0' + @as(u8, lv));
+            if (i < arg_levels.len and arg_levels[i] != ld.NONE) try params.put(p.a, prm.name, arg_levels[i]);
         }
-        if (p.exits_of.get(key.items)) |cached| return cached;
+        const key = try ld.helperKey(p.a, m.name, m.params.len, arg_levels);
+        if (p.exits_of.get(key)) |cached| return cached;
         if (p.in_progress.contains(m.name)) return ld.ZERO;
         try p.in_progress.put(p.a, m.name, {});
         var g = try Gates.init(p, m, params);
         const ex = try g.run(m.body, ld.ZERO);
         _ = p.in_progress.remove(m.name);
-        try p.exits_of.put(p.a, key.items, ex);
+        try p.exits_of.put(p.a, key, ex);
         return ex;
     }
 };
@@ -201,6 +195,7 @@ const Gates = struct {
     /// (the pin bounds the transaction's nLockTime, whichever read it is
     /// spelled on). Honoured only for a singly-bound name (as every pin is).
     self_pin_cmps: std.StringHashMapUnmanaged(void),
+    params: []const types.ParamNode,
 
     /// The value the taint solve sees for a currentBlockHeight() image's read:
     /// the source-level call it lowers from, which is no locktime read.
@@ -210,11 +205,7 @@ const Gates = struct {
         for (bs, 0..) |b, i| {
             const pinned = isSelfPinnedLocktimeRead(bs, i);
             if (pinned) try cmps.put(a, bs[i + 2].name, {});
-            const gop = try defs.getOrPut(a, b.name);
-            if (!gop.found_existing) gop.value_ptr.* = .empty;
-            try gop.value_ptr.append(a, b.value);
-            try names.append(a, b.name);
-            try vals.append(a, if (pinned) self_pinned_read else b.value);
+            // Nested bindings first: an `if` value is read from its arms' last ones.
             switch (b.value) {
                 .@"if" => |iff| {
                     try index(a, defs, names, vals, cmps, iff.then);
@@ -223,6 +214,11 @@ const Gates = struct {
                 .loop => |lp| try index(a, defs, names, vals, cmps, lp.body),
                 else => {},
             }
+            const gop = try defs.getOrPut(a, b.name);
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            try gop.value_ptr.append(a, b.value);
+            try names.append(a, b.name);
+            try vals.append(a, if (pinned) self_pinned_read else b.value);
         }
     }
 
@@ -235,11 +231,13 @@ const Gates = struct {
         try index(a, &defs, &names, &vals, &cmps, m.body);
         const ps = try a.create(ld.Levels);
         ps.* = params;
-        const taint = try ld.solveTaint(types.ANFValue, a, names.items, vals.items, IrTaintCtx{ .params = ps, .prog = prog });
-        return .{ .prog = prog, .defs = defs, .taint = taint, .self_pin_cmps = cmps };
+        const g = try a.create(Gates);
+        g.* = .{ .prog = prog, .defs = defs, .taint = .empty, .self_pin_cmps = cmps, .params = m.params };
+        g.taint = try ld.solveLevels(types.ANFValue, a, names.items, vals.items, IrLevelCtx{ .params = ps, .gates = g });
+        return g.*;
     }
 
-    fn level(g: *const Gates, name: []const u8) u2 {
+    fn level(g: *const Gates, name: []const u8) ld.Level {
         return g.taint.get(name) orelse ld.NONE;
     }
 
@@ -248,31 +246,49 @@ const Gates = struct {
         return if (list.items.len == 1) list.items[0] else null;
     }
 
-    /// The bigint a name resolves to through `@ref:` aliases, or null.
-    fn literal(g: *const Gates, start: []const u8) ?i128 {
+    /// The boolean literal each arm of a VALUE `if` is (`&&`, `||`, a ternary
+    /// with a literal arm), or null. An arm that assigns a name the method
+    /// binds elsewhere (or a parameter) is a statement, not a value.
+    fn valueArms(g: *const Gates, iff: *const types.ANFIf) [2]?bool {
+        if (iff.then.len == 0 or iff.@"else".len == 0) return .{ null, null };
+        return .{ g.boolArm(iff.then), g.boolArm(iff.@"else") };
+    }
+
+    fn boolArm(g: *const Gates, arm: []const types.ANFBinding) ?bool {
+        if (arm.len != 1 or arm[0].value != .load_const) return null;
+        if (g.single(arm[0].name) == null) return null;
+        for (g.params) |p| if (eql(p.name, arm[0].name)) return null;
+        return switch (arm[0].value.load_const.value) {
+            .boolean => |b| b,
+            else => null,
+        };
+    }
+
+    /// The bigint or boolean a name resolves to through `@ref:` aliases.
+    fn lit(g: *const Gates, start: []const u8) ld.Lit {
         var name = start;
         var hops: usize = 0;
         while (hops <= g.defs.count()) : (hops += 1) {
-            const v = g.single(name) orelse return null;
-            if (v != .load_const) return null;
+            const v = g.single(name) orelse return .none;
+            if (v != .load_const) return .none;
             switch (v.load_const.value) {
-                .integer => |n| return n,
-                .big_integer => |s| return ld.parseBig(s),
+                .boolean => |b| return .{ .boolean = b },
+                .integer => |n| return .{ .int = n },
+                .big_integer => |s| return .{ .int = ld.parseBig(s) },
                 .string => |s| {
-                    if (!std.mem.startsWith(u8, s, "@ref:")) return null;
+                    if (!std.mem.startsWith(u8, s, "@ref:")) return .none;
                     name = s[5..];
                 },
-                else => return null,
             }
         }
-        return null; // an alias cycle
+        return .none; // an alias cycle
     }
 
     fn compare(g: *const Gates, v: types.ANFValue) ld.Class {
         if (v != .bin_op) return .none;
         const b = v.bin_op;
         const op = ld.cmpFromTs(b.op) orelse return .none;
-        return ld.classifyCompare(op, g.level(b.left), g.literal(b.left), g.level(b.right), g.literal(b.right));
+        return ld.classifyCompare(op, g.level(b.left), g.lit(b.left).intValue(), g.level(b.right), g.lit(b.right).intValue());
     }
 
     /// Does `assert(name)` imply a pin? Explicit work list with a seen set.
@@ -302,22 +318,46 @@ const Gates = struct {
         return false;
     }
 
-    fn run(g: *Gates, bs: []const types.ANFBinding, states: u4) Allocator.Error!u4 {
+    fn levels(g: *const Gates, names: []const []const u8) Allocator.Error![]ld.Level {
+        const out = try g.prog.a.alloc(ld.Level, names.len);
+        for (names, 0..) |n, i| out[i] = g.level(n);
+        return out;
+    }
+
+    fn run(g: *Gates, bs: []const types.ANFBinding, states: ld.PathSet) Allocator.Error!ld.PathSet {
         var s = states;
         for (bs) |b| {
             switch (b.value) {
-                .bin_op => if (g.compare(b.value) == .gate) {
-                    s = ld.orAll(s, ld.G);
+                .bin_op => |op| {
+                    if (g.compare(b.value) == .gate) s = ld.orAll(s, ld.G);
+                    if (ld.opFails(types.BinOperator.fromTsString(op.op), g.level(op.right))) s = ld.orAll(s, ld.G2);
                 },
-                .assert => |as_| if (try g.assertedPin(as_.value)) {
-                    s = ld.orAll(s, ld.P);
+                .call => |c| {
+                    const lvs = try g.levels(c.args);
+                    if (eql(c.func, "exit") and c.args.len > 0) {
+                        s = ld.assertStates(s, lvs[0], g.lit(c.args[0]));
+                    } else if (ld.callConsumes(c.func, lvs)) s = ld.orAll(s, ld.G2);
+                },
+                .update_prop => |up| if (ld.on(g.level(up.value), ld.BT | ld.BF)) {
+                    s = ld.orAll(s, ld.G2);
+                },
+                .add_output => |ao| for (ao.state_values) |x| {
+                    if (ld.on(g.level(x), ld.BT | ld.BF)) s = ld.orAll(s, ld.G2);
+                },
+                .assert => |as_| {
+                    s = ld.assertStates(s, g.level(as_.value), g.lit(as_.value));
+                    if (try g.assertedPin(as_.value)) s = ld.orAll(s, ld.P);
                 },
                 .method_call => |mc| if (g.prog.private(mc.method)) |t| {
-                    const levels = try g.prog.a.alloc(u2, mc.args.len);
-                    for (mc.args, 0..) |x, i| levels[i] = g.level(x);
-                    s = ld.compose(s, try g.prog.exits(t, levels));
+                    s = ld.compose(s, try g.prog.exits(t, try g.levels(mc.args)));
                 },
-                .@"if" => |iff| s = (try g.run(iff.then, s)) | (try g.run(iff.@"else", s)),
+                .@"if" => |iff| {
+                    const arms = g.valueArms(iff);
+                    const value_only = (arms[0] != null or arms[1] != null) and !callsHelper(iff.then) and !callsHelper(iff.@"else");
+                    const cond = g.level(iff.cond);
+                    const in = ld.enterArms(s, cond, value_only);
+                    s = ld.joinArms(try g.run(iff.then, in.then), try g.run(iff.@"else", in.alt), cond, value_only);
+                },
                 .loop => |lp| s |= try g.run(lp.body, s),
                 else => {},
             }
@@ -325,6 +365,17 @@ const Gates = struct {
         return s;
     }
 };
+
+/// True iff a method_call sits anywhere in `bs`.
+fn callsHelper(bs: []const types.ANFBinding) bool {
+    for (bs) |b| switch (b.value) {
+        .method_call => return true,
+        .@"if" => |iff| if (callsHelper(iff.then) or callsHelper(iff.@"else")) return true,
+        .loop => |lp| if (callsHelper(lp.body)) return true,
+        else => {},
+    };
+    return false;
+}
 
 fn isConstFalseArm(arm: []const types.ANFBinding) bool {
     if (arm.len != 1) return false;

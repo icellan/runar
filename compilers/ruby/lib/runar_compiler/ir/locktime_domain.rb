@@ -118,6 +118,7 @@ module RunarCompiler
       class Gates
         def initialize(method, params, helper_exits, helper_return = nil)
           @helper_exits = helper_exits
+          @param_names = (method.params || []).map(&:name)
           # Every binding of the method, by name (a name bound more than once
           # keeps all its values).
           @defs = {}
@@ -137,52 +138,54 @@ module RunarCompiler
                 @self_pin_compares << bs[i + 2].value
               end
 
-              (@defs[b.name] ||= []) << v
+              # Nested bindings first: an if value is read from its arms' last ones.
               if v.kind == "if"
                 index.call(v.then)
                 index.call(v.else_)
               elsif v.kind == "loop"
                 index.call(v.body)
               end
+              (@defs[b.name] ||= []) << v
             end
           end
           index.call(method.body)
           binds = []
           @defs.each { |n, vs| vs.each { |v| binds << [n, v] } }
-          last = ->(arm) { arm.is_a?(Array) && !arm.empty? ? arm[-1].name : nil }
-          ref = ->(v) { PreimageRules.ref_target(v) }
-          tainted = lambda do |v, t|
-            r = ref.call(v)
-            next t.include?(r) unless r.nil?
+          level_in = lambda do |v, env|
+            of = ->(n) { env[n] || LD::NONE }
+            r = PreimageRules.ref_target(v)
+            next of.call(r) unless r.nil?
 
+            args = v.args || []
             case v.kind
             when "call"
-              (v.func == "extractLocktime" && !self_pinned.include?(v)) || (v.args || []).any? { |a| t.include?(a) }
-            when "load_param" then (params[v.name] || LD::NONE) != LD::NONE
-            when "bin_op" then LD::PROPAGATE.include?(v.op) && (t.include?(v.left) || t.include?(v.right))
-            when "unary_op" then LD::PROPAGATE_UNARY.include?(v.op) && t.include?(v.operand)
-            when "if" then [last.call(v.then), last.call(v.else_)].any? { |n| !n.nil? && t.include?(n) }
-            # The inlined call yields the helper's return value: it carries the
-            # helper's locktime taint into the caller.
+              if v.func == "extractLocktime"
+                self_pinned.include?(v) ? LD::NONE : LD::DIRECT
+              else
+                LD.builtin_level(v.func, args.map(&of), args.map { |a| lit(a) })
+              end
+            when "load_param"
+              # A reassigned parameter is bound under its own name, and read
+              # back with load_param all the same (F-0459, X-0024).
+              own = params[v.name] || LD::NONE
+              env.key?(v.name) ? LD.join_levels([own, env[v.name]]) : own
+            when "bin_op" then LD.binary_level(v.op, of.call(v.left), of.call(v.right), lit(v.left), lit(v.right))
+            when "unary_op" then LD.unary_level(v.op, of.call(v.operand))
+            when "if"
+              t, e = [v.then, v.else_].map { |arm| arm.nil? || arm.empty? ? LD::NONE : of.call(arm[-1].name) }
+              LD.ternary_level(of.call(v.cond), t, e, *value_arms(v))
+            when "array_literal" then LD.builtin_level("", (v.elements || []).map(&of))
             when "method_call"
-              lv = helper_return&.call(v.method, (v.args || []).map { |a| t.include?(a) ? LD::DIRECT : LD::NONE })
-              !lv.nil? && lv != LD::NONE
-            else false
-            end
-          end
-          direct = lambda do |v, d|
-            r = ref.call(v)
-            next d.include?(r) unless r.nil?
+              # The inlined call yields the helper's return value: it carries
+              # the helper's locktime taint into the caller.
+              levels = args.map(&of)
+              next LD::BOT if levels.include?(LD::BOT)
 
-            case v.kind
-            when "call" then v.func == "extractLocktime" && !self_pinned.include?(v)
-            when "load_param" then params[v.name] == LD::DIRECT
-            when "method_call"
-              helper_return&.call(v.method, (v.args || []).map { |a| d.include?(a) ? LD::DIRECT : LD::NONE }) == LD::DIRECT
-            else false
+              helper_return&.call(v.method, levels) || LD::NONE
+            else LD::NONE
             end
           end
-          @taint = LD.solve_taint(binds, tainted, direct)
+          @taint = LD.solve_levels(binds, level_in)
         end
 
         def run(bs, states)
@@ -192,12 +195,29 @@ module RunarCompiler
             next if v.nil?
 
             case v.kind
-            when "bin_op" then s = LD.or_all(s, LD::G) if compare(v) == :gate
-            when "assert" then s = LD.or_all(s, LD::P) if asserted_pin?(v.value_ref, Set.new)
+            when "bin_op"
+              s = LD.or_all(s, LD::G) if compare(v) == :gate
+              s = LD.or_all(s, LD::G2) if LD.op_fails?(v.op, level(v.right))
+            when "call"
+              levels = (v.args || []).map { |a| level(a) }
+              if v.func == "exit" && !levels.empty?
+                s = LD.assert_states(s, levels[0], lit(v.args[0]))
+              elsif LD.call_consumes?(v.func, levels)
+                s = LD.or_all(s, LD::G2)
+              end
+            when "update_prop"
+              s = LD.or_all(s, LD::G2) if LD.on?(level(v.value_ref), LD::BT | LD::BF)
+            when "add_output"
+              s = LD.or_all(s, LD::G2) if (v.state_values || []).any? { |a| LD.on?(level(a), LD::BT | LD::BF) }
+            when "assert"
+              s = LD.assert_states(s, level(v.value_ref), lit(v.value_ref))
+              s = LD.or_all(s, LD::P) if asserted_pin?(v.value_ref, Set.new)
             when "method_call"
               ex = @helper_exits.call(v.method, (v.args || []).map { |a| level(a) })
               s = LD.compose(s, ex) if ex
-            when "if" then s = run(v.then, s) | run(v.else_, s)
+            when "if"
+              value_only = value_arms(v).any? { |l| !l.nil? } && !calls_helper?(v.then) && !calls_helper?(v.else_)
+              s = LD.branch_states(s, level(v.cond), value_only, ->(x) { run(v.then, x) }, ->(x) { run(v.else_, x) })
             when "loop" then s |= run(v.body, s)
             end
           end
@@ -215,18 +235,48 @@ module RunarCompiler
           @taint[name] || LD::NONE
         end
 
-        def literal(name, seen = Set.new)
-          return nil if name.nil? || !seen.add?(name)
+        # The boolean literal each arm of a VALUE if is (&&, ||, a ternary with
+        # a literal arm), or nil. An arm that assigns a name the method binds
+        # elsewhere (or a parameter) is a statement, not a value.
+        def value_arms(v)
+          return [nil, nil] if [v.then, v.else_].any? { |arm| arm.nil? || arm.empty? }
 
-          vs = @defs[name] || []
-          return nil unless vs.length == 1
+          [v.then, v.else_].map do |arm|
+            b = arm[0]
+            next nil if arm.length != 1 || b.value.nil? || b.value.kind != "load_const"
 
-          v = vs[0]
-          return nil unless v.kind == "load_const"
-          return v.const_big_int if !v.const_big_int.nil? && v.const_bool.nil?
+            (@defs[b.name] || []).length == 1 && !@param_names.include?(b.name) ? b.value.const_bool : nil
+          end
+        end
 
-          r = PreimageRules.ref_target(v)
-          r.nil? ? nil : literal(r, seen)
+        # True iff a method_call sits anywhere in +bs+.
+        def calls_helper?(bs)
+          (bs || []).any? do |b|
+            v = b.value
+            next false if v.nil?
+
+            v.kind == "method_call" || (v.kind == "if" && (calls_helper?(v.then) || calls_helper?(v.else_))) ||
+              (v.kind == "loop" && calls_helper?(v.body))
+          end
+        end
+
+        # The bigint or boolean constant a temp is bound to, or nil.
+        def lit(name)
+          seen = Set.new
+          while !name.nil? && seen.add?(name)
+            vs = @defs[name] || []
+            return nil unless vs.length == 1 && vs[0].kind == "load_const"
+            return vs[0].const_bool unless vs[0].const_bool.nil?
+            return vs[0].const_big_int unless vs[0].const_big_int.nil?
+
+            name = PreimageRules.ref_target(vs[0])
+          end
+          nil
+        end
+
+        def literal(name)
+          v = lit(name)
+          v.is_a?(Integer) ? v : nil
         end
 
         def compare(v)

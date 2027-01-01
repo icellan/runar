@@ -41,6 +41,13 @@ keeps the script it was created with. This list is not complete.
   `nLockTime` of 500000000 or more. A lower-bound compare on a locktime is now a compile error unless the same path
   asserts the domain, for example `extractLocktime(p) < 500000000n`. A bound that is a timestamp literal
   (`>= 1700000000n`) needs no separate assertion.
+- **Security, BREAKING (F-0459):** the locktime rule above read only lower-bound compares, so the same height gate in
+  another spelling still compiled with no domain assertion, and any past timestamp passed it. `assert(!(lt < H))`,
+  `within(lt, H, max)`, `max(lt, H) === lt`, `-lt <= -H`, `if (lt < H) { assert(false); }` and their variants through
+  locals, helpers, ternaries, `&&` and `||` are now the same compile error in all seven compilers, from source and from
+  `--ir`. `--ir` input also refuses a gate on a method parameter that was reassigned to a locktime. Where the compiler
+  cannot tell, it refuses: assert `lt < 500000000n` (or `lt >= 500000000n`) directly on the same path. Contracts that
+  still compile keep their bytes.
 - **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never
   reached the chain. It is now a compile error.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the

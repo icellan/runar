@@ -22,6 +22,12 @@ The rule is PER PATH, with D18's walk shape (continuation_rules.py) and two
 bits, gate seen / pin seen: every path through a public method that carries a
 gate must also carry a pin. The --ir path re-derives it in
 ir/locktime_domain.py.
+
+F-0459: a lower bound also has spellings that are no lower-bound compare
+(``!(lt < H)``, ``within``, ``max(lt, H) === lt``, ``-lt <= -H``, ``if (lt < H)
+{ assert(false) }``). Each value carries a level (the DIRECT.. bits) saying
+whether a boolean's true / false outcome relies on a large locktime, and a
+second, stricter-only gate (G2) is charged where that outcome is consumed.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from runar_compiler.frontend.ast_nodes import (
     AssignmentStmt,
     BigIntLiteral,
     BinaryExpr,
+    BoolLiteral,
     ByteStringLiteral,
     CallExpr,
     DecrementExpr,
@@ -67,11 +74,17 @@ LOCKTIME_THRESHOLD = 500000000
 # Path-state bits: gate seen / pin seen.
 G = 1
 P = 2
+# F-0459: gate by polarity seen / pin in any spelling seen / path cannot
+# complete. RET tags a returned state while the two arms of an `if` are walked.
+G2 = 4
+P2 = 8
+DEAD = 16
+RET = 32
 FRESH = frozenset({0})
 
 
 def unpinned(states) -> bool:
-    return any(x & G and not x & P for x in states)
+    return any((x & G and not x & P) or (x & G2 and not x & (P | P2 | DEAD)) for x in states)
 
 
 def or_all(states: frozenset[int], bits: int) -> frozenset[int]:
@@ -106,36 +119,274 @@ def classify(op: str, other: int | None) -> str:
     return "pin" if height else "none"
 
 
-# Taint level of a value: not a locktime read / a direct read / derived from one.
-NONE = 0
-DIRECT = 1
-DERIVED = 2
+# ---------------------------------------------------------------------------
+# Levels (F-0459): what a value says about the locktime, as a bit set. Mirrors
+# the "Levels" section of locktime-domain.ts.
+# ---------------------------------------------------------------------------
+NONE = 0  # no locktime read
+DIRECT = 1  # the read itself
+# Derived from it: can grow / can shrink as the locktime grows.
+INC = 2
+DEC = 4
+# Derived so that even an EQUALITY on it can encode an order test.
+OPQ = 8
+# A boolean whose TRUE / FALSE outcome relies on a large locktime.
+BT = 16
+BF = 32
+# A boolean whose TRUE / FALSE outcome pins the locktime domain.
+PT = 64
+PF = 128
+ANY = INC | DEC | OPQ
+BOOL = BT | BF | PT | PF
+# A name whose bindings are not solved yet (solve_levels only).
+BOT = -1
+
 # Operators whose result derives from their operands (compares and logic do not).
 PROPAGATE = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 PROPAGATE_UNARY = frozenset({"-", "~"})
 
 
-def solve_taint(binds, tainted, direct) -> dict[str, int]:
-    """Taint of a set of names from their bindings, deterministic and
-    order-blind: least fixpoint for the tainted set, then greatest fixpoint
-    (within it) for the names all of whose bindings are direct reads."""
-    t: set[str] = set()
+def _bits(c, bits: int) -> int:
+    return bits if c else 0
+
+
+def _num(lv: int) -> int:
+    """The value as a number operand: a direct read grows with itself; a
+    boolean is opaque."""
+    return ANY if lv & BOOL else _bits(lv & DIRECT, INC) | lv & ANY
+
+
+def _flip_dir(lv: int) -> int:
+    return lv & OPQ | _bits(lv & INC, DEC) | _bits(lv & DEC, INC)
+
+
+def as_bool(lv: int) -> int:
+    """The value as a boolean: an opaque one may be an order test either way round."""
+    return lv & BOOL | _bits(lv & OPQ, BT | BF)
+
+
+def _not_bits(lv: int) -> int:
+    b = as_bool(lv)
+    return _bits(b & BT, BF) | _bits(b & BF, BT) | _bits(b & PT, PF) | _bits(b & PF, PT)
+
+
+def is_derived(lv: int) -> bool:
+    """A derived number (not the read itself): the operand of a failing operation."""
+    return lv > 0 and lv != DIRECT
+
+
+def join_levels(levels: list[int]) -> int:
+    """Level of a name with several bindings (or a helper with several returns)."""
+    if len(levels) == 1:
+        return levels[0]
+    seen = [lv for lv in levels if lv != BOT]
+    if not seen:
+        return BOT if levels else NONE
+    if all(lv == DIRECT for lv in seen):
+        return DIRECT
+    # Pins do not survive a join: two bindings may pin different domains.
+    out = NONE
+    for lv in seen:
+        out |= _bits(lv & DIRECT, INC) | lv & (ANY | BT | BF)
+    return out
+
+
+def solve_levels(binds, level) -> dict[str, int]:
+    """Least solution of the names' levels from their bindings, order-blind;
+    ``level(b, env)`` is the level of binding ``b``."""
+    of: dict[str, list] = {}
+    for name, b in binds:
+        of.setdefault(name, []).append(b)
+    env = dict.fromkeys(of, BOT)
     changed = True
     while changed:
         changed = False
-        for name, b in binds:
-            if name not in t and tainted(b, t):
-                t.add(name)
+        for name, bs in of.items():
+            lv = join_levels([level(b, env) for b in bs])
+            if lv != env[name]:
+                env[name] = lv
                 changed = True
-    d = set(t)
-    changed = True
-    while changed:
-        changed = False
-        for name, b in binds:
-            if name in d and not direct(b, d):
-                d.discard(name)
-                changed = True
-    return {n: (DIRECT if n in d else DERIVED) for n in t}
+    # A name bound only to itself has no value: fail closed.
+    return {n: ANY if lv == BOT else lv for n, lv in env.items()}
+
+
+_NEGATE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+
+
+def _big(lit) -> int | None:
+    return None if isinstance(lit, bool) else lit
+
+
+def _order_bits(op: str, l: int, r: int, ll, rl, lower_is_gate: bool) -> int:
+    """Boolean bits of ``l <op> r``; ``lower_is_gate`` counts what the first
+    rule already charges at the compare."""
+
+    def side(lv: int, o: str, other) -> int:
+        lower = o in (">=", ">")
+        if lv == NONE:
+            return 0
+        if lv == DIRECT:
+            t, f = classify(o, _big(other)), classify(_NEGATE[o], _big(other))
+            return (
+                _bits(t == "gate" and lower_is_gate, BT) | _bits(t == "pin", PT)
+                | _bits(f == "gate", BF) | _bits(f == "pin", PF)
+            )
+        n = _num(lv)
+        if lower:
+            return _bits(lower_is_gate, BT) | _bits(n & DEC, BF)
+        return _bits(n & DEC, BT) | _bits(n & INC, BF)
+
+    return side(l, op, rl) | side(r, _FLIP[op], ll)
+
+
+def ternary_level(c: int, t: int, e: int, tl, el) -> int:
+    """Level of ``c ? t : e``; a literal arm makes it a boolean value of ``c``
+    (``&&`` / ``||`` are two such shapes)."""
+    if BOT in (c, t, e):
+        return BOT
+    out = (t | e) & ANY if (t | e) & BOOL else _num(t) | _num(e)
+    out |= (t | e) & (BT | BF)
+    if not isinstance(tl, bool) and not isinstance(el, bool):
+        return out
+    b = as_bool(c)
+    if (tl is not False and el is not True and b & BT) or (el is not False and tl is not True and b & BF):
+        out |= BT
+    if (tl is not True and el is not False and b & BT) or (el is not True and tl is not False and b & BF):
+        out |= BF
+    # A pin needs the outcome to have ONE way: two ways may pin two domains.
+    if (el is False and tl is not False and (b & PT or t & PT)) or (
+        tl is False and el is not False and (b & PF or e & PT)
+    ):
+        out = (out | PT) & ~BT
+    if (el is True and tl is not True and (b & PT or t & PF)) or (
+        tl is True and el is not True and (b & PF or e & PF)
+    ):
+        out = (out | PF) & ~BF
+    return out
+
+
+def binary_level(op: str, l: int, r: int, ll=None, rl=None) -> int:
+    """Level of a binary operation from its operands' levels and literal values."""
+    if BOT in (l, r):
+        return BOT
+    if op == "&&":
+        return ternary_level(l, r, NONE, rl, False)
+    if op == "||":
+        return ternary_level(l, NONE, r, True, rl)
+    if l == NONE and r == NONE:
+        return NONE
+    if op in _FLIP:
+        return _order_bits(op, l, r, ll, rl, False)
+    if op in ("===", "!=="):
+        same = op == "==="
+        if isinstance(rl, bool):
+            return as_bool(l) if rl == same else _not_bits(l)
+        if isinstance(ll, bool):
+            return as_bool(r) if ll == same else _not_bits(r)
+        return _bits((l | r) & (OPQ | BT | BF), BT | BF)
+
+    def positive(x) -> bool:
+        return _big(x) is not None and x > 0
+
+    if op == "+":
+        return _num(l) | _num(r)
+    if op == "-":
+        return _num(l) | _flip_dir(_num(r))
+    if op == "*":
+        return _num(l) if positive(rl) else _num(r) if positive(ll) else ANY
+    if op == "/":
+        return _num(l) | OPQ if positive(rl) else ANY
+    return _bits(op in PROPAGATE, ANY)
+
+
+def unary_level(op: str, lv: int) -> int:
+    if lv in (BOT, NONE):
+        return lv
+    if op == "!":
+        return _not_bits(lv)
+    return _flip_dir(_num(lv)) if op == "-" else _bits(op in PROPAGATE_UNARY, ANY)
+
+
+# Builtins that carry their argument exactly (an encoding, a hash, a signature
+# check): equality stays exact.
+_EXACT_BUILTINS = frozenset({
+    "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString",
+    "sha256", "ripemd160", "hash160", "hash256", "sha256Compress", "sha256Finalize", "blake3Compress", "blake3Hash",
+    "checkSig", "checkMultiSig",
+})
+
+
+def builtin_level(name: str, args: list[int], lits=()) -> int:
+    """Level of a builtin call."""
+    if BOT in args:
+        return BOT
+    if all(a == NONE for a in args):
+        return NONE
+    if name == "within" and len(args) == 3:
+        # within(x, lo, hi) is x >= lo && x < hi.
+        bits = _order_bits(">=", args[0], args[1], lits[0], lits[1], True) | _order_bits(
+            "<", args[0], args[2], lits[0], lits[2], True
+        )
+        return INC | DEC | bits & (BF | PT) | _bits(not bits & PT, bits & BT)
+    opaque = any(a & (OPQ | BOOL) for a in args)
+    if name == "bool":
+        return INC | DEC | _bits(opaque, BT | BF)
+    if name in ("min", "max"):
+        out = OPQ
+        for a in args:
+            out |= _num(a)
+        return out
+    if name in _EXACT_BUILTINS or name.startswith("verify"):
+        return INC | DEC | _bits(opaque, OPQ)
+    return ANY
+
+
+# Argument positions at which a builtin FAILS the script for a negative (or too
+# small) value / for zero.
+_FAILS_NEGATIVE = {
+    "sqrt": (0,), "log2": (0,), "pow": (1,), "substr": (1, 2), "left": (1,), "right": (1,), "split": (1,),
+    "num2bin": (1,), "int2str": (1,),
+}
+_FAILS_ZERO = {"safediv": 1, "safemod": 1, "divmod": 1, "mulDiv": 2, "ecModReduce": 1}
+
+
+def call_consumes(name: str, args: list[int]) -> bool:
+    """Does this builtin call consume a boolean hazard, or fail for a small locktime?"""
+    if any(a & (BT | BF) for a in args):
+        return True
+    if any(i < len(args) and is_derived(args[i]) for i in _FAILS_NEGATIVE.get(name, ())):
+        return True
+    i = _FAILS_ZERO.get(name)
+    return i is not None and i < len(args) and args[i] & OPQ != 0
+
+
+def op_fails(op: str, r: int) -> bool:
+    """Does this operator fail for a small locktime (zero divisor, negative shift)?"""
+    if op in ("/", "%"):
+        return r & OPQ != 0
+    return op in ("<<", ">>") and is_derived(r)
+
+
+def assert_states(s: frozenset[int], lv: int, lit) -> frozenset[int]:
+    """States after ``assert(v)``."""
+    if lit is False:
+        return or_all(s, DEAD)
+    b = as_bool(lv)
+    return or_all(s, _bits(b & BT, G2) | _bits(b & PT, P2))
+
+
+def branch_states(s: frozenset[int], cond: int, value_only: bool, then, alt) -> frozenset[int]:
+    """States through ``if (c) then else alt``. Each arm is charged when the
+    condition enters it on a large locktime (not when ``value_only``: the result
+    carries it). An arm that cannot complete asserts the other outcome."""
+    c = 0 if value_only else as_bool(cond)
+    t = then(or_all(s, _bits(c & BT, G2)))
+    e = alt(or_all(s, _bits(c & BF, G2)))
+    if all(x & DEAD for x in t) and c & PF:
+        e = or_all(e, P2)
+    elif all(x & DEAD for x in e) and c & PT:
+        t = or_all(t, P2)
+    return t | e
 
 
 def classify_compare(op, left, right, level, literal) -> str:
@@ -148,7 +399,7 @@ def classify_compare(op, left, right, level, literal) -> str:
     def side(lv: int, o: str, other) -> str:
         if lv == DIRECT:
             return classify(o, literal(other))
-        if lv == DERIVED:
+        if lv != NONE:
             return "gate" if o in (">=", ">") else "none"
         return "none"
 
@@ -279,37 +530,47 @@ def has_unpinned_locktime_gate(contract, method) -> bool:
     return unpinned(_SourceGates(contract).exits(method, {}))
 
 
+def _source_lit(e):
+    """The bigint or boolean literal ``e`` is, or None."""
+    return e.value if isinstance(e, (BigIntLiteral, BoolLiteral)) else None
+
+
 def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
-    """Taint level of a source expression, given the taint of the names in
-    scope. ``helper_return(name, arg_levels)`` is a private helper's return
-    level (None when ``name`` is no private helper)."""
+    """Level of a source expression, given the levels of the names in scope.
+    ``helper_return(name, arg_levels)`` is a private helper's return level (None
+    when ``name`` is no private helper). Each operand is read once (#326)."""
     if e is None:
         return NONE
     if _is_read(e):
         return DIRECT
 
-    def any_(*xs) -> int:
-        return DERIVED if any(_expr_level(x, names, helper_return) != NONE for x in xs) else NONE
+    def of(x) -> int:
+        return _expr_level(x, names, helper_return)
 
+    lit = _source_lit
     if isinstance(e, Identifier):
         return names.get(e.name, NONE)
     if isinstance(e, BinaryExpr):
-        return any_(e.left, e.right) if e.op in PROPAGATE else NONE
+        return binary_level(e.op, of(e.left), of(e.right), lit(e.left), lit(e.right))
     if isinstance(e, UnaryExpr):
-        return any_(e.operand) if e.op in PROPAGATE_UNARY else NONE
+        return unary_level(e.op, of(e.operand))
     # F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
     if isinstance(e, (IncrementExpr, DecrementExpr)):
-        return any_(e.operand)
+        return binary_level("+", of(e.operand), NONE)
     if isinstance(e, TernaryExpr):
-        return any_(e.consequent, e.alternate)
+        return ternary_level(of(e.condition), of(e.consequent), of(e.alternate), lit(e.consequent), lit(e.alternate))
+    if isinstance(e, IndexAccessExpr):
+        return builtin_level("", [of(e.object), of(e.index)])
+    if isinstance(e, ArrayLiteralExpr):
+        return builtin_level("", [of(x) for x in e.elements or []])
     if isinstance(e, CallExpr):
         # A private helper's return carries the locktime taint into the caller
         # (inlined, ``this.height()`` IS its returned expression). A bare
         # ``h(...)`` naming a private method is that helper too (F-0175), as
         # the ANF lowerer resolves it.
-        # The argument levels are computed once for both readings: computing
-        # them again for the builtin doubled the work per nesting level (#326).
-        levels = [_expr_level(a, names, helper_return) for a in e.args]
+        levels = [of(a) for a in e.args]
+        if BOT in levels:
+            return BOT
         name = _helper_call_name(e)
         if name is not None and helper_return is not None:
             lv = helper_return(name, levels)
@@ -317,8 +578,7 @@ def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
                 return lv
         # A builtin (identifier callee) derives from its arguments.
         if isinstance(e.callee, Identifier):
-            return DERIVED if any(lv != NONE for lv in levels) else NONE
-        return NONE
+            return builtin_level(e.callee.name, levels, [lit(a) for a in e.args])
     return NONE
 
 
@@ -508,6 +768,8 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
                 if st.init is not None:
                     visit([st.init])
                 visit(st.body)
+                if st.update is not None:
+                    visit([st.update])
 
     visit(body)
 
@@ -527,21 +789,7 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
 
     incs(body)
 
-    def tainted(b, t) -> bool:
-        if isinstance(b, int):
-            return b != NONE
-        return _expr_level(b, {n: DIRECT for n in t}, helper_return) != NONE
-
-    def direct(b, d) -> bool:
-        if isinstance(b, int):
-            return b == DIRECT
-        # A builtin call is never DIRECT (_expr_level derives it); a helper
-        # call, bare or ``this.``, is DIRECT when its return is.
-        if isinstance(b, CallExpr) and not _is_read(b):
-            return _expr_level(b, {n: DIRECT for n in d}, helper_return) == DIRECT
-        return _is_read(b) or (isinstance(b, Identifier) and b.name in d)
-
-    return solve_taint(binds, tainted, direct)
+    return solve_levels(binds, lambda b, env: b if isinstance(b, int) else _expr_level(b, env, helper_return))
 
 
 class _SourceGates:
@@ -558,10 +806,9 @@ class _SourceGates:
         self.return_in_progress: set[tuple] = set()
 
     def _helper_return(self, name, arg_levels):
-        """Level of a private helper's return value: DIRECT when every
-        ``return`` expression is a direct read, DERIVED when some is tainted,
-        else NONE (the rule a local with several bindings follows). A call
-        cycle contributes NONE. Mirrors SourceGates.helperReturn."""
+        """Level of a private helper's return value: its ``return`` expressions
+        joined (the rule a local with several bindings follows). A call cycle
+        contributes NONE. Mirrors SourceGates.helperReturn."""
         m = self.privates.get(name)
         if m is None:
             return None
@@ -576,12 +823,7 @@ class _SourceGates:
         locals_ = _collect_locktime_locals(body, _seed_params(m, params), self._helper_return)
         levels = [_expr_level(r, locals_, self._helper_return) for r in _return_expressions(body)]
         self.return_in_progress.discard(key)
-        if all(lv == NONE for lv in levels):
-            lv = NONE
-        elif all(lv == DIRECT for lv in levels):
-            lv = DIRECT
-        else:
-            lv = DERIVED
+        lv = join_levels(levels)
         self.return_levels[key] = lv
         return lv
 
@@ -624,7 +866,11 @@ class _SourceGates:
     def _stmt(self, st, states):
         none: frozenset[int] = frozenset()
         if isinstance(st, AssignmentStmt):
-            return self._expr(st.value, self._expr(st.target, states)), none
+            s = self._expr(st.value, self._expr(st.target, states))
+            # F-0459: a boolean stored in a property leaves the analysis.
+            if not isinstance(st.target, Identifier) and self._level(st.value) & (BT | BF):
+                s = or_all(s, G2)
+            return s, none
         if isinstance(st, ExpressionStmt):
             return self._expr(st.expr, states), none
         if isinstance(st, VariableDeclStmt):
@@ -633,12 +879,21 @@ class _SourceGates:
             return none, (self._expr(st.value, states) if st.value is not None else states)
         if isinstance(st, IfStmt):
             c = self._expr(st.condition, states)
-            tl, tr = self._stmts(st.then, c)
-            el, er = self._stmts(st.else_, c) if st.else_ else (c, none)
-            return tl | el, tr | er
+
+            def arm(body):
+                def walk(s):
+                    live, returned = self._stmts(body, s)
+                    return live | or_all(returned, RET)
+
+                return walk
+
+            out = branch_states(c, self._level(st.condition), False, arm(st.then), arm(st.else_))
+            return frozenset(x for x in out if not x & RET), frozenset(x & ~RET for x in out if x & RET)
         if isinstance(st, ForStmt):
             il, ir = self._stmt(st.init, states) if st.init is not None else (states, none)
             c = self._expr(st.condition, il)
+            if as_bool(self._level(st.condition)) & (BT | BF):
+                c = or_all(c, G2)
             bl, br = self._stmts(st.body, c)
             ul, ur = self._stmt(st.update, bl) if st.update is not None else (bl, none)
             return c | ul, ir | br | ur
@@ -653,32 +908,47 @@ class _SourceGates:
                 s = self._expr(e.callee, s)
             for a in e.args:
                 s = self._expr(a, s)
-            if _is_call_to(e, "assert") and e.args and self._asserted_pin(e.args[0]):
-                return or_all(s, P)
+            if (_is_call_to(e, "assert") or _is_call_to(e, "exit")) and e.args:
+                s = assert_states(s, self._level(e.args[0]), _source_lit(e.args[0]))
+                return or_all(s, P) if _is_call_to(e, "assert") and self._asserted_pin(e.args[0]) else s
             # A bare ``h(...)`` resolves to the private method first, as the ANF
             # lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
             # Go, Rust, Python and Zig surfaces spell a helper call.
             name = _helper_call_name(e)
             helper = self.privates.get(name) if name is not None else None
+            levels = [self._level(a) for a in e.args]
             if helper is not None:
-                return compose(s, self._helper(helper, [self._level(a) for a in e.args]))
-            return s
+                return compose(s, self._helper(helper, levels))
+            builtin = e.callee.name if isinstance(e.callee, Identifier) else ""
+            return or_all(s, G2) if call_consumes(builtin, levels) else s
         if isinstance(e, BinaryExpr):
             # The right operand of && / || runs on some paths only: union the
             # paths that skip it with the paths through it, as the ternary case
             # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
             if e.op in ("&&", "||"):
                 left = self._expr(e.left, states)
-                return left | self._expr(e.right, left)
+                # F-0459: the outcome carries the left operand's polarity, but a
+                # private helper on the right can have effects: that is a path.
+                c = as_bool(self._level(e.left)) if self._calls_helper(e.right) else 0
+                entered = or_all(left, _bits(c & (BT if e.op == "&&" else BF), G2))
+                return left | self._expr(e.right, entered)
             s = self._expr(e.right, self._expr(e.left, states))
+            if op_fails(e.op, self._level(e.right)):
+                return or_all(s, G2)
             return or_all(s, G) if self._compare(e) == "gate" else s
         if isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):
             return self._expr(e.operand, states)
         if isinstance(e, TernaryExpr):
             c = self._expr(e.condition, states)
-            return self._expr(e.consequent, c) | self._expr(e.alternate, c)
+            literal_arm = isinstance(e.consequent, BoolLiteral) or isinstance(e.alternate, BoolLiteral)
+            value_only = literal_arm and not self._calls_helper(e.consequent) and not self._calls_helper(e.alternate)
+            return branch_states(
+                c, self._level(e.condition), value_only,
+                lambda s: self._expr(e.consequent, s), lambda s: self._expr(e.alternate, s),
+            )
         if isinstance(e, IndexAccessExpr):
-            return self._expr(e.index, self._expr(e.object, states))
+            s = self._expr(e.index, self._expr(e.object, states))
+            return or_all(s, G2) if is_derived(self._level(e.index)) else s
         if isinstance(e, MemberExpr):
             return self._expr(e.object, states)
         if isinstance(e, ArrayLiteralExpr):
@@ -687,6 +957,16 @@ class _SourceGates:
                 s = self._expr(el, s)
             return s
         return states
+
+    def _calls_helper(self, e) -> bool:
+        """True iff ``e`` calls a private helper anywhere."""
+        if isinstance(e, (list, tuple)):
+            return any(self._calls_helper(x) for x in e)
+        if not hasattr(e, "__dict__") or isinstance(e, type):
+            return False
+        if isinstance(e, CallExpr) and _helper_call_name(e) in self.privates:
+            return True
+        return any(self._calls_helper(v) for v in vars(e).values())
 
     def _helper(self, m, arg_levels) -> frozenset[int]:
         params, sig = helper_params(m.params, arg_levels)

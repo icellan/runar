@@ -14,19 +14,30 @@ D15 preimage rules.
 from __future__ import annotations
 
 from runar_compiler.frontend.locktime_domain import (
+    BF,
+    BOT,
+    BT,
     DIRECT,
     FRESH,
     G,
+    G2,
     NONE,
     P,
-    PROPAGATE,
-    PROPAGATE_UNARY,
+    assert_states,
+    binary_level,
+    branch_states,
+    builtin_level,
+    call_consumes,
     classify_compare,
     compose,
     helper_params,
+    join_levels,
     locktime_domain_message,
+    op_fails,
     or_all,
-    solve_taint,
+    solve_levels,
+    ternary_level,
+    unary_level,
     unpinned,
 )
 from runar_compiler.ir.preimage_rules import _ref_target
@@ -137,6 +148,7 @@ def _is_const_false_arm(arm) -> bool:
 class _IrGates:
     def __init__(self, method: ANFMethod, params: dict[str, int], helper_exits, helper_return=None) -> None:
         self.helper_exits = helper_exits
+        self.param_names = {p.name for p in method.params or []}
         # Every binding of the method, by name (a name bound more than once
         # keeps all its values).
         self.defs: dict[str, list[ANFValue]] = {}
@@ -152,56 +164,74 @@ class _IrGates:
                 if is_self_pinned_locktime_read(bs, i):
                     self_pinned.add(id(b.value))
                     self.self_pin_compares.add(id(bs[i + 2].value))
-                self.defs.setdefault(b.name, []).append(b.value)
                 v = b.value
+                # Nested bindings first: an `if` value is read from its arms' last ones.
                 if v.kind == "if":
                     index(v.then)
                     index(v.else_)
                 elif v.kind == "loop":
                     index(v.body)
+                self.defs.setdefault(b.name, []).append(v)
 
         index(method.body)
         binds = [(n, v) for n, vs in self.defs.items() for v in vs]
 
-        def last(arm):
-            return arm[-1].name if arm else None
+        def level(v: ANFValue, env) -> int:
+            def of(name) -> int:
+                return env.get(name, NONE)
 
-        def tainted(v: ANFValue, t) -> bool:
             r = _ref_target(v)
             if r is not None:
-                return r in t
+                return of(r)
             if v.kind == "call":
-                return (v.func == "extractLocktime" and id(v) not in self_pinned) or any(
-                    a in t for a in v.args or []
-                )
+                if v.func == "extractLocktime":
+                    return NONE if id(v) in self_pinned else DIRECT
+                args = v.args or []
+                return builtin_level(v.func, [of(a) for a in args], [self._lit(a) for a in args])
             if v.kind == "load_param":
-                return params.get(v.name, NONE) != NONE
+                # A reassigned parameter is bound under its own name, and read
+                # back with load_param all the same (F-0459, X-0024).
+                own = params.get(v.name, NONE)
+                return join_levels([own, env[v.name]]) if v.name in env else own
             if v.kind == "bin_op":
-                return v.op in PROPAGATE and (v.left in t or v.right in t)
+                return binary_level(v.op, of(v.left), of(v.right), self._lit(v.left), self._lit(v.right))
             if v.kind == "unary_op":
-                return v.op in PROPAGATE_UNARY and v.operand in t
+                return unary_level(v.op, of(v.operand))
             if v.kind == "if":
-                return any(n is not None and n in t for n in (last(v.then), last(v.else_)))
+                t, e = (of(arm[-1].name) if arm else NONE for arm in (v.then, v.else_))
+                return ternary_level(of(v.cond), t, e, *self._value_arms(v))
+            if v.kind == "array_literal":
+                return builtin_level("", [of(a) for a in v.elements or []])
             if v.kind == "method_call" and helper_return is not None:
                 # The inlined call yields the helper's return value: it
                 # carries the helper's locktime taint into the caller.
-                lv = helper_return(v.method, [DIRECT if a in t else NONE for a in v.args or []])
-                return lv is not None and lv != NONE
-            return False
+                levels = [of(a) for a in v.args or []]
+                return BOT if BOT in levels else helper_return(v.method, levels) or NONE
+            return NONE
 
-        def direct(v: ANFValue, d) -> bool:
-            r = _ref_target(v)
-            if r is not None:
-                return r in d
-            if v.kind == "call":
-                return v.func == "extractLocktime" and id(v) not in self_pinned
-            if v.kind == "load_param":
-                return params.get(v.name) == DIRECT
-            if v.kind == "method_call" and helper_return is not None:
-                return helper_return(v.method, [DIRECT if a in d else NONE for a in v.args or []]) == DIRECT
-            return False
+        self.taint = solve_levels(binds, level)
 
-        self.taint = solve_taint(binds, tainted, direct)
+    def _value_arms(self, v: ANFValue):
+        """The boolean literal each arm of a VALUE ``if`` is (``&&``, ``||``, a
+        ternary with a literal arm), or None. An arm that assigns a name the
+        method binds elsewhere (or a parameter) is a statement, not a value."""
+
+        def arm(bs):
+            if len(bs) != 1 or bs[0].value.kind != "load_const":
+                return None
+            name = bs[0].name
+            return bs[0].value.const_bool if len(self.defs.get(name, ())) == 1 and name not in self.param_names else None
+
+        return (arm(v.then), arm(v.else_)) if v.then and v.else_ else (None, None)
+
+    def _calls_helper(self, bs) -> bool:
+        """True iff a method_call sits anywhere in ``bs``."""
+        return any(
+            b.value.kind == "method_call"
+            or (b.value.kind == "if" and (self._calls_helper(b.value.then) or self._calls_helper(b.value.else_)))
+            or (b.value.kind == "loop" and self._calls_helper(b.value.body))
+            for b in bs or []
+        )
 
     def _level(self, name) -> int:
         return self.taint.get(name, NONE)
@@ -210,21 +240,25 @@ class _IrGates:
         """Taint level of one binding name (a helper's return: its last binding)."""
         return self._level(name)
 
-    def _literal(self, name, seen=None) -> int | None:
-        seen = set() if seen is None else seen
-        if name in seen:
-            return None
-        seen.add(name)
-        vs = self.defs.get(name) or []
-        if len(vs) != 1:
-            return None
-        v = vs[0]
-        if v.kind != "load_const":
-            return None
-        if v.const_big_int is not None and v.const_bool is None:
-            return v.const_big_int
-        r = _ref_target(v)
-        return self._literal(r, seen) if r is not None else None
+    def _lit(self, name):
+        """The bigint or boolean constant a temp is bound to, or None."""
+        seen: set = set()
+        while name is not None and name not in seen:
+            seen.add(name)
+            vs = self.defs.get(name) or []
+            if len(vs) != 1 or vs[0].kind != "load_const":
+                return None
+            v = vs[0]
+            if v.const_bool is not None:
+                return v.const_bool
+            if v.const_big_int is not None:
+                return v.const_big_int
+            name = _ref_target(v)
+        return None
+
+    def _literal(self, name) -> int | None:
+        v = self._lit(name)
+        return None if isinstance(v, bool) else v
 
     def _compare(self, v: ANFValue) -> str:
         if v.kind != "bin_op":
@@ -258,7 +292,22 @@ class _IrGates:
             if v.kind == "bin_op":
                 if self._compare(v) == "gate":
                     s = or_all(s, G)
+                if op_fails(v.op, self._level(v.right)):
+                    s = or_all(s, G2)
+            elif v.kind == "call":
+                levels = [self._level(a) for a in v.args or []]
+                if v.func == "exit" and levels:
+                    s = assert_states(s, levels[0], self._lit(v.args[0]))
+                elif call_consumes(v.func, levels):
+                    s = or_all(s, G2)
+            elif v.kind == "update_prop":
+                if self._level(v.value_ref) & (BT | BF):
+                    s = or_all(s, G2)
+            elif v.kind == "add_output":
+                if any(self._level(a) & (BT | BF) for a in v.state_values or []):
+                    s = or_all(s, G2)
             elif v.kind == "assert":
+                s = assert_states(s, self._level(v.value_ref), self._lit(v.value_ref))
                 if self._asserted_pin(v.value_ref):
                     s = or_all(s, P)
             elif v.kind == "method_call":
@@ -266,7 +315,15 @@ class _IrGates:
                 if ex is not None:
                     s = compose(s, ex)
             elif v.kind == "if":
-                s = self.run(v.then, s) | self.run(v.else_, s)
+                value_only = (
+                    self._value_arms(v) != (None, None)
+                    and not self._calls_helper(v.then)
+                    and not self._calls_helper(v.else_)
+                )
+                s = branch_states(
+                    s, self._level(v.cond), value_only,
+                    lambda x, v=v: self.run(v.then, x), lambda x, v=v: self.run(v.else_, x),
+                )
             elif v.kind == "loop":
                 s = s | self.run(v.body, s)
         return s

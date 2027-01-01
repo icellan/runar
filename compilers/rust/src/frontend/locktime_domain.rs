@@ -12,6 +12,12 @@
 //! value DERIVED from a read (arithmetic, a ternary arm, a builtin call, or a
 //! local with a non-direct binding) is a gate under any lower bound and never
 //! a pin. The `--ir` path re-derives the same rule from the ANF.
+//!
+//! F-0459: a lower bound also has spellings that are no lower-bound compare
+//! (`!(lt < H)`, `within`, `max(lt, H) === lt`, `-lt <= -H`, `if (lt < H) {
+//! assert(false) }`). Each value carries a level (the `DIRECT`.. bits) saying
+//! whether a boolean's true / false outcome relies on a large locktime, and a
+//! second, stricter-only gate (`G2`) is charged where that outcome is consumed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +25,6 @@ use num_bigint::BigInt;
 use num_traits::Signed;
 
 use super::ast::{BinaryOp, ContractNode, Expression, MethodNode, Statement, Visibility};
-use super::continuation_rules::PathSet;
 use crate::ir::{ANFBinding, ANFMethod, ANFProgram, ANFValue, ConstValue};
 
 /// D26: the shared error text.
@@ -38,6 +43,50 @@ const LOCKTIME_THRESHOLD: i64 = 500_000_000;
 /// Path-state bits: gate seen / pin seen.
 const G: u8 = 1;
 const P: u8 = 2;
+/// F-0459: gate by polarity seen / pin in any spelling seen / path cannot
+/// complete. `RET` tags a returned state while the two arms of an `if` are walked.
+const G2: u8 = 4;
+const P2: u8 = 8;
+const DEAD: u8 = 16;
+const RET: u8 = 32;
+
+/// A set of path states (each 0..=63) as a 64-bit mask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PathSet(u64);
+
+impl PathSet {
+    const EMPTY: PathSet = PathSet(0);
+    /// `{0}`: a fresh path.
+    const FRESH: PathSet = PathSet(1);
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    fn states(self) -> impl Iterator<Item = u8> {
+        (0u8..64).filter(move |x| self.0 & (1 << x) != 0)
+    }
+    fn of(states: impl Iterator<Item = u8>) -> PathSet {
+        PathSet(states.fold(0, |m, x| m | (1 << x)))
+    }
+    fn union(self, o: PathSet) -> PathSet {
+        PathSet(self.0 | o.0)
+    }
+    /// `{x | bits for x in self}`.
+    fn or_all(self, bits: u8) -> PathSet {
+        PathSet::of(self.states().map(|x| x | bits))
+    }
+    /// `{x | y for x in self, y in o}`.
+    fn compose_or(self, o: PathSet) -> PathSet {
+        PathSet::of(self.states().flat_map(|x| o.states().map(move |y| x | y)))
+    }
+    fn dead(self) -> bool {
+        self.states().all(|x| x & DEAD != 0)
+    }
+    /// Some path carries a gate and no pin for it.
+    fn unpinned(self) -> bool {
+        self.states().any(|x| (x & G != 0 && x & P == 0) || (x & G2 != 0 && x & (P | P2 | DEAD) == 0))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -72,6 +121,14 @@ impl Cmp {
             Cmp::Ge => Cmp::Le,
         }
     }
+    fn negate(self) -> Cmp {
+        match self {
+            Cmp::Lt => Cmp::Ge,
+            Cmp::Le => Cmp::Gt,
+            Cmp::Gt => Cmp::Le,
+            Cmp::Ge => Cmp::Lt,
+        }
+    }
     fn lower(self) -> bool {
         matches!(self, Cmp::Gt | Cmp::Ge)
     }
@@ -103,10 +160,57 @@ fn classify(op: Cmp, other: Option<&BigInt>) -> Kind {
     }
 }
 
-/// Taint level of a value: not a locktime read / a direct read / derived from one.
-const NONE: u8 = 0;
-const DIRECT: u8 = 1;
-const DERIVED: u8 = 2;
+// ---------------------------------------------------------------------------
+// Levels (F-0459): what a value says about the locktime, as a bit set. Mirrors
+// the "Levels" section of locktime-domain.ts.
+// ---------------------------------------------------------------------------
+
+type Level = i32;
+/// No locktime read.
+const NONE: Level = 0;
+/// The read itself.
+const DIRECT: Level = 1;
+/// Derived from it: can grow / can shrink as the locktime grows.
+const INC: Level = 2;
+const DEC: Level = 4;
+/// Derived so that even an EQUALITY on it can encode an order test.
+const OPQ: Level = 8;
+/// A boolean whose TRUE / FALSE outcome relies on a large locktime.
+const BT: Level = 16;
+const BF: Level = 32;
+/// A boolean whose TRUE / FALSE outcome pins the locktime domain.
+const PT: Level = 64;
+const PF: Level = 128;
+const ANY: Level = INC | DEC | OPQ;
+const BOOL: Level = BT | BF | PT | PF;
+/// A name whose bindings are not solved yet (`solve_levels` only).
+const BOT: Level = -1;
+
+/// A literal operand.
+#[derive(Clone, PartialEq, Eq)]
+enum Lit {
+    Int(BigInt),
+    Bool(bool),
+    None,
+}
+
+impl Lit {
+    fn int(&self) -> Option<&BigInt> {
+        match self {
+            Lit::Int(i) => Some(i),
+            _ => None,
+        }
+    }
+    fn boolean(&self) -> Option<bool> {
+        match self {
+            Lit::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+    fn positive(&self) -> bool {
+        self.int().is_some_and(|i| i.is_positive())
+    }
+}
 
 /// Binary / unary operators whose result derives from their operands.
 fn propagates(op: &str) -> bool {
@@ -116,39 +220,284 @@ fn propagates_unary(op: &str) -> bool {
     matches!(op, "-" | "~")
 }
 
-/// Least fixpoint for the tainted set, then greatest fixpoint (within it) for
-/// the names all of whose bindings are direct reads.
-fn solve_taint<B>(
-    binds: &[(String, B)],
-    tainted: impl Fn(&B, &HashSet<String>) -> bool,
-    direct: impl Fn(&B, &HashSet<String>) -> bool,
-) -> HashMap<String, u8> {
-    let mut t: HashSet<String> = HashSet::new();
+fn bits(c: bool, v: Level) -> Level {
+    if c {
+        v
+    } else {
+        0
+    }
+}
+fn path_bits(c: bool, v: u8) -> u8 {
+    if c {
+        v
+    } else {
+        0
+    }
+}
+
+/// The value as a number operand: a direct read grows with itself; a boolean is opaque.
+fn num(lv: Level) -> Level {
+    if lv & BOOL != 0 {
+        ANY
+    } else {
+        bits(lv & DIRECT != 0, INC) | (lv & ANY)
+    }
+}
+fn flip_dir(lv: Level) -> Level {
+    (lv & OPQ) | bits(lv & INC != 0, DEC) | bits(lv & DEC != 0, INC)
+}
+/// The value as a boolean: an opaque one may be an order test either way round.
+fn as_bool(lv: Level) -> Level {
+    (lv & BOOL) | bits(lv & OPQ != 0, BT | BF)
+}
+fn not_bits(lv: Level) -> Level {
+    let b = as_bool(lv);
+    bits(b & BT != 0, BF) | bits(b & BF != 0, BT) | bits(b & PT != 0, PF) | bits(b & PF != 0, PT)
+}
+/// A derived number (not the read itself): the operand of a failing operation.
+fn is_derived(lv: Level) -> bool {
+    lv > 0 && lv != DIRECT
+}
+
+/// Level of a name with several bindings (or a helper with several returns).
+fn join_levels(levels: &[Level]) -> Level {
+    if levels.len() == 1 {
+        return levels[0];
+    }
+    let seen: Vec<Level> = levels.iter().copied().filter(|l| *l != BOT).collect();
+    if seen.is_empty() {
+        return if levels.is_empty() { NONE } else { BOT };
+    }
+    if seen.iter().all(|l| *l == DIRECT) {
+        return DIRECT;
+    }
+    // Pins do not survive a join: two bindings may pin different domains.
+    seen.iter().fold(NONE, |a, l| a | bits(l & DIRECT != 0, INC) | (l & (ANY | BT | BF)))
+}
+
+/// Least solution of the names' levels from their bindings, order-blind.
+fn solve_levels<B>(binds: &[(String, B)], level: impl Fn(&B, &HashMap<String, Level>) -> Level) -> HashMap<String, Level> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut of: HashMap<&str, Vec<&B>> = HashMap::new();
+    for (name, b) in binds {
+        let list = of.entry(name).or_default();
+        if list.is_empty() {
+            names.push(name);
+        }
+        list.push(b);
+    }
+    let mut env: HashMap<String, Level> = names.iter().map(|n| (n.to_string(), BOT)).collect();
     let mut changed = true;
     while changed {
         changed = false;
-        for (name, b) in binds {
-            if !t.contains(name) && tainted(b, &t) {
-                t.insert(name.clone());
+        for n in &names {
+            let levels: Vec<Level> = of[n].iter().map(|b| level(b, &env)).collect();
+            let lv = join_levels(&levels);
+            if env[*n] != lv {
+                env.insert(n.to_string(), lv);
                 changed = true;
             }
         }
     }
-    let mut d = t.clone();
-    changed = true;
-    while changed {
-        changed = false;
-        for (name, b) in binds {
-            if d.contains(name) && !direct(b, &d) {
-                d.remove(name);
-                changed = true;
-            }
+    // A name bound only to itself has no value: fail closed.
+    for lv in env.values_mut() {
+        if *lv == BOT {
+            *lv = ANY;
         }
     }
-    t.into_iter().map(|n| {
-        let lv = if d.contains(&n) { DIRECT } else { DERIVED };
-        (n, lv)
-    }).collect()
+    env
+}
+
+/// Boolean bits of `l <op> r`; `lower_is_gate` counts what the first rule
+/// already charges at the compare.
+fn order_bits(op: Cmp, l: Level, r: Level, ll: &Lit, rl: &Lit, lower_is_gate: bool) -> Level {
+    let side = |lv: Level, o: Cmp, other: &Lit| -> Level {
+        if lv == NONE {
+            return 0;
+        }
+        if lv == DIRECT {
+            let (t, f) = (classify(o, other.int()), classify(o.negate(), other.int()));
+            return bits(t == Kind::Gate && lower_is_gate, BT)
+                | bits(t == Kind::Pin, PT)
+                | bits(f == Kind::Gate, BF)
+                | bits(f == Kind::Pin, PF);
+        }
+        let n = num(lv);
+        if o.lower() {
+            bits(lower_is_gate, BT) | bits(n & DEC != 0, BF)
+        } else {
+            bits(n & DEC != 0, BT) | bits(n & INC != 0, BF)
+        }
+    };
+    side(l, op, rl) | side(r, op.flip(), ll)
+}
+
+/// Level of `c ? t : e`; a literal arm makes it a boolean value of `c` (`&&` /
+/// `||` are two such shapes). `tl` / `el` are the arms' boolean literals.
+fn ternary_level(c: Level, t: Level, e: Level, tl: Option<bool>, el: Option<bool>) -> Level {
+    if c == BOT || t == BOT || e == BOT {
+        return BOT;
+    }
+    let mut out = if (t | e) & BOOL != 0 { (t | e) & ANY } else { num(t) | num(e) };
+    out |= (t | e) & (BT | BF);
+    if tl.is_none() && el.is_none() {
+        return out;
+    }
+    let b = as_bool(c);
+    let on = |bit: Level| b & bit != 0;
+    let (t_f, t_t, e_f, e_t) = (tl == Some(false), tl == Some(true), el == Some(false), el == Some(true));
+    out |= bits((!t_f && !e_t && on(BT)) || (!e_f && !t_t && on(BF)), BT);
+    out |= bits((!t_t && !e_f && on(BT)) || (!e_t && !t_f && on(BF)), BF);
+    // A pin needs the outcome to have ONE way: two ways may pin two domains.
+    if (e_f && !t_f && (on(PT) || t & PT != 0)) || (t_f && !e_f && (on(PF) || e & PT != 0)) {
+        out = (out | PT) & !BT;
+    }
+    if (e_t && !t_t && (on(PT) || t & PF != 0)) || (t_t && !e_t && (on(PF) || e & PF != 0)) {
+        out = (out | PF) & !BF;
+    }
+    out
+}
+
+/// Level of a binary operation from its operands' levels and literal values.
+fn binary_level(op: &str, l: Level, r: Level, ll: &Lit, rl: &Lit) -> Level {
+    if l == BOT || r == BOT {
+        return BOT;
+    }
+    match op {
+        "&&" => return ternary_level(l, r, NONE, rl.boolean(), Some(false)),
+        "||" => return ternary_level(l, NONE, r, Some(true), rl.boolean()),
+        _ => {}
+    }
+    if l == NONE && r == NONE {
+        return NONE;
+    }
+    if let Some(c) = Cmp::from_str(op) {
+        return order_bits(c, l, r, ll, rl, false);
+    }
+    match op {
+        "===" | "!==" => {
+            let keep = op == "===";
+            let (lit, other) = if rl.boolean().is_some() { (rl.boolean(), l) } else { (ll.boolean(), r) };
+            match lit {
+                Some(b) if b == keep => as_bool(other),
+                Some(_) => not_bits(other),
+                None => bits((l | r) & (OPQ | BT | BF) != 0, BT | BF),
+            }
+        }
+        "+" => num(l) | num(r),
+        "-" => num(l) | flip_dir(num(r)),
+        "*" if rl.positive() => num(l),
+        "*" if ll.positive() => num(r),
+        "/" if rl.positive() => num(l) | OPQ,
+        _ => bits(propagates(op), ANY),
+    }
+}
+
+fn unary_level(op: &str, lv: Level) -> Level {
+    match op {
+        _ if lv == BOT || lv == NONE => lv,
+        "!" => not_bits(lv),
+        "-" => flip_dir(num(lv)),
+        _ => bits(propagates_unary(op), ANY),
+    }
+}
+
+/// Builtins that carry their argument exactly (an encoding, a hash, a
+/// signature check): equality stays exact.
+fn is_exact_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "num2bin" | "bin2num" | "int2str" | "pack" | "unpack" | "cat" | "reverseBytes" | "toByteString" | "sha256"
+            | "ripemd160" | "hash160" | "hash256" | "sha256Compress" | "sha256Finalize" | "blake3Compress"
+            | "blake3Hash" | "checkSig" | "checkMultiSig"
+    ) || name.starts_with("verify")
+}
+
+/// Level of a builtin call.
+fn builtin_level(name: &str, args: &[Level], lits: &[Lit]) -> Level {
+    if args.contains(&BOT) {
+        return BOT;
+    }
+    if args.iter().all(|a| *a == NONE) {
+        return NONE;
+    }
+    if name == "within" && args.len() == 3 {
+        // within(x, lo, hi) is x >= lo && x < hi.
+        let b = order_bits(Cmp::Ge, args[0], args[1], &lits[0], &lits[1], true)
+            | order_bits(Cmp::Lt, args[0], args[2], &lits[0], &lits[2], true);
+        return INC | DEC | (b & (BF | PT)) | bits(b & PT == 0, b & BT);
+    }
+    let opaque = args.iter().any(|a| a & (OPQ | BOOL) != 0);
+    match name {
+        "bool" => INC | DEC | bits(opaque, BT | BF),
+        "min" | "max" => args.iter().fold(OPQ, |a, l| a | num(*l)),
+        _ if is_exact_builtin(name) => INC | DEC | bits(opaque, OPQ),
+        _ => ANY,
+    }
+}
+
+/// Argument positions at which a builtin FAILS the script for a negative (or
+/// too small) value.
+fn fails_negative(name: &str) -> &'static [usize] {
+    match name {
+        "sqrt" | "log2" => &[0],
+        "pow" | "left" | "right" | "split" | "num2bin" | "int2str" => &[1],
+        "substr" => &[1, 2],
+        _ => &[],
+    }
+}
+/// The argument position at which a builtin FAILS the script for zero.
+fn fails_zero(name: &str) -> Option<usize> {
+    match name {
+        "safediv" | "safemod" | "divmod" | "ecModReduce" => Some(1),
+        "mulDiv" => Some(2),
+        _ => None,
+    }
+}
+
+/// Does this builtin call consume a boolean hazard, or fail for a small locktime?
+fn call_consumes(name: &str, args: &[Level]) -> bool {
+    args.iter().any(|a| a & (BT | BF) != 0)
+        || fails_negative(name).iter().any(|i| args.get(*i).is_some_and(|a| is_derived(*a)))
+        || fails_zero(name).and_then(|i| args.get(i)).is_some_and(|a| a & OPQ != 0)
+}
+
+/// Does this operator fail for a small locktime (zero divisor, negative shift)?
+fn op_fails(op: &str, r: Level) -> bool {
+    match op {
+        "/" | "%" => r & OPQ != 0,
+        "<<" | ">>" => is_derived(r),
+        _ => false,
+    }
+}
+
+/// States after `assert(v)`.
+fn assert_states(s: PathSet, lv: Level, lit: &Lit) -> PathSet {
+    if *lit == Lit::Bool(false) {
+        return s.or_all(DEAD);
+    }
+    let b = as_bool(lv);
+    s.or_all(path_bits(b & BT != 0, G2) | path_bits(b & PT != 0, P2))
+}
+
+/// The states the two arms of `if (c)` are entered with: each is charged when
+/// the condition enters it on a large locktime (not when `value_only`: the
+/// result carries it).
+fn enter_arms(s: PathSet, cond: Level, value_only: bool) -> (PathSet, PathSet) {
+    let c = if value_only { 0 } else { as_bool(cond) };
+    (s.or_all(path_bits(c & BT != 0, G2)), s.or_all(path_bits(c & BF != 0, G2)))
+}
+
+/// The arms' exit states joined: an arm that cannot complete asserts the other outcome.
+fn join_arms(t: PathSet, e: PathSet, cond: Level, value_only: bool) -> PathSet {
+    let c = if value_only { 0 } else { as_bool(cond) };
+    if t.dead() && c & PF != 0 {
+        t.union(e.or_all(P2))
+    } else if e.dead() && c & PT != 0 {
+        t.or_all(P2).union(e)
+    } else {
+        t.union(e)
+    }
 }
 
 /// Classify a compare given its operands' taint levels: a direct read
@@ -158,14 +507,15 @@ fn classify_compare<T: ?Sized>(
     op: &str,
     left: &T,
     right: &T,
-    level: &dyn Fn(&T) -> u8,
+    level: &dyn Fn(&T) -> Level,
     literal: &dyn Fn(&T) -> Option<BigInt>,
 ) -> Kind {
     let Some(op) = Cmp::from_str(op) else { return Kind::None };
-    let side = |lv: u8, o: Cmp, other: &T| -> Kind {
+    let side = |lv: Level, o: Cmp, other: &T| -> Kind {
         match lv {
+            NONE => Kind::None,
             DIRECT => classify(o, literal(other).as_ref()),
-            DERIVED if o.lower() => Kind::Gate,
+            _ if o.lower() => Kind::Gate,
             _ => Kind::None,
         }
     };
@@ -180,7 +530,7 @@ fn classify_compare<T: ?Sized>(
     }
 }
 
-fn helper_key(name: &str, params: &[&str], levels: &HashMap<String, u8>) -> String {
+fn helper_key(name: &str, params: &[&str], levels: &HashMap<String, Level>) -> String {
     let sig: Vec<String> = params.iter().map(|p| levels.get(*p).copied().unwrap_or(NONE).to_string()).collect();
     format!("{name}|{}", sig.join(","))
 }
@@ -343,24 +693,23 @@ pub fn compares_current_block_height_to_timestamp(method: &MethodNode) -> bool {
 
 /// D26 (source path): true iff some path through public `method` carries an unpinned gate.
 pub fn has_unpinned_locktime_gate(contract: &ContractNode, method: &MethodNode) -> bool {
-    SourceGates::new(contract).exits(method, HashMap::new()).unpinned(G, P)
+    SourceGates::new(contract).exits(method, HashMap::new()).unpinned()
 }
 
-/// Level of a private helper's RETURN value given its argument levels: DIRECT
-/// when every `return` expression is a direct read, DERIVED when some is
-/// tainted, else NONE (the rule a local with several bindings follows). A call
-/// cycle contributes NONE; `None` when the name is no private helper. Mirrors
+/// Level of a private helper's RETURN value given its argument levels: its
+/// `return` expressions joined (the rule a local with several bindings
+/// follows). A call cycle contributes NONE; `None` when the name is no private helper. Mirrors
 /// `SourceGates.helperReturn` in locktime-domain.ts.
 struct SourceReturns<'a> {
     privates: HashMap<&'a str, &'a MethodNode>,
-    memo: std::cell::RefCell<HashMap<String, u8>>,
+    memo: std::cell::RefCell<HashMap<String, Level>>,
     in_progress: std::cell::RefCell<HashSet<String>>,
     /// F-0178 round 2: the contract's property names (see `scoped_body`).
     props: HashSet<&'a str>,
 }
 
 impl<'a> SourceReturns<'a> {
-    fn ret(&self, name: &str, arg_levels: &[u8]) -> Option<u8> {
+    fn ret(&self, name: &str, arg_levels: &[Level]) -> Option<Level> {
         let m = *self.privates.get(name)?;
         let mut params = HashMap::new();
         for (i, p) in m.params.iter().enumerate() {
@@ -379,15 +728,9 @@ impl<'a> SourceReturns<'a> {
         }
         let body = scoped_body(m, &self.props);
         let locals = collect_locktime_locals(&body, &seed_params(m, &params), Some(self));
-        let levels: Vec<u8> = return_expressions(&body).iter().map(|r| expr_level(r, &locals, Some(self))).collect();
+        let levels: Vec<Level> = return_expressions(&body).iter().map(|r| expr_level(r, &locals, Some(self))).collect();
         self.in_progress.borrow_mut().remove(&key);
-        let lv = if levels.iter().all(|l| *l == NONE) {
-            NONE
-        } else if levels.iter().all(|l| *l == DIRECT) {
-            DIRECT
-        } else {
-            DERIVED
-        };
+        let lv = join_levels(&levels);
         self.memo.borrow_mut().insert(key, lv);
         Some(lv)
     }
@@ -422,7 +765,7 @@ struct SourceGates<'a> {
     helper_exits: HashMap<String, PathSet>,
     in_progress: HashSet<String>,
     /// Taint level of the locals and parameters of the method being walked.
-    locals: HashMap<String, u8>,
+    locals: HashMap<String, Level>,
 }
 
 impl<'a> SourceGates<'a> {
@@ -447,7 +790,7 @@ impl<'a> SourceGates<'a> {
         }
     }
 
-    fn exits(&mut self, method: &MethodNode, params: HashMap<String, u8>) -> PathSet {
+    fn exits(&mut self, method: &MethodNode, params: HashMap<String, Level>) -> PathSet {
         let body = scoped_body(method, &self.returns.props);
         let locals = collect_locktime_locals(&body, &seed_params(method, &params), Some(&self.returns));
         let saved = std::mem::replace(&mut self.locals, locals);
@@ -456,7 +799,7 @@ impl<'a> SourceGates<'a> {
         live.union(returned)
     }
 
-    fn level(&self, e: &Expression) -> u8 {
+    fn level(&self, e: &Expression) -> Level {
         expr_level(e, &self.locals, Some(&self.returns))
     }
 
@@ -501,7 +844,10 @@ impl<'a> SourceGates<'a> {
         match st {
             Statement::Assignment { target, value, .. } => {
                 let s = self.expr(target, states);
-                (self.expr(value, s), none)
+                let s = self.expr(value, s);
+                // F-0459: a boolean stored in a property leaves the analysis.
+                let out = !matches!(target, Expression::Identifier { .. }) && self.level(value) & (BT | BF) != 0;
+                (s.or_all(path_bits(out, G2)), none)
             }
             Statement::ExpressionStatement { expression, .. } => (self.expr(expression, states), none),
             Statement::VariableDecl { init, .. } => (self.expr(init, states), none),
@@ -511,16 +857,24 @@ impl<'a> SourceGates<'a> {
             },
             Statement::IfStatement { condition, then_branch, else_branch, .. } => {
                 let c = self.expr(condition, states);
-                let (tl, tr) = self.stmts(then_branch, c);
+                let cond = self.level(condition);
+                let (tin, ein) = enter_arms(c, cond, false);
+                let (tl, tr) = self.stmts(then_branch, tin);
                 let (el, er) = match else_branch {
-                    Some(e) => self.stmts(e, c),
-                    None => (c, none),
+                    Some(e) => self.stmts(e, ein),
+                    None => (ein, none),
                 };
-                (tl.union(el), tr.union(er))
+                // A returned state is tagged RET while the arms are joined.
+                let out = join_arms(tl.union(tr.or_all(RET)), el.union(er.or_all(RET)), cond, false);
+                (
+                    PathSet::of(out.states().filter(|x| x & RET == 0)),
+                    PathSet::of(out.states().filter(|x| x & RET != 0).map(|x| x & !RET)),
+                )
             }
             Statement::ForStatement { init, condition, update, body, .. } => {
                 let (il, ir) = self.stmt(init, states);
                 let c = self.expr(condition, il);
+                let c = c.or_all(path_bits(as_bool(self.level(condition)) & (BT | BF) != 0, G2));
                 let (bl, br) = self.stmts(body, c);
                 let (ul, ur) = self.stmt(update, bl);
                 (c.union(ul), ir.union(br).union(ur))
@@ -538,31 +892,44 @@ impl<'a> SourceGates<'a> {
                 for a in args {
                     s = self.expr(a, s);
                 }
-                if is_call_to(e, "assert") && args.first().is_some_and(|a| self.asserted_pin(a)) {
-                    return s.or_all(P);
+                let is_assert = is_call_to(e, "assert");
+                if let (true, Some(a)) = (is_assert || is_call_to(e, "exit"), args.first()) {
+                    let s = assert_states(s, self.level(a), &source_lit(a));
+                    return s.or_all(path_bits(is_assert && self.asserted_pin(a), P));
                 }
                 // A bare `h(...)` resolves to the private method first, as the
                 // ANF lowerer resolves it (F-0175): it is how the Solidity,
                 // Move, Java, Go, Rust, Python and Zig surfaces spell a helper call.
+                let levels: Vec<Level> = args.iter().map(|a| self.level(a)).collect();
                 if let Some(helper) = helper_call_name(callee, args).and_then(|n| self.privates.get(n).copied()) {
-                    let levels: Vec<u8> = args.iter().map(|a| self.level(a)).collect();
                     let ex = self.helper(helper, &levels);
                     return s.compose_or(ex);
                 }
-                s
+                let builtin = match callee.as_ref() {
+                    Expression::Identifier { name, .. } => name.as_str(),
+                    _ => "",
+                };
+                s.or_all(path_bits(call_consumes(builtin, &levels), G2))
             }
             // The right operand of && / || runs on some paths only: union the
             // paths that skip it with the paths through it, as the ternary
             // case does (F-0175 review B2). Otherwise a pin helper there
             // pinned every path.
-            Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, left, right, .. } => {
+            Expression::BinaryExpr { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, .. } => {
                 let l = self.expr(left, states);
-                let r = self.expr(right, l);
+                // F-0459: the outcome carries the left operand's polarity, but
+                // a private helper on the right can have effects: that is a path.
+                let c = if self.calls_helper(right) { as_bool(self.level(left)) } else { 0 };
+                let bit = if matches!(op, BinaryOp::And) { BT } else { BF };
+                let r = self.expr(right, l.or_all(path_bits(c & bit != 0, G2)));
                 l.union(r)
             }
-            Expression::BinaryExpr { left, right, .. } => {
+            Expression::BinaryExpr { op, left, right, .. } => {
                 let s = self.expr(left, states);
                 let s = self.expr(right, s);
+                if op_fails(op.as_str(), self.level(right)) {
+                    return s.or_all(G2);
+                }
                 if self.compare(e) == Kind::Gate {
                     s.or_all(G)
                 } else {
@@ -572,12 +939,18 @@ impl<'a> SourceGates<'a> {
             Expression::UnaryExpr { operand, .. } => self.expr(operand, states),
             Expression::TernaryExpr { condition, consequent, alternate } => {
                 let c = self.expr(condition, states);
-                let a = self.expr(consequent, c);
-                a.union(self.expr(alternate, c))
+                let literal_arm = source_lit(consequent).boolean().is_some() || source_lit(alternate).boolean().is_some();
+                let value_only = literal_arm && !self.calls_helper(consequent) && !self.calls_helper(alternate);
+                let cond = self.level(condition);
+                let (tin, ein) = enter_arms(c, cond, value_only);
+                let t = self.expr(consequent, tin);
+                let a = self.expr(alternate, ein);
+                join_arms(t, a, cond, value_only)
             }
             Expression::IndexAccess { object, index } => {
                 let s = self.expr(object, states);
-                self.expr(index, s)
+                let s = self.expr(index, s);
+                s.or_all(path_bits(is_derived(self.level(index)), G2))
             }
             Expression::MemberExpr { object, .. } => self.expr(object, states),
             Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
@@ -594,7 +967,26 @@ impl<'a> SourceGates<'a> {
         }
     }
 
-    fn helper(&mut self, m: &'a MethodNode, arg_levels: &[u8]) -> PathSet {
+    /// True iff `e` calls a private helper anywhere.
+    fn calls_helper(&self, e: &Expression) -> bool {
+        let c = |x: &Expression| self.calls_helper(x);
+        match e {
+            Expression::CallExpr { callee, args, .. } => {
+                helper_call_name(callee, args).is_some_and(|n| self.privates.contains_key(n)) || c(callee) || args.iter().any(c)
+            }
+            Expression::BinaryExpr { left, right, .. } => c(left) || c(right),
+            Expression::UnaryExpr { operand, .. }
+            | Expression::IncrementExpr { operand, .. }
+            | Expression::DecrementExpr { operand, .. } => c(operand),
+            Expression::MemberExpr { object, .. } => c(object),
+            Expression::TernaryExpr { condition, consequent, alternate } => c(condition) || c(consequent) || c(alternate),
+            Expression::IndexAccess { object, index } => c(object) || c(index),
+            Expression::ArrayLiteral { elements } => elements.iter().any(c),
+            _ => false,
+        }
+    }
+
+    fn helper(&mut self, m: &'a MethodNode, arg_levels: &[Level]) -> PathSet {
         let mut params = HashMap::new();
         for (i, p) in m.params.iter().enumerate() {
             let lv = arg_levels.get(i).copied().unwrap_or(NONE);
@@ -619,37 +1011,63 @@ impl<'a> SourceGates<'a> {
     }
 }
 
-/// Taint level of a source expression, given the taint of the names in scope.
-fn expr_level(e: &Expression, names: &HashMap<String, u8>, hr: Option<&SourceReturns>) -> u8 {
+fn source_lit(e: &Expression) -> Lit {
+    match e {
+        Expression::BigIntLiteral { value } => Lit::Int(value.clone()),
+        Expression::BoolLiteral { value } => Lit::Bool(*value),
+        _ => Lit::None,
+    }
+}
+
+/// Level of a source expression, given the levels of the names in scope. Each
+/// operand is read once (#326).
+fn expr_level(e: &Expression, names: &HashMap<String, Level>, hr: Option<&SourceReturns>) -> Level {
     if is_read(e) {
         return DIRECT;
     }
-    let any = |xs: &[&Expression]| if xs.iter().any(|x| expr_level(x, names, hr) != NONE) { DERIVED } else { NONE };
+    let of = |x: &Expression| expr_level(x, names, hr);
     match e {
         Expression::Identifier { name, .. } => names.get(name).copied().unwrap_or(NONE),
-        Expression::BinaryExpr { op, left, right, .. } if propagates(op.as_str()) => any(&[left, right]),
-        Expression::UnaryExpr { op, operand, .. } if propagates_unary(op.as_str()) => any(&[operand]),
+        Expression::BinaryExpr { op, left, right, .. } => {
+            binary_level(op.as_str(), of(left), of(right), &source_lit(left), &source_lit(right))
+        }
+        Expression::UnaryExpr { op, operand, .. } => unary_level(op.as_str(), of(operand)),
         // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
-        Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => any(&[operand]),
-        Expression::TernaryExpr { consequent, alternate, .. } => any(&[consequent, alternate]),
+        Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
+            binary_level("+", of(operand), NONE, &Lit::None, &Lit::None)
+        }
+        Expression::TernaryExpr { condition, consequent, alternate } => ternary_level(
+            of(condition),
+            of(consequent),
+            of(alternate),
+            source_lit(consequent).boolean(),
+            source_lit(alternate).boolean(),
+        ),
+        Expression::IndexAccess { object, index } => builtin_level("", &[of(object), of(index)], &[]),
+        Expression::ArrayLiteral { elements } => {
+            builtin_level("", &elements.iter().map(of).collect::<Vec<_>>(), &[])
+        }
         // A private helper's return carries the locktime taint into the
         // caller (inlined, `this.height()` IS its returned expression). A bare
         // `h(...)` naming a private method is that helper too (F-0175), as the
         // ANF lowerer resolves it.
         Expression::CallExpr { callee, args, .. } => {
-            // The argument levels are computed once for both readings: computing
-            // them again for the builtin doubled the work per nesting level (#326).
-            let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, hr)).collect();
+            let levels: Vec<Level> = args.iter().map(of).collect();
+            if levels.contains(&BOT) {
+                return BOT;
+            }
             if let (Some(name), Some(hr)) = (helper_call_name(callee, args), hr) {
                 if let Some(lv) = hr.ret(name, &levels) {
                     return lv;
                 }
             }
             // A builtin (identifier callee) derives from its arguments.
-            if matches!(callee.as_ref(), Expression::Identifier { .. }) && levels.iter().any(|l| *l != NONE) {
-                return DERIVED;
+            match callee.as_ref() {
+                Expression::Identifier { name, .. } => {
+                    builtin_level(name, &levels, &args.iter().map(source_lit).collect::<Vec<_>>())
+                }
+                _ => NONE,
             }
-            NONE
         }
         _ => NONE,
     }
@@ -700,14 +1118,14 @@ fn helper_call_name<'e>(callee: &'e Expression, args: &[Expression]) -> Option<&
 /// level its call passes it.
 enum SourceBind<'e> {
     Expr(&'e Expression),
-    Level(u8),
+    Level(Level),
 }
 
 /// F-0178: every parameter of `m`, at the level its call passes it (NONE for a
 /// public method's, or an untainted argument). Each is one binding of its
 /// name, so a parameter that is also assigned a locktime read is DERIVED
 /// (bound to both), never DIRECT. Mirrors `seedParams` in locktime-domain.ts.
-fn seed_params(m: &MethodNode, params: &HashMap<String, u8>) -> HashMap<String, u8> {
+fn seed_params(m: &MethodNode, params: &HashMap<String, Level>) -> HashMap<String, Level> {
     m.params.iter().map(|p| (p.name.clone(), params.get(&p.name).copied().unwrap_or(NONE))).collect()
 }
 
@@ -847,9 +1265,9 @@ fn scoped_body(m: &MethodNode, props: &HashSet<&str>) -> Vec<Statement> {
 /// (`scoped_body`). Order-blind on purpose within a name.
 fn collect_locktime_locals(
     body: &[Statement],
-    params: &HashMap<String, u8>,
+    params: &HashMap<String, Level>,
     hr: Option<&SourceReturns>,
-) -> HashMap<String, u8> {
+) -> HashMap<String, Level> {
     fn visit<'e>(stmts: &'e [Statement], binds: &mut Vec<(String, SourceBind<'e>)>) {
         for st in stmts {
             match st {
@@ -863,9 +1281,10 @@ fn collect_locktime_locals(
                         visit(e, binds);
                     }
                 }
-                Statement::ForStatement { init, body, .. } => {
+                Statement::ForStatement { init, body, update, .. } => {
                     visit(std::slice::from_ref(init.as_ref()), binds);
                     visit(body, binds);
+                    visit(std::slice::from_ref(update.as_ref()), binds);
                 }
                 _ => {}
             }
@@ -944,24 +1363,10 @@ fn collect_locktime_locals(
         params.iter().map(|(n, lv)| (n.clone(), SourceBind::Level(*lv))).collect();
     visit(body, &mut binds);
     incs_stmts(body, &mut binds);
-    let as_map = |t: &HashSet<String>| -> HashMap<String, u8> { t.iter().map(|n| (n.clone(), DIRECT)).collect() };
-    solve_taint(
-        &binds,
-        |b, t| match b {
-            SourceBind::Level(lv) => *lv != NONE,
-            SourceBind::Expr(e) => expr_level(e, &as_map(t), hr) != NONE,
-        },
-        |b, d| match b {
-            SourceBind::Level(lv) => *lv == DIRECT,
-            SourceBind::Expr(e) => {
-                is_read(e)
-                    || matches!(e, Expression::Identifier { name, .. } if d.contains(name))
-                    // A builtin call is never DIRECT (expr_level derives it); a
-                    // helper call, bare or `this.`, is DIRECT when its return is.
-                    || (matches!(e, Expression::CallExpr { .. }) && expr_level(e, &as_map(d), hr) == DIRECT)
-            }
-        },
-    )
+    solve_levels(&binds, |b, env| match b {
+        SourceBind::Level(lv) => *lv,
+        SourceBind::Expr(e) => expr_level(e, env, hr),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,7 +1434,7 @@ pub fn assert_ir_locktime_domain(program: &ANFProgram) -> Result<(), String> {
         if !m.is_public || m.name == "constructor" {
             continue;
         }
-        if walk.exits(m, &[]).unpinned(G, P) {
+        if walk.exits(m, &[]).unpinned() {
             return Err(locktime_domain_message(&m.name));
         }
     }
@@ -1048,12 +1453,12 @@ struct IrWalk<'a> {
 /// contributes NONE; `None` when the name is no private helper.
 struct IrReturns<'a> {
     privates: HashMap<&'a str, &'a ANFMethod>,
-    memo: std::cell::RefCell<HashMap<String, u8>>,
+    memo: std::cell::RefCell<HashMap<String, Level>>,
     in_progress: std::cell::RefCell<HashSet<String>>,
 }
 
 impl<'a> IrReturns<'a> {
-    fn ret(&self, name: &str, arg_levels: &[u8]) -> Option<u8> {
+    fn ret(&self, name: &str, arg_levels: &[Level]) -> Option<Level> {
         let m = *self.privates.get(name)?;
         let mut params = HashMap::new();
         for (i, p) in m.params.iter().enumerate() {
@@ -1079,7 +1484,7 @@ impl<'a> IrReturns<'a> {
 }
 
 impl<'a> IrWalk<'a> {
-    fn exits(&mut self, m: &'a ANFMethod, arg_levels: &[u8]) -> PathSet {
+    fn exits(&mut self, m: &'a ANFMethod, arg_levels: &[Level]) -> PathSet {
         let mut params = HashMap::new();
         for (i, p) in m.params.iter().enumerate() {
             let lv = arg_levels.get(i).copied().unwrap_or(NONE);
@@ -1108,15 +1513,16 @@ struct IrGates<'a> {
     /// Every binding of the method, by name (a name bound more than once keeps all its values).
     defs: HashMap<&'a str, Vec<&'a ANFValue>>,
     /// Taint level of every temp.
-    taint: HashMap<String, u8>,
+    taint: HashMap<String, Level>,
     /// The `bin_op <` of each currentBlockHeight() image: its read is no
     /// locktime read, but its assert still pins the domain on its path (the
     /// pin bounds the transaction's nLockTime, whichever read it is spelled on).
     self_pin_compares: HashSet<*const ANFValue>,
+    param_names: HashSet<&'a str>,
 }
 
 impl<'a> IrGates<'a> {
-    fn new(method: &'a ANFMethod, params: &HashMap<String, u8>, returns: &IrReturns) -> Self {
+    fn new(method: &'a ANFMethod, params: &HashMap<String, Level>, returns: &IrReturns) -> Self {
         type Pinned = (HashSet<*const ANFValue>, HashSet<*const ANFValue>);
         fn index<'a>(
             bs: &'a [ANFBinding],
@@ -1129,8 +1535,7 @@ impl<'a> IrGates<'a> {
                     pinned.0.insert(&b.value as *const ANFValue);
                     pinned.1.insert(&bs[i + 2].value as *const ANFValue);
                 }
-                defs.entry(b.name.as_str()).or_default().push(&b.value);
-                binds.push((b.name.clone(), &b.value));
+                // Nested bindings first: an `if` value is read from its arms' last ones.
                 match &b.value {
                     ANFValue::If { then, else_branch, .. } => {
                         index(then, defs, binds, pinned);
@@ -1139,6 +1544,8 @@ impl<'a> IrGates<'a> {
                     ANFValue::Loop { body, .. } => index(body, defs, binds, pinned),
                     _ => {}
                 }
+                defs.entry(b.name.as_str()).or_default().push(&b.value);
+                binds.push((b.name.clone(), &b.value));
             }
         }
         let mut defs = HashMap::new();
@@ -1148,72 +1555,99 @@ impl<'a> IrGates<'a> {
         index(&method.body, &mut defs, &mut binds, &mut pinned);
         let (self_pinned, self_pin_compares) = pinned;
         let raw_read = |v: &ANFValue| !self_pinned.contains(&(v as *const ANFValue));
-        let last = |arm: &[ANFBinding]| arm.last().map(|b| b.name.clone());
-        let taint = solve_taint(
-            &binds,
-            |v, t| {
-                if let Some(r) = ref_of(v) {
-                    return t.contains(r);
+        let param_names = method.params.iter().map(|p| p.name.as_str()).collect();
+        let mut g = IrGates { defs, taint: HashMap::new(), self_pin_compares, param_names };
+        g.taint = solve_levels(&binds, |v, env| {
+            let of = |n: &str| env.get(n).copied().unwrap_or(NONE);
+            let last = |arm: &[ANFBinding]| arm.last().map_or(NONE, |b| of(&b.name));
+            if let Some(r) = ref_of(v) {
+                return of(r);
+            }
+            match v {
+                ANFValue::Call { func, .. } if func == "extractLocktime" => bits(raw_read(v), DIRECT),
+                ANFValue::Call { func, args, .. } => builtin_level(
+                    func,
+                    &args.iter().map(|a| of(a)).collect::<Vec<_>>(),
+                    &args.iter().map(|a| g.lit(a)).collect::<Vec<_>>(),
+                ),
+                // A reassigned parameter is bound under its own name, and read
+                // back with load_param all the same (F-0459, X-0024).
+                ANFValue::LoadParam { name } => {
+                    let own = params.get(name).copied().unwrap_or(NONE);
+                    env.get(name).map_or(own, |lv| join_levels(&[own, *lv]))
                 }
-                match v {
-                    ANFValue::Call { func, args, .. } => {
-                        (func == "extractLocktime" && raw_read(v)) || args.iter().any(|a| t.contains(a))
-                    }
-                    ANFValue::LoadParam { name } => params.get(name).copied().unwrap_or(NONE) != NONE,
-                    ANFValue::BinOp { op, left, right, .. } => propagates(op) && (t.contains(left) || t.contains(right)),
-                    ANFValue::UnaryOp { op, operand, .. } => propagates_unary(op) && t.contains(operand),
-                    ANFValue::If { then, else_branch, .. } => {
-                        [last(then), last(else_branch)].iter().flatten().any(|n| t.contains(n))
-                    }
-                    // The inlined call yields the helper's return value: it
-                    // carries the helper's locktime taint into the caller.
-                    ANFValue::MethodCall { method, args, .. } => {
-                        let levels: Vec<u8> = args.iter().map(|a| if t.contains(a) { DIRECT } else { NONE }).collect();
-                        returns.ret(method, &levels).unwrap_or(NONE) != NONE
-                    }
-                    _ => false,
+                ANFValue::BinOp { op, left, right, .. } => {
+                    binary_level(op, of(left), of(right), &g.lit(left), &g.lit(right))
                 }
-            },
-            |v, d| {
-                if let Some(r) = ref_of(v) {
-                    return d.contains(r);
+                ANFValue::UnaryOp { op, operand, .. } => unary_level(op, of(operand)),
+                ANFValue::If { cond, then, else_branch, .. } => {
+                    let (tl, el) = g.value_arms(then, else_branch);
+                    ternary_level(of(cond), last(then), last(else_branch), tl, el)
                 }
-                match v {
-                    ANFValue::Call { func, .. } => func == "extractLocktime" && raw_read(v),
-                    ANFValue::LoadParam { name } => params.get(name).copied() == Some(DIRECT),
-                    ANFValue::MethodCall { method, args, .. } => {
-                        let levels: Vec<u8> = args.iter().map(|a| if d.contains(a) { DIRECT } else { NONE }).collect();
-                        returns.ret(method, &levels) == Some(DIRECT)
+                ANFValue::ArrayLiteral { elements } => {
+                    builtin_level("", &elements.iter().map(|a| of(a)).collect::<Vec<_>>(), &[])
+                }
+                // The inlined call yields the helper's return value: it
+                // carries the helper's locktime taint into the caller.
+                ANFValue::MethodCall { method, args, .. } => {
+                    let levels: Vec<Level> = args.iter().map(|a| of(a)).collect();
+                    if levels.contains(&BOT) {
+                        return BOT;
                     }
-                    _ => false,
+                    returns.ret(method, &levels).unwrap_or(NONE)
                 }
-            },
-        );
-        IrGates { defs, taint, self_pin_compares }
+                _ => NONE,
+            }
+        });
+        g
     }
 
-    fn level(&self, name: &str) -> u8 {
+    /// The boolean literal each arm of a VALUE `if` is (`&&`, `||`, a ternary
+    /// with a literal arm). An arm that assigns a name the method binds
+    /// elsewhere (or a parameter) is a statement, not a value.
+    fn value_arms(&self, then: &[ANFBinding], else_branch: &[ANFBinding]) -> (Option<bool>, Option<bool>) {
+        let arm = |bs: &[ANFBinding]| match bs {
+            [ANFBinding { name, value: ANFValue::LoadConst { value: serde_json::Value::Bool(b) }, .. }]
+                if self.defs.get(name.as_str()).map_or(0, |d| d.len()) == 1
+                    && !self.param_names.contains(name.as_str()) =>
+            {
+                Some(*b)
+            }
+            _ => None,
+        };
+        if then.is_empty() || else_branch.is_empty() {
+            (None, None)
+        } else {
+            (arm(then), arm(else_branch))
+        }
+    }
+
+    fn level(&self, name: &str) -> Level {
         self.taint.get(name).copied().unwrap_or(NONE)
     }
 
     fn literal(&self, name: &str) -> Option<BigInt> {
+        self.lit(name).int().cloned()
+    }
+
+    /// The bigint or boolean constant a temp is bound to.
+    fn lit(&self, name: &str) -> Lit {
         let mut name = name;
         let mut seen = HashSet::new();
         while seen.insert(name) {
-            let vs = self.defs.get(name)?;
-            if vs.len() != 1 {
-                return None;
+            let v = match self.defs.get(name).map(|vs| vs.as_slice()) {
+                Some([v @ ANFValue::LoadConst { .. }]) => *v,
+                _ => return Lit::None,
+            };
+            match v.const_value() {
+                Some(ConstValue::Int(i)) => return Lit::Int(i),
+                Some(ConstValue::Bool(b)) => return Lit::Bool(b),
+                _ => {}
             }
-            let v = vs[0];
-            if !matches!(v, ANFValue::LoadConst { .. }) {
-                return None;
-            }
-            if let Some(ConstValue::Int(i)) = v.const_value() {
-                return Some(i);
-            }
-            name = ref_of(v)?;
+            let Some(r) = ref_of(v) else { return Lit::None };
+            name = r;
         }
-        None
+        Lit::None
     }
 
     fn compare(&self, v: &ANFValue) -> Kind {
@@ -1254,27 +1688,47 @@ impl<'a> IrGates<'a> {
         let mut s = states;
         for b in bs {
             match &b.value {
-                v @ ANFValue::BinOp { .. } => {
+                v @ ANFValue::BinOp { op, right, .. } => {
                     if self.compare(v) == Kind::Gate {
                         s = s.or_all(G);
                     }
+                    s = s.or_all(path_bits(op_fails(op, self.level(right)), G2));
+                }
+                ANFValue::Call { func, args, .. } => {
+                    let levels: Vec<Level> = args.iter().map(|a| self.level(a)).collect();
+                    s = match args.first() {
+                        Some(a) if func == "exit" => assert_states(s, levels[0], &self.lit(a)),
+                        _ => s.or_all(path_bits(call_consumes(func, &levels), G2)),
+                    };
+                }
+                ANFValue::UpdateProp { value, .. } => {
+                    s = s.or_all(path_bits(self.level(value) & (BT | BF) != 0, G2));
+                }
+                ANFValue::AddOutput { state_values, .. } => {
+                    s = s.or_all(path_bits(state_values.iter().any(|a| self.level(a) & (BT | BF) != 0), G2));
                 }
                 ANFValue::Assert { value, .. } => {
+                    s = assert_states(s, self.level(value), &self.lit(value));
                     if self.asserted_pin(value, &mut HashSet::new()) {
                         s = s.or_all(P);
                     }
                 }
                 ANFValue::MethodCall { method, args, .. } => {
                     if let Some(t) = walk.privates.get(method.as_str()).copied() {
-                        let levels: Vec<u8> = args.iter().map(|a| self.level(a)).collect();
+                        let levels: Vec<Level> = args.iter().map(|a| self.level(a)).collect();
                         let ex = walk.exits(t, &levels);
                         s = s.compose_or(ex);
                     }
                 }
-                ANFValue::If { then, else_branch, .. } => {
-                    let t = self.run(then, s, walk);
-                    let e = self.run(else_branch, s, walk);
-                    s = t.union(e);
+                ANFValue::If { cond, then, else_branch, .. } => {
+                    let value_only = self.value_arms(then, else_branch) != (None, None)
+                        && !calls_helper(then)
+                        && !calls_helper(else_branch);
+                    let cond = self.level(cond);
+                    let (tin, ein) = enter_arms(s, cond, value_only);
+                    let t = self.run(then, tin, walk);
+                    let e = self.run(else_branch, ein, walk);
+                    s = join_arms(t, e, cond, value_only);
                 }
                 ANFValue::Loop { body, .. } => {
                     let r = self.run(body, s, walk);
@@ -1285,6 +1739,16 @@ impl<'a> IrGates<'a> {
         }
         s
     }
+}
+
+/// True iff a method_call sits anywhere in `bs`.
+fn calls_helper(bs: &[ANFBinding]) -> bool {
+    bs.iter().any(|b| match &b.value {
+        ANFValue::MethodCall { .. } => true,
+        ANFValue::If { then, else_branch, .. } => calls_helper(then) || calls_helper(else_branch),
+        ANFValue::Loop { body, .. } => calls_helper(body),
+        _ => false,
+    })
 }
 
 fn is_const_false_arm(arm: &[ANFBinding]) -> bool {
