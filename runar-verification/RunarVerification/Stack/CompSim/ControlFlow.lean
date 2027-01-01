@@ -1684,8 +1684,8 @@ private theorem checkMethodCallArgs_length (idx : Nat) (lastUses : List (String 
               · cases h
 
 /-- Lockstep tag tracker for `Lower.dropRebindPredecessorsGo` (F-0130). -/
-def dropRebindPredecessorsGoTags (name : String) (held : Nat) :
-    Nat → StackMap → List SlotTag → List SlotTag
+def dropRebindPredecessorsGoTags {α : Type} (name : String) (held : Nat) :
+    Nat → StackMap → List α → List α
   | 0, _, tags => tags
   | fuel + 1, sm, tags =>
       if sm.countName name ≤ held then tags
@@ -1701,8 +1701,8 @@ def dropRebindPredecessorsGoTags (name : String) (held : Nat) :
         | _ => tags
 
 /-- Lockstep tag tracker for `Lower.dropRebindPredecessors` (F-0130). -/
-def dropRebindPredecessorsTags (declaredArm : Option Lower.DeclaredArm) (name : String)
-    (sm : StackMap) (tags : List SlotTag) : List SlotTag :=
+def dropRebindPredecessorsTags {α : Type} (declaredArm : Option Lower.DeclaredArm) (name : String)
+    (sm : StackMap) (tags : List α) : List α :=
   match declaredArm with
   | none => tags
   | some arm =>

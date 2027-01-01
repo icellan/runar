@@ -2223,7 +2223,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                           have ⟨_, preBsS', hPreS', hSimPre⟩ :=
                                                                                                                             sim_statefulBindings p.methods p.properties usesCode codePart Γ0
                                                                                                                               hNodupProps Lower.defaultInlineBudget 0 lu [] bodyConstInts
-                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] false none hInv0 hEntry.preNone hPreChk
+                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] false none false hInv0 hEntry.preNone hPreChk
                                                                                                                           have hPreSEq : preBsS' = preBsS := by
                                                                                                                             have hEq : some preBsS' = some preBsS := hPreS'.symm.trans hPreS
                                                                                                                             exact Option.some.inj hEq
@@ -2280,7 +2280,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                               have ⟨_, postBsS', hPostS', hSimPost⟩ :=
                                                                                                                                 sim_statefulBindings p.methods p.properties usesCode codePart Γ0
                                                                                                                                   hNodupProps Lower.defaultInlineBudget idxPost lu [] bodyConstInts
-                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] false none hInv2 hPreNone2 hPostChk
+                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] false none false hInv2 hPreNone2 hPostChk
                                                                                                                               have hPostSEq : postBsS' = postBsS := by
                                                                                                                                 have hEq : some postBsS' = some postBsS := hPostS'.symm.trans hPostS
                                                                                                                                 exact Option.some.inj hEq
