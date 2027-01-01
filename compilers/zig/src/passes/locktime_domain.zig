@@ -154,8 +154,8 @@ pub const NONE: Level = 0;
 /// The read itself.
 pub const DIRECT: Level = 1;
 /// Derived from it: can grow / can shrink as the locktime grows.
-const INC: Level = 2;
-const DEC: Level = 4;
+pub const INC: Level = 2;
+pub const DEC: Level = 4;
 /// Derived so that even an EQUALITY on it can encode an order test.
 const OPQ: Level = 8;
 /// A boolean whose TRUE / FALSE outcome relies on a large locktime.
@@ -217,6 +217,16 @@ fn notBits(lv: Level) Level {
 /// A derived number (not the read itself): the operand of a failing operation.
 fn isDerived(lv: Level) bool {
     return lv > 0 and lv != DIRECT;
+}
+
+/// A number or byte string that carries the locktime (a boolean carries only BOOL bits).
+pub fn carries(lv: Level) bool {
+    return lv > 0 and on(lv, DIRECT | ANY);
+}
+
+/// A value the analysis may not lose sight of: it carries the locktime, or a boolean hazard.
+pub fn escapes(lv: Level) bool {
+    return lv > 0 and on(lv, DIRECT | ANY | BT | BF);
 }
 
 /// Level of a name with several bindings (or a helper with several returns).
@@ -330,21 +340,33 @@ fn oneOf(name: []const u8, names: []const []const u8) bool {
     return false;
 }
 
-/// Builtins that carry their argument exactly (an encoding, a hash, a
-/// signature check): equality stays exact.
-const exact_builtins = [_][]const u8{
-    "num2bin",   "bin2num", "int2str", "pack",           "unpack",         "cat",            "reverseBytes", "toByteString", "sha256",
-    "ripemd160", "hash160", "hash256", "sha256Compress", "sha256Finalize", "blake3Compress", "blake3Hash",   "checkSig",     "checkMultiSig",
+/// Hashes and signature checks: an equality on the result is an equality on the
+/// argument, whatever it encodes.
+const hash_builtins = [_][]const u8{
+    "sha256",         "ripemd160",  "hash160",  "hash256",       "sha256Compress", "sha256Finalize",
+    "blake3Compress", "blake3Hash", "checkSig", "checkMultiSig",
+};
+/// Builtins whose result is a boolean.
+pub fn returnsBoolean(name: []const u8) bool {
+    return oneOf(name, &.{ "within", "bool", "checkSig", "checkMultiSig", "checkPreimage" }) or
+        std.mem.startsWith(u8, name, "verify") or std.mem.endsWith(u8, name, "OnCurve");
+}
+/// Encodings: exact for the read itself. An encoding of a DERIVED number is
+/// opaque: `bin2num(cat(num2bin(x, 4n), toByteString('00'))) === x` is `x >= 0`.
+const encode_builtins = [_][]const u8{
+    "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString",
 };
 
 /// Level of a builtin call; `lits` are the arguments' literals (read for within only).
 pub fn builtinLevel(name: []const u8, args: []const Level, lits: []const Lit) Level {
     var all_none = true;
     var is_opaque = false;
+    var is_derived = false;
     for (args) |a| {
         if (a == BOT) return BOT;
         if (a != NONE) all_none = false;
         if (on(a, OPQ | BOOL)) is_opaque = true;
+        if (isDerived(a)) is_derived = true;
     }
     if (all_none) return NONE;
     if (std.mem.eql(u8, name, "within") and args.len == 3) {
@@ -359,32 +381,39 @@ pub fn builtinLevel(name: []const u8, args: []const Level, lits: []const Lit) Le
         for (args) |a| out |= num(a);
         return out;
     }
-    if (oneOf(name, &exact_builtins) or std.mem.startsWith(u8, name, "verify")) return INC | DEC | bits(is_opaque, OPQ);
+    if (oneOf(name, &hash_builtins) or std.mem.startsWith(u8, name, "verify")) return INC | DEC | bits(is_opaque, OPQ);
+    if (oneOf(name, &encode_builtins)) return INC | DEC | bits(is_derived, OPQ);
     return ANY;
 }
 
-/// Argument positions at which a builtin FAILS the script for a negative (or
-/// too small) value.
-fn failsNegative(name: []const u8) []const usize {
-    if (oneOf(name, &.{ "sqrt", "log2" })) return &.{0};
-    if (oneOf(name, &.{ "pow", "left", "right", "split", "num2bin", "int2str" })) return &.{1};
-    if (std.mem.eql(u8, name, "substr")) return &.{ 1, 2 };
-    return &.{};
+/// Builtins that cannot fail the script, whatever their arguments (audited;
+/// every other one may).
+const safe_builtins = [_][]const u8{
+    "sha256",  "ripemd160",    "hash160", "hash256", "len", "cat",    "pack", "unpack",
+    "bin2num", "toByteString", "abs",     "min",     "max", "within", "sign", "bool",
+};
+
+pub fn neverFails(name: []const u8) bool {
+    return oneOf(name, &safe_builtins) or
+        (std.mem.startsWith(u8, name, "extract") and !std.mem.eql(u8, name, "extractPrevOutputScript"));
 }
 
-/// The argument position at which a builtin FAILS the script for zero.
+/// The argument position at which a builtin fails only for zero.
 fn failsZero(name: []const u8) ?usize {
     if (oneOf(name, &.{ "safediv", "safemod", "divmod", "ecModReduce" })) return 1;
     if (std.mem.eql(u8, name, "mulDiv")) return 2;
     return null;
 }
 
-/// Does this builtin call consume a boolean hazard, or fail for a small locktime?
+/// Does this builtin call consume a boolean hazard, or may it fail for a small locktime?
 pub fn callConsumes(name: []const u8, args: []const Level) bool {
-    for (args) |a| if (on(a, BT | BF)) return true;
-    for (failsNegative(name)) |i| if (i < args.len and isDerived(args[i])) return true;
-    const z = failsZero(name) orelse return false;
-    return z < args.len and on(args[z], OPQ);
+    var derived = false;
+    for (args) |a| {
+        if (on(a, BT | BF)) return true;
+        if (isDerived(a)) derived = true;
+    }
+    if (failsZero(name)) |z| return z < args.len and on(args[z], OPQ);
+    return derived and !neverFails(name);
 }
 
 /// Does this operator fail for a small locktime (zero divisor, negative shift)?
@@ -397,6 +426,21 @@ pub fn opFails(op_: ?types.BinOperator, r: Level) bool {
     };
 }
 
+/// May this operator fail at all, given its right operand's literal?
+pub fn opMayFail(op_: ?types.BinOperator, rl: Lit) bool {
+    const op = op_ orelse return false;
+    return switch (op) {
+        .div, .mod => !positive(rl),
+        .lshift, .rshift => !(rl == .int and rl.int >= 0),
+        else => false,
+    };
+}
+
+/// Output intrinsics: what they are given leaves the analysis.
+fn isOutput(name: []const u8) bool {
+    return oneOf(name, &.{ "addOutput", "addRawOutput", "addDataOutput" });
+}
+
 /// States after `assert(v)`.
 pub fn assertStates(s: PathSet, lv: Level, lit: Lit) PathSet {
     if (lit == .boolean and !lit.boolean) return orAll(s, DEAD);
@@ -404,19 +448,43 @@ pub fn assertStates(s: PathSet, lv: Level, lit: Lit) PathSet {
     return orAll(s, pathBits(on(b, BT), G2) | pathBits(on(b, PT), P2));
 }
 
+/// What the walk needs to know about one arm of an `if` / ternary / `&&` / `||`:
+/// the boolean literal it is, whether it may fail the script or has an effect,
+/// and whether it has an effect (or calls a private helper, which may).
+pub const Arm = struct {
+    lit: ?bool = null,
+    active: bool = false,
+    effect: bool = false,
+
+    /// An arm is charged when the condition enters it on a large locktime,
+    /// unless the whole is a boolean VALUE of the condition (one arm a literal),
+    /// which carries the outcome itself. Such an arm is charged all the same when
+    /// it has an effect, or when the OTHER arm may fail the script: completing
+    /// through this one then says something the value does not. Not when it is
+    /// the literal `false` of a value an assert requires (`must`): that path
+    /// fails too.
+    fn charged(arm: Arm, other: Arm, must: bool) bool {
+        if (arm.lit == null and other.lit == null) return true;
+        const fails = must and arm.lit != null and !arm.lit.?;
+        return arm.effect or (other.active and !fails);
+    }
+};
+
 pub const Arms = struct { then: PathSet, alt: PathSet };
 
-/// The states the two arms of `if (c)` are entered with: each is charged when
-/// the condition enters it on a large locktime (not when `value_only`: the
-/// result carries it).
-pub fn enterArms(s: PathSet, cond: Level, value_only: bool) Arms {
-    const c = if (value_only) 0 else asBool(cond);
-    return .{ .then = orAll(s, pathBits(on(c, BT), G2)), .alt = orAll(s, pathBits(on(c, BF), G2)) };
+/// The states the two arms of `if (c)` are entered with (`Arm.charged`). With
+/// joinArms this mirrors branchStates in locktime-domain.ts.
+pub fn enterArms(s: PathSet, cond: Level, must: bool, then: Arm, alt: Arm) Arms {
+    const c = asBool(cond);
+    return .{
+        .then = orAll(s, pathBits(on(c, BT) and then.charged(alt, must), G2)),
+        .alt = orAll(s, pathBits(on(c, BF) and alt.charged(then, must), G2)),
+    };
 }
 
 /// The arms' exit states joined: an arm that cannot complete asserts the other outcome.
-pub fn joinArms(t: PathSet, e: PathSet, cond: Level, value_only: bool) PathSet {
-    const c = if (value_only) 0 else asBool(cond);
+pub fn joinArms(t: PathSet, e: PathSet, cond: Level) PathSet {
+    const c = asBool(cond);
     if (allDead(t) and on(c, PF)) return t | orAll(e, P2);
     if (allDead(e) and on(c, PT)) return orAll(t, P2) | e;
     return t | e;
@@ -689,19 +757,20 @@ fn sourceLit(e: Expression) Lit {
     return if (literalOf(e)) |n| .{ .int = n } else .none;
 }
 
-fn exprLevels(a: Allocator, es: []const Expression, names: *const Levels, g: ?*SourceGates) []Level {
+fn exprLevels(a: Allocator, es: []const Expression, names: *const Levels, g: *SourceGates) []Level {
     const out = a.alloc(Level, es.len) catch @panic("out of memory");
     for (es, 0..) |x, i| out[i] = exprLevel(a, x, names, g);
     return out;
 }
 
 /// Level of a source expression, given the levels of the names in scope. `g`
-/// (when given) resolves a private helper's return level. Each operand is read
-/// once (#326).
-fn exprLevel(a: Allocator, e: Expression, names: *const Levels, g: ?*SourceGates) Level {
+/// resolves a private helper's return level and the tied properties. Each
+/// operand is read once (#326).
+fn exprLevel(a: Allocator, e: Expression, names: *const Levels, g: *SourceGates) Level {
     if (isLocktimeRead(e)) return DIRECT;
     switch (e) {
-        .identifier => |n| return names.get(n) orelse NONE,
+        .identifier => |n| return names.get(n) orelse bits(g.tied_props.contains(n), INC | DEC),
+        .property_access => |pa| return bits(g.tied_props.contains(pa.property), INC | DEC),
         .binary_op => |b| return binaryLevel(b.op, exprLevel(a, b.left, names, g), exprLevel(a, b.right, names, g), sourceLit(b.left), sourceLit(b.right)),
         .unary_op => |u| return unaryLevel(u.op, exprLevel(a, u.operand, names, g)),
         .ternary => |t| return ternaryLevel(
@@ -722,11 +791,7 @@ fn exprLevel(a: Allocator, e: Expression, names: *const Levels, g: ?*SourceGates
             // A bare `h(...)` naming a private method is that helper (F-0175),
             // as the ANF lowerer resolves it: its return carries the taint
             // exactly as `this.h(...)`'s does (below).
-            if (g) |gg| {
-                if (if (lowersAsIntrinsic(c.callee, c.args)) null else gg.lookupPrivate(c.callee)) |h| {
-                    return gg.helperReturn(h, levels) catch @panic("out of memory");
-                }
-            }
+            if (g.barePrivate(c)) |h| return g.helperReturn(h, levels) catch @panic("out of memory");
             // A builtin (bare callee) derives from its arguments.
             const lits = a.alloc(Lit, c.args.len) catch @panic("out of memory");
             for (c.args, 0..) |x, i| lits[i] = sourceLit(x);
@@ -737,9 +802,8 @@ fn exprLevel(a: Allocator, e: Expression, names: *const Levels, g: ?*SourceGates
         .method_call => |mc| {
             const levels = exprLevels(a, mc.args, names, g);
             for (levels) |lv| if (lv == BOT) return BOT;
-            const gg = g orelse return NONE;
-            const h = gg.lookupPrivate(mc.method) orelse return NONE;
-            return gg.helperReturn(h, levels) catch @panic("out of memory");
+            const h = g.lookupPrivate(mc.method) orelse return NONE;
+            return g.helperReturn(h, levels) catch @panic("out of memory");
         },
         else => return NONE,
     }
@@ -777,7 +841,7 @@ const SourceBind = union(enum) { expr: Expression, level: Level };
 
 const SourceLevelCtx = struct {
     a: Allocator,
-    g: ?*SourceGates = null,
+    g: *SourceGates,
     fn level(c: SourceLevelCtx, b: SourceBind, env: *const Levels) Level {
         return switch (b) {
             .level => |lv| lv,
@@ -785,6 +849,66 @@ const SourceLevelCtx = struct {
         };
     }
 };
+
+/// One analysis of a method for given parameter levels: the alpha-renamed body,
+/// the level of every local and parameter, and (F-0459) whether an equality ties
+/// the parameter at each position to a locktime-derived value.
+const Analysis = struct { body: []const Statement, locals: Levels, tied: []const bool };
+
+const Exprs = std.ArrayListUnmanaged(Expression);
+/// The expressions each parameter (none) and local is bound to.
+const NameBindings = std.StringHashMapUnmanaged(Exprs);
+
+/// The direct operands of an expression.
+fn subExprs(a: Allocator, e: Expression, out: *Exprs) Allocator.Error!void {
+    switch (e) {
+        .binary_op => |b| try out.appendSlice(a, &.{ b.left, b.right }),
+        .unary_op => |u| try out.append(a, u.operand),
+        .increment => |inc| try out.append(a, inc.operand),
+        .decrement => |dec| try out.append(a, dec.operand),
+        .call => |c| try out.appendSlice(a, c.args),
+        .method_call => |mc| try out.appendSlice(a, mc.args),
+        .ternary => |t| try out.appendSlice(a, &.{ t.condition, t.then_expr, t.else_expr }),
+        .index_access => |ia| try out.appendSlice(a, &.{ ia.object, ia.index }),
+        .array_literal => |els| try out.appendSlice(a, els),
+        else => {},
+    }
+}
+
+/// `roots` and every expression inside them, at any depth.
+fn allExprs(a: Allocator, roots: []const Expression) Allocator.Error![]const Expression {
+    var out: Exprs = .empty;
+    try out.appendSlice(a, roots);
+    var i: usize = 0;
+    while (i < out.items.len) : (i += 1) try subExprs(a, out.items[i], &out);
+    return out.items;
+}
+
+/// The expressions each statement of a body holds itself, and every assignment
+/// to a property.
+fn stmtExprs(a: Allocator, list: []const Statement, out: *Exprs, stores: *std.ArrayListUnmanaged(types.Assign)) Allocator.Error!void {
+    for (list) |st| switch (st) {
+        .expr_stmt => |e| try out.append(a, e.expr),
+        .const_decl => |cd| try out.append(a, cd.value),
+        .let_decl => |ld| if (ld.value) |v| try out.append(a, v),
+        .assign => |as_| {
+            if (as_.index_target) |it| try out.appendSlice(a, &.{ it.object, it.index });
+            try out.append(a, as_.value);
+            if (as_.target_is_property and as_.index_target == null) try stores.append(a, as_);
+        },
+        .assert_stmt => |as_s| try out.append(a, as_s.condition),
+        .return_stmt => |r| if (r.value) |v| try out.append(a, v),
+        .if_stmt => |if_s| {
+            try out.append(a, if_s.condition);
+            try stmtExprs(a, if_s.then_body, out, stores);
+            if (if_s.else_body) |eb| try stmtExprs(a, eb, out, stores);
+        },
+        .for_stmt => |fs| {
+            try stmtExprs(a, fs.body, out, stores);
+            if (fs.update) |u| try stmtExprs(a, u[0..1], out, stores);
+        },
+    };
+}
 
 const Flow = struct { live: PathSet, returned: PathSet };
 
@@ -796,31 +920,158 @@ const SourceGates = struct {
     in_progress: std.StringHashMapUnmanaged(void) = .empty,
     /// Taint level of the locals and parameters of the method being walked.
     locals: Levels = .empty,
-    /// Helper return levels, by helper key (name + argument levels).
-    return_levels: std.StringHashMapUnmanaged(Level) = .empty,
-    return_in_progress: std.StringHashMapUnmanaged(void) = .empty,
+    /// Analyses, by helper key (name + argument levels); null while in progress.
+    analyses: std.StringHashMapUnmanaged(?*const Analysis) = .empty,
+    /// F-0459: properties an equality ties to a locktime-derived value, in the
+    /// public method being checked or a helper it calls. Grows while that method
+    /// is walked; the walk repeats until it does not.
+    tied_props: std.StringHashMapUnmanaged(void) = .empty,
+    returns_reached: std.StringHashMapUnmanaged(void) = .empty,
+
+    /// True iff some path through public `method` carries an unpinned gate.
+    fn unpinnedGate(g: *SourceGates, method: MethodNode) Allocator.Error!bool {
+        while (true) {
+            g.analyses.clearRetainingCapacity();
+            g.helper_exits.clearRetainingCapacity();
+            g.returns_reached.clearRetainingCapacity();
+            const before = g.tied_props.count();
+            const key = try std.fmt.allocPrint(g.a, "public {s}", .{method.name});
+            const ex = try g.exits(method, .empty, key);
+            if (g.tied_props.count() == before) return unpinned(ex);
+        }
+    }
+
+    fn nameBindings(g: *SourceGates, m: MethodNode, binds: Bindings) Allocator.Error!NameBindings {
+        var out: NameBindings = .empty;
+        for (m.params) |p| try out.put(g.a, p.name, .empty);
+        for (binds.names.items, binds.binds.items) |n, b| {
+            const gop = try out.getOrPut(g.a, n);
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            if (b == .expr) try gop.value_ptr.append(g.a, b.expr);
+        }
+        return out;
+    }
+
+    /// The analysis of `m`; null inside a call cycle (the validator refuses
+    /// those). Mirrors SourceGates.analyse in locktime-domain.ts.
+    fn analyse(g: *SourceGates, m: MethodNode, params: Levels, key: []const u8) Allocator.Error!?*const Analysis {
+        if (g.analyses.get(key)) |cached| return cached;
+        try g.analyses.put(g.a, key, null);
+        const body = try scopedBody(g.a, m, g.contract.properties);
+        var binds = try localBindings(g.a, body);
+        const names = try g.nameBindings(m, binds);
+        for (m.params) |p| {
+            try binds.names.append(g.a, p.name);
+            try binds.binds.append(g.a, .{ .level = params.get(p.name) orelse NONE });
+        }
+        var roots: Exprs = .empty;
+        var stores: std.ArrayListUnmanaged(types.Assign) = .empty;
+        try stmtExprs(g.a, body, &roots, &stores);
+        const exprs = try allExprs(g.a, roots.items);
+        while (true) {
+            const locals = try solveLevels(SourceBind, g.a, binds.names.items, binds.binds.items, SourceLevelCtx{ .a = g.a, .g = g });
+            const before = g.tied_props.count();
+            const reached = try g.reach(&names, try g.equated(exprs, stores.items, &locals));
+            const tied = try g.a.alloc(bool, m.params.len);
+            var fresh = false;
+            for (m.params, 0..) |p, i| {
+                tied[i] = reached.contains(p.name);
+                if (!tied[i] or locals.get(p.name).? != NONE) continue;
+                fresh = true;
+                try binds.names.append(g.a, p.name);
+                try binds.binds.append(g.a, .{ .level = INC | DEC });
+            }
+            if (fresh or g.tied_props.count() != before) continue;
+            const out = try g.a.create(Analysis);
+            out.* = .{ .body = body, .locals = locals, .tied = tied };
+            try g.analyses.put(g.a, key, out);
+            return out;
+        }
+    }
+
+    /// F-0459: what the body equates with a locktime-derived value: both sides
+    /// of an `===` / `!==`, the argument of `bool()` (a compare with zero), what
+    /// it passes to a helper that does so, and what it stores in a property so tied.
+    fn equated(g: *SourceGates, exprs: []const Expression, stores: []const types.Assign, locals: *const Levels) Allocator.Error![]const Expression {
+        var out: Exprs = .empty;
+        for (exprs) |e| switch (e) {
+            .binary_op => |b| {
+                if (b.op != .eq and b.op != .neq) continue;
+                if (b.left == .literal_bool or b.right == .literal_bool) continue;
+                if (carries(exprLevel(g.a, b.left, locals, g)) or carries(exprLevel(g.a, b.right, locals, g))) {
+                    try out.appendSlice(g.a, &.{ b.left, b.right });
+                }
+            },
+            .call => |c| if (g.barePrivate(c)) |h| {
+                try g.tiedArgs(h, c.args, locals, &out);
+            } else if (isCallTo(e, "bool") and c.args.len > 0 and carries(exprLevel(g.a, c.args[0], locals, g))) {
+                try out.append(g.a, c.args[0]);
+            },
+            .method_call => |mc| if (g.lookupPrivate(mc.method)) |h| try g.tiedArgs(h, mc.args, locals, &out),
+            else => {},
+        };
+        for (stores) |st| if (g.tied_props.contains(st.target)) try out.append(g.a, st.value);
+        return out.items;
+    }
+
+    fn tiedArgs(g: *SourceGates, h: MethodNode, args: []const Expression, locals: *const Levels, out: *Exprs) Allocator.Error!void {
+        const levels = exprLevels(g.a, args, locals, g);
+        const params = try helperParams(g.a, h.params, levels);
+        const a = (try g.analyse(h, params, try helperKey(g.a, h.name, h.params.len, levels))) orelse return;
+        for (args, 0..) |x, i| if (i < a.tied.len and a.tied[i]) try out.append(g.a, x);
+    }
+
+    /// Every name the expressions are computed from, through locals; adds the
+    /// properties to `tied_props`.
+    fn reach(g: *SourceGates, names: *const NameBindings, roots: []const Expression) Allocator.Error!std.StringHashMapUnmanaged(void) {
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var work: Exprs = .empty;
+        try work.appendSlice(g.a, roots);
+        while (work.pop()) |e| {
+            // The read itself is no name.
+            if (isLocktimeRead(e)) continue;
+            switch (e) {
+                .identifier => |n| {
+                    const gop = try seen.getOrPut(g.a, n);
+                    if (gop.found_existing) continue;
+                    if (names.get(n)) |binds| {
+                        try work.appendSlice(g.a, binds.items);
+                    } else for (g.contract.properties) |p| {
+                        if (std.mem.eql(u8, p.name, n)) try g.tied_props.put(g.a, n, {});
+                    }
+                },
+                .property_access => |pa| try g.tied_props.put(g.a, pa.property, {}),
+                .call => |c| if (g.barePrivate(c)) |h| try g.reachReturn(h),
+                .method_call => |mc| if (g.lookupPrivate(mc.method)) |h| try g.reachReturn(h),
+                else => {},
+            }
+            try subExprs(g.a, e, &work);
+        }
+        return seen;
+    }
+
+    /// Ties the properties a helper's return value is computed from.
+    fn reachReturn(g: *SourceGates, m: MethodNode) Allocator.Error!void {
+        const gop = try g.returns_reached.getOrPut(g.a, m.name);
+        if (gop.found_existing) return;
+        const body = try scopedBody(g.a, m, g.contract.properties);
+        const names = try g.nameBindings(m, try localBindings(g.a, body));
+        _ = try g.reach(&names, try returnExpressions(g.a, body));
+    }
 
     /// Level of a private helper's return value: its `return` expressions
     /// joined (the rule a local with several bindings follows). A call cycle
     /// contributes NONE. Mirrors SourceGates.helperReturn in locktime-domain.ts.
     fn helperReturn(g: *SourceGates, m: MethodNode, arg_levels: []const Level) Allocator.Error!Level {
-        var params: Levels = .empty;
-        for (m.params, 0..) |p, i| {
-            if (i < arg_levels.len and arg_levels[i] != NONE) try params.put(g.a, p.name, arg_levels[i]);
-        }
-        const key = try helperKey(g.a, m.name, m.params.len, arg_levels);
-        if (g.return_levels.get(key)) |lv| return lv;
-        if (g.return_in_progress.contains(key)) return NONE;
-        try g.return_in_progress.put(g.a, key, {});
-        const body = try scopedBody(g.a, m, g.contract.properties);
-        const locals = try collectLocals(g.a, body, try seedParams(g.a, m, params), g);
-        const rets = try returnExpressions(g.a, body);
-        const levels = try g.a.alloc(Level, rets.len);
-        for (rets, 0..) |r, i| levels[i] = exprLevel(g.a, r, &locals, g);
-        _ = g.return_in_progress.remove(key);
-        const lv = joinLevels(levels);
-        try g.return_levels.put(g.a, key, lv);
-        return lv;
+        const params = try helperParams(g.a, m.params, arg_levels);
+        const a = (try g.analyse(m, params, try helperKey(g.a, m.name, m.params.len, arg_levels))) orelse return NONE;
+        const rets = try returnExpressions(g.a, a.body);
+        return joinLevels(exprLevels(g.a, rets, &a.locals, g));
+    }
+
+    /// The private helper a bare `h(...)` names, as the ANF lowerer resolves it (F-0175).
+    fn barePrivate(g: *SourceGates, c: *const types.CallExpr) ?MethodNode {
+        return if (lowersAsIntrinsic(c.callee, c.args)) null else g.lookupPrivate(c.callee);
     }
 
     fn lookupPrivate(g: *SourceGates, name: []const u8) ?MethodNode {
@@ -830,11 +1081,11 @@ const SourceGates = struct {
         return null;
     }
 
-    fn exits(g: *SourceGates, method: MethodNode, params: Levels) Allocator.Error!PathSet {
+    fn exits(g: *SourceGates, method: MethodNode, params: Levels, key: []const u8) Allocator.Error!PathSet {
+        const a = (try g.analyse(method, params, key)) orelse return ZERO;
         const saved = g.locals;
-        const body = try scopedBody(g.a, method, g.contract.properties);
-        g.locals = try collectLocals(g.a, body, try seedParams(g.a, method, params), g);
-        const f = try g.stmts(body, ZERO);
+        g.locals = a.locals;
+        const f = try g.stmts(a.body, ZERO);
         g.locals = saved;
         return f.live | f.returned;
     }
@@ -878,28 +1129,29 @@ const SourceGates = struct {
         switch (st) {
             .assign => |as_| {
                 var s = states;
-                if (as_.index_target) |it| s = try g.expr(it.index, try g.expr(it.object, s));
-                s = try g.expr(as_.value, s);
-                // F-0459: a boolean stored in a property leaves the analysis.
-                const out = (as_.target_is_property or as_.index_target != null) and on(g.level(as_.value), BT | BF);
+                if (as_.index_target) |it| s = try g.expr(it.index, try g.expr(it.object, s, false), false);
+                s = try g.expr(as_.value, s, false);
+                // F-0459: a value stored in a property leaves the analysis.
+                const out = (as_.target_is_property or as_.index_target != null) and escapes(g.level(as_.value));
                 return .{ .live = orAll(s, pathBits(out, G2)), .returned = 0 };
             },
-            .expr_stmt => |e| return .{ .live = try g.expr(e.expr, states), .returned = 0 },
-            .const_decl => |cd| return .{ .live = try g.expr(cd.value, states), .returned = 0 },
-            .let_decl => |ld| return .{ .live = if (ld.value) |v| try g.expr(v, states) else states, .returned = 0 },
+            .expr_stmt => |e| return .{ .live = try g.expr(e.expr, states, false), .returned = 0 },
+            .const_decl => |cd| return .{ .live = try g.expr(cd.value, states, false), .returned = 0 },
+            .let_decl => |ld| return .{ .live = if (ld.value) |v| try g.expr(v, states, false) else states, .returned = 0 },
             .assert_stmt => |as_s| {
-                const s = assertStates(try g.expr(as_s.condition, states), g.level(as_s.condition), sourceLit(as_s.condition));
+                const s = assertStates(try g.expr(as_s.condition, states, true), g.level(as_s.condition), sourceLit(as_s.condition));
                 return .{ .live = if (g.assertedPin(as_s.condition)) orAll(s, P) else s, .returned = 0 };
             },
-            .return_stmt => |r| return .{ .live = 0, .returned = if (r.value) |v| try g.expr(v, states) else states },
+            .return_stmt => |r| return .{ .live = 0, .returned = if (r.value) |v| try g.expr(v, states, false) else states },
             .if_stmt => |if_s| {
-                const c = try g.expr(if_s.condition, states);
+                const c = try g.expr(if_s.condition, states, false);
                 const cond = g.level(if_s.condition);
-                const in = enterArms(c, cond, false);
+                const arm: Arm = .{ .active = true, .effect = true };
+                const in = enterArms(c, cond, false, arm, arm);
                 const t = try g.stmts(if_s.then_body, in.then);
                 const e: Flow = if (if_s.else_body) |eb| try g.stmts(eb, in.alt) else .{ .live = in.alt, .returned = 0 };
                 // A returned state is tagged RET while the arms are joined.
-                const out = joinArms(t.live | orAll(t.returned, RET), e.live | orAll(e.returned, RET), cond, false);
+                const out = joinArms(t.live | orAll(t.returned, RET), e.live | orAll(e.returned, RET), cond);
                 var f: Flow = .{ .live = 0, .returned = 0 };
                 for (0..64) |i| {
                     const x: u6 = @intCast(i);
@@ -917,12 +1169,13 @@ const SourceGates = struct {
         }
     }
 
-    fn expr(g: *SourceGates, e: Expression, states: PathSet) Allocator.Error!PathSet {
+    /// Path states through `e`. `must`: an assert requires `e` to be true (F-0459).
+    fn expr(g: *SourceGates, e: Expression, states: PathSet, must: bool) Allocator.Error!PathSet {
         switch (e) {
             .call => |c| {
                 var s = states;
-                for (c.args) |x| s = try g.expr(x, s);
                 const is_assert = std.mem.eql(u8, c.callee, "assert");
+                for (c.args) |x| s = try g.expr(x, s, is_assert);
                 if ((is_assert or std.mem.eql(u8, c.callee, "exit")) and c.args.len > 0) {
                     s = assertStates(s, g.level(c.args[0]), sourceLit(c.args[0]));
                     return if (is_assert and g.assertedPin(c.args[0])) orAll(s, P) else s;
@@ -933,14 +1186,19 @@ const SourceGates = struct {
                 // Move, Java, Go, Rust, Python and Zig surfaces spell a helper call.
                 // Not when the lowerer takes that bare call as an intrinsic
                 // first: then the helper is never emitted.
-                const h = (if (lowersAsIntrinsic(c.callee, c.args)) null else g.lookupPrivate(c.callee)) orelse
+                const h = g.barePrivate(c) orelse
                     return orAll(s, pathBits(callConsumes(c.callee, levels), G2));
                 return compose(s, try g.helper(h, levels));
             },
             .method_call => |mc| {
                 var s = states;
-                for (mc.args) |x| s = try g.expr(x, s);
+                for (mc.args) |x| s = try g.expr(x, s, false);
                 const levels = exprLevels(g.a, mc.args, &g.locals, g);
+                // F-0459: a value committed in an output leaves the analysis.
+                if (isOutput(mc.method)) {
+                    for (levels) |lv| if (escapes(lv)) return orAll(s, G2);
+                    return s;
+                }
                 const h = g.lookupPrivate(mc.method) orelse return orAll(s, pathBits(callConsumes("", levels), G2));
                 return compose(s, try g.helper(h, levels));
             },
@@ -950,92 +1208,102 @@ const SourceGates = struct {
                 // ternary case does (F-0175 review B2). Otherwise a pin helper
                 // there pinned every path.
                 if (b.op == .and_op or b.op == .or_op) {
-                    const l = try g.expr(b.left, states);
-                    // F-0459: the outcome carries the left operand's polarity, but
-                    // a private helper on the right can have effects: that is a path.
-                    const c = if (g.callsHelper(b.right)) asBool(g.level(b.left)) else 0;
-                    const hit = on(c, if (b.op == .and_op) BT else BF);
-                    return l | (try g.expr(b.right, orAll(l, pathBits(hit, G2))));
+                    // F-0459: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
+                    const conj = b.op == .and_op;
+                    const l = try g.expr(b.left, states, must and conj);
+                    const cond = g.level(b.left);
+                    const skip: Arm = .{ .lit = !conj };
+                    const arm = try g.armOf(b.right);
+                    if (conj) {
+                        const in = enterArms(l, cond, must, arm, skip);
+                        return joinArms(try g.expr(b.right, in.then, must), in.alt, cond);
+                    }
+                    const in = enterArms(l, cond, must, skip, arm);
+                    return joinArms(in.then, try g.expr(b.right, in.alt, must), cond);
                 }
-                const s = try g.expr(b.right, try g.expr(b.left, states));
+                const s = try g.expr(b.right, try g.expr(b.left, states, false), false);
                 if (opFails(b.op, g.level(b.right))) return orAll(s, G2);
                 return if (g.compare(e) == .gate) orAll(s, G) else s;
             },
-            .unary_op => |u| return g.expr(u.operand, states),
+            .unary_op => |u| return g.expr(u.operand, states, false),
             .ternary => |t| {
-                const c = try g.expr(t.condition, states);
-                const literal_arm = t.then_expr == .literal_bool or t.else_expr == .literal_bool;
-                const value_only = literal_arm and !g.callsHelper(t.then_expr) and !g.callsHelper(t.else_expr);
+                const then = try g.armOf(t.then_expr);
+                const alt = try g.armOf(t.else_expr);
+                const c = try g.expr(t.condition, states, must and t.else_expr == .literal_bool and !t.else_expr.literal_bool);
                 const cond = g.level(t.condition);
-                const in = enterArms(c, cond, value_only);
-                return joinArms(try g.expr(t.then_expr, in.then), try g.expr(t.else_expr, in.alt), cond, value_only);
+                const in = enterArms(c, cond, must, then, alt);
+                return joinArms(try g.expr(t.then_expr, in.then, must), try g.expr(t.else_expr, in.alt, must), cond);
             },
             .index_access => |ia| {
-                const s = try g.expr(ia.index, try g.expr(ia.object, states));
+                const s = try g.expr(ia.index, try g.expr(ia.object, states, false), false);
                 return orAll(s, pathBits(isDerived(g.level(ia.index)), G2));
             },
-            .increment => |inc| return g.expr(inc.operand, states),
-            .decrement => |dec| return g.expr(dec.operand, states),
+            .increment => |inc| return g.step(inc.operand, states),
+            .decrement => |dec| return g.step(dec.operand, states),
             .array_literal => |els| {
                 var s = states;
-                for (els) |x| s = try g.expr(x, s);
+                for (els) |x| s = try g.expr(x, s, false);
                 return s;
             },
             else => return states,
         }
     }
 
-    /// True iff `e` calls a private helper anywhere.
-    fn callsHelper(g: *SourceGates, e: Expression) bool {
-        switch (e) {
-            .call => |c| {
-                if (!lowersAsIntrinsic(c.callee, c.args) and g.lookupPrivate(c.callee) != null) return true;
-                for (c.args) |x| if (g.callsHelper(x)) return true;
-                return false;
+    /// A `++` / `--`: a store, when its operand is a property.
+    fn step(g: *SourceGates, operand: Expression, states: PathSet) Allocator.Error!PathSet {
+        const s = try g.expr(operand, states, false);
+        return orAll(s, pathBits(operand != .identifier and escapes(g.level(operand)), G2));
+    }
+
+    /// F-0459: what `e` is as one arm of a boolean value (`Arm`).
+    fn armOf(g: *SourceGates, e: Expression) Allocator.Error!Arm {
+        var arm: Arm = .{ .lit = sourceLit(e).boolValue() };
+        for (try allExprs(g.a, &.{e})) |x| switch (x) {
+            .call => |c| if (g.barePrivate(c) != null) {
+                arm.active = true;
+                arm.effect = true;
+            } else if (!neverFails(c.callee)) {
+                arm.active = true;
             },
             .method_call => |mc| {
-                if (g.lookupPrivate(mc.method) != null) return true;
-                for (mc.args) |x| if (g.callsHelper(x)) return true;
-                return false;
+                arm.active = true;
+                if (g.lookupPrivate(mc.method) != null) arm.effect = true;
             },
-            .binary_op => |b| return g.callsHelper(b.left) or g.callsHelper(b.right),
-            .unary_op => |u| return g.callsHelper(u.operand),
-            .ternary => |t| return g.callsHelper(t.condition) or g.callsHelper(t.then_expr) or g.callsHelper(t.else_expr),
-            .index_access => |ia| return g.callsHelper(ia.object) or g.callsHelper(ia.index),
-            .increment => |inc| return g.callsHelper(inc.operand),
-            .decrement => |dec| return g.callsHelper(dec.operand),
-            .array_literal => |els| {
-                for (els) |x| if (g.callsHelper(x)) return true;
-                return false;
+            .binary_op => |b| if (opMayFail(b.op, sourceLit(b.right))) {
+                arm.active = true;
             },
-            else => return false,
-        }
+            .index_access => |ia| if (literalOf(ia.index) == null) {
+                arm.active = true;
+            },
+            .increment, .decrement => {
+                arm.active = true;
+                arm.effect = true;
+            },
+            else => {},
+        };
+        return arm;
     }
 
     fn helper(g: *SourceGates, m: MethodNode, arg_levels: []const Level) Allocator.Error!PathSet {
-        var params: Levels = .empty;
-        for (m.params, 0..) |p, i| {
-            if (i < arg_levels.len and arg_levels[i] != NONE) try params.put(g.a, p.name, arg_levels[i]);
-        }
+        const params = try helperParams(g.a, m.params, arg_levels);
         const key = try helperKey(g.a, m.name, m.params.len, arg_levels);
         if (g.helper_exits.get(key)) |cached| return cached;
         // Recursion is refused by the validator; a cycle contributes nothing.
         if (g.in_progress.contains(m.name)) return ZERO;
         try g.in_progress.put(g.a, m.name, {});
-        const ex = try g.exits(m, params);
+        const ex = try g.exits(m, params, key);
         _ = g.in_progress.remove(m.name);
         try g.helper_exits.put(g.a, key, ex);
         return ex;
     }
 };
 
-/// F-0178: every parameter of `m`, at the level its call passes it (NONE for a
-/// public method's, or an untainted argument). Each is one binding of its
-/// name, so a parameter that is also assigned a locktime read is DERIVED
-/// (bound to both), never DIRECT. Mirrors `seedParams` in locktime-domain.ts.
-fn seedParams(a: Allocator, m: MethodNode, params: Levels) Allocator.Error!Levels {
+/// A helper's tainted parameters from its call's argument levels.
+pub fn helperParams(a: Allocator, params: []const types.ParamNode, arg_levels: []const Level) Allocator.Error!Levels {
     var out: Levels = .empty;
-    for (m.params) |p| try out.put(a, p.name, params.get(p.name) orelse NONE);
+    for (params, 0..) |p, i| {
+        if (i < arg_levels.len and arg_levels[i] != NONE) try out.put(a, p.name, arg_levels[i]);
+    }
     return out;
 }
 
@@ -1240,19 +1508,18 @@ fn scopedBody(a: Allocator, m: MethodNode, props: []const types.PropertyNode) Al
     return out;
 }
 
-/// Taint of the method's locals and parameters, from every binding in the
-/// body (declaration or assignment, anywhere) plus one binding per parameter
-/// (F-0178: every parameter, NONE included; the level its call passes it),
-/// run on the alpha-renamed body (`scopedBody`). Order-blind on purpose
-/// within a name.
-fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*SourceGates) Allocator.Error!Levels {
-    var names: std.ArrayListUnmanaged([]const u8) = .empty;
-    var binds: std.ArrayListUnmanaged(SourceBind) = .empty;
-    var it = params.iterator();
-    while (it.next()) |e| {
-        try names.append(a, e.key_ptr.*);
-        try binds.append(a, .{ .level = e.value_ptr.* });
-    }
+/// Bindings of names: `binds[i]` is one binding of `names[i]`.
+const Bindings = struct {
+    names: std.ArrayListUnmanaged([]const u8) = .empty,
+    binds: std.ArrayListUnmanaged(SourceBind) = .empty,
+};
+
+/// Every binding of the method's locals (declaration or assignment, anywhere in
+/// the body), on the alpha-renamed body (`scopedBody`). Order-blind on purpose
+/// within a name. (F-0178: `analyse` adds one binding per parameter, at the
+/// level its call passes it, NONE included.)
+fn localBindings(a: Allocator, body: []const Statement) Allocator.Error!Bindings {
+    var out: Bindings = .{};
     const Visit = struct {
         fn run(al: Allocator, list: []const Statement, ns: *std.ArrayListUnmanaged([]const u8), bs: *std.ArrayListUnmanaged(SourceBind)) Allocator.Error!void {
             for (list) |st| switch (st) {
@@ -1283,7 +1550,7 @@ fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*Sou
             };
         }
     };
-    try Visit.run(a, body, &names, &binds);
+    try Visit.run(a, body, &out.names, &out.binds);
     // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
     // local `t`, derived from it, exactly as `t = t + 1n` is.
     const Incs = struct {
@@ -1355,8 +1622,8 @@ fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*Sou
             }
         }
     };
-    try (Incs{ .al = a, .ns = &names, .bs = &binds }).stmts(body);
-    return solveLevels(SourceBind, a, names.items, binds.items, SourceLevelCtx{ .a = a, .g = g });
+    try (Incs{ .al = a, .ns = &out.names, .bs = &out.binds }).stmts(body);
+    return out;
 }
 
 /// D26 (source path): true iff some path through public `method` carries an
@@ -1365,6 +1632,5 @@ pub fn hasUnpinnedLocktimeGate(contract: ContractNode, method: MethodNode) bool 
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     var g: SourceGates = .{ .a = arena.allocator(), .contract = contract };
-    const ex = g.exits(method, .empty) catch @panic("out of memory");
-    return unpinned(ex);
+    return g.unpinnedGate(method) catch @panic("out of memory");
 }

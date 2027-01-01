@@ -14,26 +14,34 @@ D15 preimage rules.
 from __future__ import annotations
 
 from runar_compiler.frontend.locktime_domain import (
-    BF,
     BOT,
-    BT,
+    DEC,
     DIRECT,
     FRESH,
     G,
     G2,
+    INC,
     NONE,
     P,
+    PROPAGATE,
+    PROPAGATE_UNARY,
+    Arm,
     assert_states,
     binary_level,
     branch_states,
     builtin_level,
     call_consumes,
+    carries,
     classify_compare,
     compose,
+    escapes,
     helper_params,
     join_levels,
     locktime_domain_message,
+    never_fails,
     op_fails,
+    op_may_fail,
+    returns_boolean,
     or_all,
     solve_levels,
     ternary_level,
@@ -89,53 +97,92 @@ def locktime_domain_error(program: ANFProgram) -> str | None:
     privates = {
         m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
     }
-    exits_of: dict[tuple, frozenset[int]] = {}
-    in_progress: set[str] = set()
-    # A helper's RETURN level: the level of its last binding (the value the
-    # inlined call yields), given its argument levels. A cycle contributes NONE.
-    return_of: dict[tuple, int] = {}
-    return_in_progress: set[tuple] = set()
-
-    def helper_return(name: str, arg_levels):
-        m = privates.get(name)
-        if m is None:
-            return None
-        params, sig = helper_params(m.params, arg_levels)
-        key = (m.name, sig)
-        if key in return_of:
-            return return_of[key]
-        if key in return_in_progress or not m.body:
-            return NONE
-        return_in_progress.add(key)
-        lv = _IrGates(m, params, helper, helper_return).level_of(m.body[-1].name)
-        return_in_progress.discard(key)
-        return_of[key] = lv
-        return lv
-
-    def helper(name: str, levels):
-        t = privates.get(name)
-        return exits(t, levels) if t is not None else None
-
-    def exits(m: ANFMethod, arg_levels) -> frozenset[int]:
-        params, sig = helper_params(m.params, arg_levels)
-        key = (m.name, sig)
-        cached = exits_of.get(key)
-        if cached is not None:
-            return cached
-        if m.name in in_progress:
-            return FRESH
-        in_progress.add(m.name)
-        ex = _IrGates(m, params, helper, helper_return).run(m.body, FRESH)
-        in_progress.discard(m.name)
-        exits_of[key] = ex
-        return ex
-
     for m in program.methods:
         if not m.is_public or m.name == "constructor":
             continue
-        if unpinned(exits(m, [])):
+        # F-0459: as _SourceGates.tied_props: the walk repeats until it stops growing.
+        tied_props: set[str] = set()
+        while True:
+            before = len(tied_props)
+            ex = _Helpers(privates, tied_props).exits(m, [])
+            if len(tied_props) == before:
+                break
+        if unpinned(ex):
             return locktime_domain_message(m.name)
     return None
+
+
+class _Helpers:
+    """What an _IrGates asks about the private helpers its method calls (by
+    name and argument levels). Mirrors IrHelpers in locktime-domain.ts."""
+
+    def __init__(self, privates: dict[str, ANFMethod], tied_props: set[str]) -> None:
+        self.privates = privates
+        self.tied_props = tied_props
+        self.exits_of: dict[tuple, frozenset[int]] = {}
+        self.gates_of: dict[tuple, _IrGates | None] = {}
+        self.in_progress: set[str] = set()
+        self.returns_reached: set[str] = set()
+        self.numbers: dict[str, bool] = {}
+
+    def gates(self, m: ANFMethod, arg_levels):
+        """The analysis of ``m`` for these argument levels (None inside a call
+        cycle) and its cache key."""
+        params, sig = helper_params(m.params, arg_levels)
+        key = (m.name, sig)
+        if key not in self.gates_of:
+            self.gates_of[key] = None
+            self.gates_of[key] = _IrGates(m, params, self)
+        return self.gates_of[key], key
+
+    def exits(self, m: ANFMethod, arg_levels) -> frozenset[int]:
+        g, key = self.gates(m, arg_levels)
+        cached = self.exits_of.get(key)
+        if cached is not None:
+            return cached
+        if g is None or m.name in self.in_progress:
+            return FRESH
+        self.in_progress.add(m.name)
+        ex = g.run(m.body, FRESH)
+        self.in_progress.discard(m.name)
+        self.exits_of[key] = ex
+        return ex
+
+    def returns(self, name: str, arg_levels) -> int:
+        """A helper's RETURN level: the level of its last binding (the value the
+        inlined call yields). A cycle contributes NONE."""
+        m = self.privates.get(name)
+        if m is None or not m.body:
+            return NONE
+        g, _ = self.gates(m, arg_levels)
+        return g.level_of(m.body[-1].name) if g is not None else NONE
+
+    def tied(self, name: str, arg_levels) -> set[int]:
+        """F-0459: the helper's parameters, by position, an equality ties."""
+        m = self.privates.get(name)
+        g = self.gates(m, arg_levels)[0] if m is not None else None
+        return g.tied if g is not None else set()
+
+    def reach_return(self, name: str) -> None:
+        """F-0459: as _SourceGates._reach_return."""
+        m = self.privates.get(name)
+        if m is None or name in self.returns_reached:
+            return
+        self.returns_reached.add(name)
+        g, _ = self.gates(m, [])
+        if g is not None and m.body:
+            g.reach([m.body[-1].name])
+
+    def returns_number(self, name: str) -> bool:
+        """F-0459: _IrGates.is_number of the helper's return value."""
+        m = self.privates.get(name)
+        if m is None or not m.body:
+            return False
+        if name not in self.numbers:
+            self.numbers[name] = False  # a call cycle
+            g, _ = self.gates(m, [])
+            self.numbers[name] = g is not None and g.is_number(m.body[-1].name, set())
+        return self.numbers[name]
 
 
 def _is_const_false_arm(arm) -> bool:
@@ -146,8 +193,17 @@ def _is_const_false_arm(arm) -> bool:
 
 
 class _IrGates:
-    def __init__(self, method: ANFMethod, params: dict[str, int], helper_exits, helper_return=None) -> None:
-        self.helper_exits = helper_exits
+    def __init__(self, method: ANFMethod, params: dict[str, int], helpers: _Helpers) -> None:
+        self.helpers = helpers
+        # Parameters not declared boolean.
+        self.number_params = {p.name for p in method.params or [] if p.type != "boolean"}
+        # The block each name is (last) bound in.
+        self.home: dict[str, list] = {}
+        # F-0459: values an assert requires to be true (_SourceGates._expr's
+        # ``must``), by identity.
+        self.must: set[int] = set()
+        # F-0459: parameters, by position, an equality ties to the locktime.
+        self.tied: set[int] = set()
         self.param_names = {p.name for p in method.params or []}
         # Every binding of the method, by name (a name bound more than once
         # keeps all its values).
@@ -172,8 +228,11 @@ class _IrGates:
                 elif v.kind == "loop":
                     index(v.body)
                 self.defs.setdefault(b.name, []).append(v)
+                self.home[b.name] = bs
 
         index(method.body)
+        self._require_asserted(method.body)
+        ties: set[str] = set()
         binds = [(n, v) for n, vs in self.defs.items() for v in vs]
 
         def level(v: ANFValue, env) -> int:
@@ -192,7 +251,11 @@ class _IrGates:
                 # A reassigned parameter is bound under its own name, and read
                 # back with load_param all the same (F-0459, X-0024).
                 own = params.get(v.name, NONE)
+                if v.name in ties:
+                    own = join_levels([own, INC | DEC])
                 return join_levels([own, env[v.name]]) if v.name in env else own
+            if v.kind == "load_prop":
+                return INC | DEC if v.name in helpers.tied_props else NONE
             if v.kind == "bin_op":
                 return binary_level(v.op, of(v.left), of(v.right), self._lit(v.left), self._lit(v.right))
             if v.kind == "unary_op":
@@ -202,14 +265,146 @@ class _IrGates:
                 return ternary_level(of(v.cond), t, e, *self._value_arms(v))
             if v.kind == "array_literal":
                 return builtin_level("", [of(a) for a in v.elements or []])
-            if v.kind == "method_call" and helper_return is not None:
+            if v.kind == "method_call":
                 # The inlined call yields the helper's return value: it
                 # carries the helper's locktime taint into the caller.
                 levels = [of(a) for a in v.args or []]
-                return BOT if BOT in levels else helper_return(v.method, levels) or NONE
+                return BOT if BOT in levels else helpers.returns(v.method, levels)
             return NONE
 
-        self.taint = solve_levels(binds, level)
+        names = [p.name for p in method.params or []]
+        while True:
+            self.taint = solve_levels(binds, level)
+            before = len(helpers.tied_props)
+            reached = self.reach(self._equated())
+            # A parameter's own level, its reassignments aside, as the source path solves it.
+            fresh = [
+                n for n in names
+                if n in reached and n not in ties and join_levels([params.get(n, NONE), self._level(n)]) == NONE
+            ]
+            ties.update(fresh)
+            if not fresh and len(helpers.tied_props) == before:
+                break
+        self.tied = {i for i, n in enumerate(names) if n in reached}
+
+    def _require_asserted(self, bs) -> None:
+        """F-0459: marks the ``if``s an assert of the same block requires to be
+        true: the asserted one, and through it what each arm yields and (when the
+        else arm is the literal ``false``, the ``&&`` lowering) the condition."""
+
+        def mark(name, block) -> None:
+            vs = self.defs.get(name) or []
+            if len(vs) != 1 or vs[0].kind != "if" or self.home.get(name) is not block:
+                return
+            v = vs[0]
+            self.must.add(id(v))
+            if _is_const_false_arm(v.else_):
+                mark(v.cond, block)
+            for arm in (v.then, v.else_):
+                if arm:
+                    mark(arm[-1].name, arm)
+
+        for b in bs or []:
+            v = b.value
+            if v.kind == "assert":
+                mark(v.value_ref, bs)
+            elif v.kind == "if":
+                self._require_asserted(v.then)
+                self._require_asserted(v.else_)
+            elif v.kind == "loop":
+                self._require_asserted(v.body)
+
+    def _equated(self) -> list:
+        """F-0459: as _SourceGates._equated: the names the method equates with a
+        locktime-derived value."""
+        out: list = []
+        for v in [v for vs in self.defs.values() for v in vs]:
+            tests: list = []
+            if v.kind == "bin_op" and v.op in ("===", "!=="):
+                literal = isinstance(self._lit(v.left), bool) or isinstance(self._lit(v.right), bool)
+                if literal:
+                    tests = [v.left, v.right]
+                elif (carries(self._level(v.left)) or carries(self._level(v.right))):
+                    out += [v.left, v.right]
+            elif v.kind == "method_call":
+                args = v.args or []
+                tied = self.helpers.tied(v.method, [self._level(a) for a in args])
+                out += [a for i, a in enumerate(args) if i in tied]
+            elif v.kind == "call" and v.func == "bool" and v.args:
+                if carries(self._level(v.args[0])):
+                    out.append(v.args[0])
+            elif v.kind == "update_prop":
+                if v.name in self.helpers.tied_props:
+                    out.append(v.value_ref)
+            elif v.kind == "if":
+                tests = [v.cond]
+            elif v.kind == "unary_op" and v.op == "!":
+                tests = [v.operand]
+            # A number used as a boolean (hand-written IR only) is a compare with zero.
+            out += [n for n in tests if self.is_number(n, set()) and carries(self._level(n))]
+        return out
+
+    def is_number(self, name, seen: set) -> bool:
+        """May this value be a number (or byte string), not a boolean?"""
+        if name in seen:
+            return False
+        seen.add(name)
+
+        def number(v) -> bool:
+            r = _ref_target(v)
+            if r is not None:
+                return self.is_number(r, seen)
+            if v.kind == "bin_op":
+                return v.op in PROPAGATE
+            if v.kind == "unary_op":
+                return v.op in PROPAGATE_UNARY
+            if v.kind == "call":
+                return not returns_boolean(v.func)
+            if v.kind == "method_call":
+                return self.helpers.returns_number(v.method)
+            if v.kind == "if":
+                return any(self.is_number(arm[-1].name, seen) for arm in (v.then, v.else_) if arm)
+            return v.kind == "load_param" and v.name in self.number_params
+
+        return any(number(v) for v in self.defs.get(name, ()))
+
+    def reach(self, roots) -> set[str]:
+        """F-0459: as _SourceGates._reach, over temps; returns the parameters."""
+        seen: set = set()
+        params: set[str] = set()
+        work = list(roots)
+        while work:
+            n = work.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            for v in self.defs.get(n, ()):
+                r = _ref_target(v)
+                if r is not None:
+                    work.append(r)
+                elif v.kind == "load_param":
+                    if v.name in self.param_names:
+                        params.add(v.name)
+                    work.append(v.name)
+                elif v.kind == "load_prop":
+                    self.helpers.tied_props.add(v.name)
+                elif v.kind == "bin_op":
+                    work += [v.left, v.right]
+                elif v.kind == "unary_op":
+                    work.append(v.operand)
+                elif v.kind == "call":
+                    # The read itself is no name.
+                    if v.func != "extractLocktime":
+                        work += v.args or []
+                elif v.kind == "method_call":
+                    self.helpers.reach_return(v.method)
+                    work += v.args or []
+                elif v.kind == "array_literal":
+                    work += v.elements or []
+                elif v.kind == "if":
+                    work.append(v.cond)
+                    work += [arm[-1].name for arm in (v.then, v.else_) if arm]
+        return params
 
     def _value_arms(self, v: ANFValue):
         """The boolean literal each arm of a VALUE ``if`` is (``&&``, ``||``, a
@@ -224,14 +419,48 @@ class _IrGates:
 
         return (arm(v.then), arm(v.else_)) if v.then and v.else_ else (None, None)
 
-    def _calls_helper(self, bs) -> bool:
-        """True iff a method_call sits anywhere in ``bs``."""
-        return any(
-            b.value.kind == "method_call"
-            or (b.value.kind == "if" and (self._calls_helper(b.value.then) or self._calls_helper(b.value.else_)))
-            or (b.value.kind == "loop" and self._calls_helper(b.value.body))
-            for b in bs or []
-        )
+    def _arm(self, bs, lit) -> Arm:
+        """F-0459: as _SourceGates._arm."""
+        active = effect = False
+        work = list(bs or [])
+        while work:
+            b = work.pop()
+            v = b.value
+            if len(self.defs.get(b.name, ())) != 1 or b.name in self.param_names:
+                active = effect = True
+            if v.kind in ("load_param", "load_prop", "load_const", "unary_op", "array_literal"):
+                continue
+            if v.kind == "bin_op":
+                active = active or op_may_fail(v.op, self._direct_lit(v.right))
+            elif v.kind == "call":
+                active = active or not never_fails(v.func)
+            elif v.kind == "if":
+                work += [*(v.then or []), *(v.else_ or [])]
+            elif v.kind in ("assert", "check_preimage", "get_state_script", "deserialize_state"):
+                active = True
+            else:
+                active = effect = True
+        return Arm(lit, active, effect)
+
+    def _direct_lit(self, name):
+        """The constant a temp is bound to itself (not through a local, as the
+        source path reads a literal)."""
+        vs = self.defs.get(name) or []
+        return self._lit(name) if vs and _ref_target(vs[0]) is None else None
+
+    def _store_escapes(self, prop, value) -> bool:
+        """F-0459: does storing ``value`` in property ``prop`` lose sight of the
+        locktime? An arm that stores the property's own value back stores
+        nothing: a store in one arm of a statement ``if`` is lowered to
+        ``prop = if c then value else prop``."""
+        vs = self.defs.get(value) or []
+        if vs and all(v.kind == "load_prop" and v.name == prop for v in vs):
+            return False
+        if len(vs) == 1:
+            v = vs[0]
+            if v.kind == "if" and v.then and v.else_ and self._value_arms(v) == (None, None):
+                return any(self._store_escapes(prop, arm[-1].name) for arm in (v.then, v.else_))
+        return escapes(self._level(value))
 
     def _level(self, name) -> int:
         return self.taint.get(name, NONE)
@@ -301,27 +530,26 @@ class _IrGates:
                 elif call_consumes(v.func, levels):
                     s = or_all(s, G2)
             elif v.kind == "update_prop":
-                if self._level(v.value_ref) & (BT | BF):
+                if self._store_escapes(v.name, v.value_ref):
                     s = or_all(s, G2)
             elif v.kind == "add_output":
-                if any(self._level(a) & (BT | BF) for a in v.state_values or []):
+                if any(escapes(self._level(a)) for a in [v.satoshis, *(v.state_values or [])]):
+                    s = or_all(s, G2)
+            elif v.kind in ("add_raw_output", "add_data_output"):
+                if any(escapes(self._level(a)) for a in (v.satoshis, v.script_bytes)):
                     s = or_all(s, G2)
             elif v.kind == "assert":
                 s = assert_states(s, self._level(v.value_ref), self._lit(v.value_ref))
                 if self._asserted_pin(v.value_ref):
                     s = or_all(s, P)
             elif v.kind == "method_call":
-                ex = self.helper_exits(v.method, [self._level(a) for a in v.args or []])
-                if ex is not None:
-                    s = compose(s, ex)
+                m = self.helpers.privates.get(v.method)
+                if m is not None:
+                    s = compose(s, self.helpers.exits(m, [self._level(a) for a in v.args or []]))
             elif v.kind == "if":
-                value_only = (
-                    self._value_arms(v) != (None, None)
-                    and not self._calls_helper(v.then)
-                    and not self._calls_helper(v.else_)
-                )
+                tl, el = self._value_arms(v)
                 s = branch_states(
-                    s, self._level(v.cond), value_only,
+                    s, self._level(v.cond), id(v) in self.must, (self._arm(v.then, tl), self._arm(v.else_, el)),
                     lambda x, v=v: self.run(v.then, x), lambda x, v=v: self.run(v.else_, x),
                 )
             elif v.kind == "loop":

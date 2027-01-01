@@ -62,45 +62,98 @@ module RunarCompiler
 
         privates = {}
         methods.each { |m| privates[m.name] = m if !m.is_public && m.name != "constructor" }
-        exits_of = {}
-        in_progress = Set.new
-        exits = nil
-        helper = ->(name, levels) { privates[name] && exits.call(privates[name], levels) }
-        # A helper's RETURN level: the level of its last binding (the value the
-        # inlined call yields), given its argument levels. A cycle contributes NONE.
-        returns_of = {}
-        returns_in_progress = Set.new
-        helper_return = nil
-        helper_return = lambda do |name, arg_levels|
-          m = privates[name]
-          next nil unless m
-
-          params, sig = LD.helper_params(m.params, arg_levels)
-          key = [m.name, sig]
-          next returns_of[key] if returns_of.key?(key)
-          next LD::NONE if returns_in_progress.include?(key) || m.body.nil? || m.body.empty?
-
-          returns_in_progress.add(key)
-          lv = Gates.new(m, params, helper, helper_return).level_of(m.body[-1].name)
-          returns_in_progress.delete(key)
-          returns_of[key] = lv
-        end
-        exits = lambda do |m, arg_levels|
-          params, sig = LD.helper_params(m.params, arg_levels)
-          key = [m.name, sig]
-          next exits_of[key] if exits_of.key?(key)
-          next LD::FRESH if in_progress.include?(m.name)
-
-          in_progress.add(m.name)
-          ex = Gates.new(m, params, helper, helper_return).run(m.body, LD::FRESH)
-          in_progress.delete(m.name)
-          exits_of[key] = ex
-        end
         methods.each do |m|
           next if !m.is_public || m.name == "constructor"
-          return LD.locktime_domain_message(m.name) if LD.unpinned?(exits.call(m, []))
+
+          # F-0459: as SourceGates' @tied_props: the walk repeats until it stops growing.
+          tied_props = Set.new
+          ex = nil
+          loop do
+            before = tied_props.length
+            ex = Helpers.new(privates, tied_props).exits(m, [])
+            break if tied_props.length == before
+          end
+          return LD.locktime_domain_message(m.name) if LD.unpinned?(ex)
         end
         nil
+      end
+
+      # What a Gates asks about the private helpers its method calls (by name and
+      # argument levels). Mirrors IrHelpers in locktime-domain.ts.
+      class Helpers
+        attr_reader :privates, :tied_props
+
+        def initialize(privates, tied_props)
+          @privates = privates
+          @tied_props = tied_props
+          @exits_of = {}
+          @gates_of = {}
+          @in_progress = Set.new
+          @returns_reached = Set.new
+          @numbers = {}
+        end
+
+        # The analysis of +m+ for these argument levels (nil inside a call cycle)
+        # and its cache key.
+        def gates(m, arg_levels)
+          params, sig = LD.helper_params(m.params, arg_levels)
+          key = [m.name, sig]
+          unless @gates_of.key?(key)
+            @gates_of[key] = nil
+            @gates_of[key] = Gates.new(m, params, self)
+          end
+          [@gates_of[key], key]
+        end
+
+        def exits(m, arg_levels)
+          g, key = gates(m, arg_levels)
+          return @exits_of[key] if @exits_of.key?(key)
+          return LD::FRESH if g.nil? || @in_progress.include?(m.name)
+
+          @in_progress.add(m.name)
+          ex = g.run(m.body, LD::FRESH)
+          @in_progress.delete(m.name)
+          @exits_of[key] = ex
+        end
+
+        # A helper's RETURN level: the level of its last binding (the value the
+        # inlined call yields). A cycle contributes NONE.
+        def returns(name, arg_levels)
+          m = @privates[name]
+          return LD::NONE if m.nil? || m.body.nil? || m.body.empty?
+
+          g, = gates(m, arg_levels)
+          g ? g.level_of(m.body[-1].name) : LD::NONE
+        end
+
+        # F-0459: the helper's parameters, by position, an equality ties.
+        def tied(name, arg_levels)
+          m = @privates[name]
+          g, = gates(m, arg_levels) if m
+          g ? g.tied : []
+        end
+
+        # F-0459: as SourceGates#reach_return.
+        def reach_return(name)
+          m = @privates[name]
+          return if m.nil? || !@returns_reached.add?(name)
+
+          g, = gates(m, [])
+          g.reach([m.body[-1].name]) if g && m.body && !m.body.empty?
+        end
+
+        # F-0459: Gates#number? of the helper's return value.
+        def returns_number?(name)
+          m = @privates[name]
+          return false if m.nil? || m.body.nil? || m.body.empty?
+
+          unless @numbers.key?(name)
+            @numbers[name] = false # a call cycle
+            g, = gates(m, [])
+            @numbers[name] = g ? g.number?(m.body[-1].name) : false
+          end
+          @numbers[name]
+        end
       end
 
       def self.assert!(program)
@@ -116,8 +169,17 @@ module RunarCompiler
       end
 
       class Gates
-        def initialize(method, params, helper_exits, helper_return = nil)
-          @helper_exits = helper_exits
+        # F-0459: parameters, by position, an equality ties to the locktime.
+        attr_reader :tied
+
+        def initialize(method, params, helpers)
+          @helpers = helpers
+          # Parameters not declared boolean.
+          @number_params = (method.params || []).reject { |p| p.type == "boolean" }.map(&:name)
+          # The block each name is (last) bound in.
+          @home = {}
+          # F-0459: values an assert requires to be true (SourceGates#expr's +must+).
+          @must = Set.new.compare_by_identity
           @param_names = (method.params || []).map(&:name)
           # Every binding of the method, by name (a name bound more than once
           # keeps all its values).
@@ -146,9 +208,12 @@ module RunarCompiler
                 index.call(v.body)
               end
               (@defs[b.name] ||= []) << v
+              @home[b.name] = bs
             end
           end
           index.call(method.body)
+          require_asserted(method.body)
+          ties = Set.new
           binds = []
           @defs.each { |n, vs| vs.each { |v| binds << [n, v] } }
           level_in = lambda do |v, env|
@@ -168,7 +233,9 @@ module RunarCompiler
               # A reassigned parameter is bound under its own name, and read
               # back with load_param all the same (F-0459, X-0024).
               own = params[v.name] || LD::NONE
+              own = LD.join_levels([own, LD::INC | LD::DEC]) if ties.include?(v.name)
               env.key?(v.name) ? LD.join_levels([own, env[v.name]]) : own
+            when "load_prop" then LD.bits(helpers.tied_props.include?(v.name), LD::INC | LD::DEC)
             when "bin_op" then LD.binary_level(v.op, of.call(v.left), of.call(v.right), lit(v.left), lit(v.right))
             when "unary_op" then LD.unary_level(v.op, of.call(v.operand))
             when "if"
@@ -181,11 +248,63 @@ module RunarCompiler
               levels = args.map(&of)
               next LD::BOT if levels.include?(LD::BOT)
 
-              helper_return&.call(v.method, levels) || LD::NONE
+              helpers.returns(v.method, levels)
             else LD::NONE
             end
           end
-          @taint = LD.solve_levels(binds, level_in)
+          names = (method.params || []).map(&:name)
+          loop do
+            @taint = LD.solve_levels(binds, level_in)
+            before = helpers.tied_props.length
+            reached = reach(equated)
+            # A parameter's own level, its reassignments aside, as the source path solves it.
+            fresh = names.select do |n|
+              reached.include?(n) && !ties.include?(n) && LD.join_levels([params[n] || LD::NONE, level(n)]) == LD::NONE
+            end
+            ties.merge(fresh)
+            next if !fresh.empty? || helpers.tied_props.length != before
+
+            @tied = names.each_index.select { |i| reached.include?(names[i]) }
+            break
+          end
+        end
+
+        # F-0459: as SourceGates#reach, over temps; returns the parameters.
+        def reach(roots)
+          seen = Set.new
+          params = Set.new
+          work = roots.dup
+          until work.empty?
+            n = work.pop
+            next unless seen.add?(n)
+
+            (@defs[n] || []).each do |v|
+              r = PreimageRules.ref_target(v)
+              unless r.nil?
+                work << r
+                next
+              end
+              case v.kind
+              when "load_param"
+                params << v.name if @param_names.include?(v.name)
+                work << v.name
+              when "load_prop" then @helpers.tied_props << v.name
+              when "bin_op" then work.push(v.left, v.right)
+              when "unary_op" then work << v.operand
+              when "call"
+                # The read itself is no name.
+                work.concat(v.args || []) unless v.func == "extractLocktime"
+              when "method_call"
+                @helpers.reach_return(v.method)
+                work.concat(v.args || [])
+              when "array_literal" then work.concat(v.elements || [])
+              when "if"
+                work << v.cond
+                [v.then, v.else_].each { |arm| work << arm[-1].name unless arm.nil? || arm.empty? }
+              end
+            end
+          end
+          params
         end
 
         def run(bs, states)
@@ -206,18 +325,21 @@ module RunarCompiler
                 s = LD.or_all(s, LD::G2)
               end
             when "update_prop"
-              s = LD.or_all(s, LD::G2) if LD.on?(level(v.value_ref), LD::BT | LD::BF)
+              s = LD.or_all(s, LD::G2) if store_escapes?(v.name, v.value_ref)
             when "add_output"
-              s = LD.or_all(s, LD::G2) if (v.state_values || []).any? { |a| LD.on?(level(a), LD::BT | LD::BF) }
+              s = LD.or_all(s, LD::G2) if [v.satoshis, *v.state_values].any? { |a| LD.escapes?(level(a)) }
+            when "add_raw_output", "add_data_output"
+              s = LD.or_all(s, LD::G2) if [v.satoshis, v.script_bytes].any? { |a| LD.escapes?(level(a)) }
             when "assert"
               s = LD.assert_states(s, level(v.value_ref), lit(v.value_ref))
               s = LD.or_all(s, LD::P) if asserted_pin?(v.value_ref, Set.new)
             when "method_call"
-              ex = @helper_exits.call(v.method, (v.args || []).map { |a| level(a) })
-              s = LD.compose(s, ex) if ex
+              m = @helpers.privates[v.method]
+              s = LD.compose(s, @helpers.exits(m, (v.args || []).map { |a| level(a) })) if m
             when "if"
-              value_only = value_arms(v).any? { |l| !l.nil? } && !calls_helper?(v.then) && !calls_helper?(v.else_)
-              s = LD.branch_states(s, level(v.cond), value_only, ->(x) { run(v.then, x) }, ->(x) { run(v.else_, x) })
+              tl, el = value_arms(v)
+              s = LD.branch_states(s, level(v.cond), @must.include?(v), [arm_of(v.then, tl), arm_of(v.else_, el)],
+                                   ->(x) { run(v.then, x) }, ->(x) { run(v.else_, x) })
             when "loop" then s |= run(v.body, s)
             end
           end
@@ -227,6 +349,25 @@ module RunarCompiler
         # Taint level of one binding name (a helper's return: its last binding).
         def level_of(name)
           level(name)
+        end
+
+        # May this value be a number (or byte string), not a boolean?
+        def number?(name, seen = Set.new)
+          return false unless seen.add?(name)
+
+          (@defs[name] || []).any? do |v|
+            r = PreimageRules.ref_target(v)
+            next number?(r, seen) unless r.nil?
+
+            case v.kind
+            when "bin_op" then LD::PROPAGATE.include?(v.op)
+            when "unary_op" then LD::PROPAGATE_UNARY.include?(v.op)
+            when "call" then !LD.returns_boolean?(v.func)
+            when "method_call" then @helpers.returns_number?(v.method)
+            when "if" then [v.then, v.else_].any? { |arm| !(arm.nil? || arm.empty?) && number?(arm[-1].name, seen) }
+            when "load_param" then @number_params.include?(v.name)
+            end
+          end
         end
 
         private
@@ -249,15 +390,107 @@ module RunarCompiler
           end
         end
 
-        # True iff a method_call sits anywhere in +bs+.
-        def calls_helper?(bs)
-          (bs || []).any? do |b|
-            v = b.value
-            next false if v.nil?
+        # F-0459: marks the ifs an assert of the same block requires to be true: the
+        # asserted one, and through it what each arm yields and (when the else arm
+        # is the literal false, the && lowering) the condition.
+        def require_asserted(bs)
+          mark = lambda do |name, block|
+            vs = @defs[name] || []
+            next unless vs.length == 1 && vs[0].kind == "if" && @home[name].equal?(block)
 
-            v.kind == "method_call" || (v.kind == "if" && (calls_helper?(v.then) || calls_helper?(v.else_))) ||
-              (v.kind == "loop" && calls_helper?(v.body))
+            v = vs[0]
+            @must << v
+            mark.call(v.cond, block) if LocktimeDomain.const_false_arm?(v.else_)
+            [v.then, v.else_].each { |arm| mark.call(arm[-1].name, arm) unless arm.nil? || arm.empty? }
           end
+          (bs || []).each do |b|
+            v = b.value
+            next if v.nil?
+
+            case v.kind
+            when "assert" then mark.call(v.value_ref, bs)
+            when "if"
+              require_asserted(v.then)
+              require_asserted(v.else_)
+            when "loop" then require_asserted(v.body)
+            end
+          end
+        end
+
+        # F-0459: as SourceGates#equated: the names the method equates with a
+        # locktime-derived value.
+        def equated
+          out = []
+          @defs.each_value do |vs|
+            vs.each do |v|
+              args = v.args || []
+              tests = []
+              case v.kind
+              when "bin_op"
+                names = [v.left, v.right]
+                next unless v.op == "===" || v.op == "!=="
+
+                if names.any? { |n| [true, false].include?(lit(n)) } then tests = names
+                elsif names.any? { |n| LD.carries?(level(n)) } then out.concat(names)
+                end
+              when "method_call"
+                tied = @helpers.tied(v.method, args.map { |a| level(a) })
+                args.each_with_index { |a, i| out << a if tied.include?(i) }
+              when "call" then out << args[0] if v.func == "bool" && args[0] && LD.carries?(level(args[0]))
+              when "update_prop" then out << v.value_ref if @helpers.tied_props.include?(v.name)
+              when "if" then tests = [v.cond]
+              when "unary_op" then tests = [v.operand] if v.op == "!"
+              end
+              # A number used as a boolean (hand-written IR only) is a compare with zero.
+              out.concat(tests.select { |n| number?(n) && LD.carries?(level(n)) })
+            end
+          end
+          out
+        end
+
+        # F-0459: as SourceGates#arm_of.
+        def arm_of(bs, lit)
+          arm = LD::Arm.new(lit, false, false)
+          work = (bs || []).dup
+          until work.empty?
+            b = work.pop
+            v = b.value
+            next if v.nil?
+
+            arm.active = arm.effect = true if (@defs[b.name] || []).length != 1 || @param_names.include?(b.name)
+            case v.kind
+            when "load_param", "load_prop", "load_const", "unary_op", "array_literal" then next
+            when "bin_op" then arm.active = true if LD.op_may_fail?(v.op, direct_lit(v.right))
+            when "call" then arm.active = true unless LD.never_fails?(v.func)
+            when "if" then work.concat(v.then || []).concat(v.else_ || [])
+            when "assert", "check_preimage", "get_state_script", "deserialize_state" then arm.active = true
+            else arm.active = arm.effect = true
+            end
+          end
+          arm
+        end
+
+        # The constant a temp is bound to itself (not through a local, as the
+        # source path reads a literal).
+        def direct_lit(name)
+          v = (@defs[name] || [])[0]
+          v && PreimageRules.ref_target(v).nil? ? lit(name) : nil
+        end
+
+        # F-0459: does storing +value+ in property +prop+ lose sight of the
+        # locktime? An arm that stores the property's own value back stores
+        # nothing: a store in one arm of a statement if is lowered to
+        # prop = if c then value else prop.
+        def store_escapes?(prop, value)
+          vs = @defs[value] || []
+          return false if !vs.empty? && vs.all? { |v| v.kind == "load_prop" && v.name == prop }
+
+          v = vs[0]
+          if vs.length == 1 && v.kind == "if" && [v.then, v.else_].none? { |arm| arm.nil? || arm.empty? } &&
+             value_arms(v) == [nil, nil]
+            return [v.then, v.else_].any? { |arm| store_escapes?(prop, arm[-1].name) }
+          end
+          LD.escapes?(level(value))
         end
 
         # The bigint or boolean constant a temp is bound to, or nil.

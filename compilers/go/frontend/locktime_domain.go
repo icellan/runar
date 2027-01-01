@@ -184,6 +184,21 @@ func ltNotBits(lv int) int {
 // ltIsDerived: a derived number (not the read itself), the operand of a failing operation.
 func ltIsDerived(lv int) bool { return lv > 0 && lv != ltDirect }
 
+// ltCarries: a number or byte string that carries the locktime (a boolean
+// carries only ltBool bits).
+func ltCarries(lv int) bool { return lv > 0 && lv&(ltDirect|ltAny) != 0 }
+
+// ltEscapes: a value the analysis may not lose sight of: it carries the
+// locktime, or a boolean hazard.
+func ltEscapes(levels ...int) bool {
+	for _, lv := range levels {
+		if lv > 0 && lv&(ltDirect|ltAny|ltBT|ltBF) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ltJoinLevels: level of a name with several bindings (or a helper with several returns).
 func ltJoinLevels(levels []int) int {
 	if len(levels) == 1 {
@@ -366,24 +381,39 @@ func ltUnaryLevel(op string, lv int) int {
 var ltPropagate = map[string]bool{"+": true, "-": true, "*": true, "/": true, "%": true, "&": true, "|": true, "^": true, "<<": true, ">>": true}
 var ltPropagateUnary = map[string]bool{"-": true, "~": true}
 
-// ltExactBuiltins carry their argument exactly (an encoding, a hash, a
-// signature check): equality stays exact.
-var ltExactBuiltins = map[string]bool{
+// ltHashBuiltins: hashes and signature checks: an equality on the result is an
+// equality on the argument, whatever it encodes.
+var ltHashBuiltins = map[string]bool{
+	"sha256": true, "ripemd160": true, "hash160": true, "hash256": true, "sha256Compress": true,
+	"sha256Finalize": true, "blake3Compress": true, "blake3Hash": true, "checkSig": true, "checkMultiSig": true,
+}
+
+// ltReturnsBoolean: builtins whose result is a boolean.
+func ltReturnsBoolean(name string) bool {
+	switch name {
+	case "within", "bool", "checkSig", "checkMultiSig", "checkPreimage":
+		return true
+	}
+	return strings.HasPrefix(name, "verify") || strings.HasSuffix(name, "OnCurve")
+}
+
+// ltEncodeBuiltins: exact for the read itself. An encoding of a DERIVED number
+// is opaque: `bin2num(cat(num2bin(x, 4n), toByteString('00'))) === x` is `x >= 0`.
+var ltEncodeBuiltins = map[string]bool{
 	"num2bin": true, "bin2num": true, "int2str": true, "pack": true, "unpack": true, "cat": true,
-	"reverseBytes": true, "toByteString": true, "sha256": true, "ripemd160": true, "hash160": true,
-	"hash256": true, "sha256Compress": true, "sha256Finalize": true, "blake3Compress": true,
-	"blake3Hash": true, "checkSig": true, "checkMultiSig": true,
+	"reverseBytes": true, "toByteString": true,
 }
 
 // ltBuiltinLevel: level of a builtin call.
 func ltBuiltinLevel(name string, args []int, lits []ltLit) int {
-	tainted, opaque, nums := false, false, ltOpq
+	tainted, opaque, derived, nums := false, false, false, ltOpq
 	for _, a := range args {
 		if a == ltBot {
 			return ltBot
 		}
 		tainted = tainted || a != ltNone
 		opaque = opaque || a&(ltOpq|ltBool) != 0
+		derived = derived || ltIsDerived(a)
 		nums |= ltNum(a)
 	}
 	switch {
@@ -398,33 +428,43 @@ func ltBuiltinLevel(name string, args []int, lits []ltLit) int {
 		return ltInc | ltDec | ltBits(opaque, ltBT|ltBF)
 	case name == "min" || name == "max":
 		return nums
-	case ltExactBuiltins[name] || strings.HasPrefix(name, "verify"):
+	case ltHashBuiltins[name] || strings.HasPrefix(name, "verify"):
 		return ltInc | ltDec | ltBits(opaque, ltOpq)
+	case ltEncodeBuiltins[name]:
+		return ltInc | ltDec | ltBits(derived, ltOpq)
 	}
 	return ltAny
 }
 
-// Argument positions at which a builtin FAILS the script for a negative (or
-// too small) value / for zero.
-var ltFailsNegative = map[string][]int{
-	"sqrt": {0}, "log2": {0}, "pow": {1}, "substr": {1, 2}, "left": {1}, "right": {1}, "split": {1}, "num2bin": {1}, "int2str": {1},
+// ltSafeBuiltins cannot fail the script, whatever their arguments (audited;
+// every other one may).
+var ltSafeBuiltins = map[string]bool{
+	"sha256": true, "ripemd160": true, "hash160": true, "hash256": true, "len": true, "cat": true, "pack": true,
+	"unpack": true, "bin2num": true, "toByteString": true, "abs": true, "min": true, "max": true, "within": true,
+	"sign": true, "bool": true,
 }
+
+func ltNeverFails(name string) bool {
+	return ltSafeBuiltins[name] || (strings.HasPrefix(name, "extract") && name != "extractPrevOutputScript")
+}
+
+// ltFailsZero: builtins that fail only when this argument is zero.
 var ltFailsZero = map[string]int{"safediv": 1, "safemod": 1, "divmod": 1, "mulDiv": 2, "ecModReduce": 1}
 
-// ltCallConsumes: does this builtin call consume a boolean hazard, or fail for a small locktime?
+// ltCallConsumes: does this builtin call consume a boolean hazard, or may it
+// fail for a small locktime?
 func ltCallConsumes(name string, args []int) bool {
+	derived := false
 	for _, a := range args {
 		if a&(ltBT|ltBF) != 0 {
 			return true
 		}
+		derived = derived || ltIsDerived(a)
 	}
-	for _, i := range ltFailsNegative[name] {
-		if i < len(args) && ltIsDerived(args[i]) {
-			return true
-		}
+	if i, ok := ltFailsZero[name]; ok {
+		return i < len(args) && args[i]&ltOpq != 0
 	}
-	i, ok := ltFailsZero[name]
-	return ok && i < len(args) && args[i]&ltOpq != 0
+	return derived && !ltNeverFails(name)
 }
 
 // ltOpFails: does this operator fail for a small locktime (zero divisor, negative shift)?
@@ -438,6 +478,20 @@ func ltOpFails(op string, r int) bool {
 	return false
 }
 
+// ltOpMayFail: may this operator fail at all, given its right operand's literal?
+func ltOpMayFail(op string, rl ltLit) bool {
+	switch op {
+	case "/", "%":
+		return !rl.positive()
+	case "<<", ">>":
+		return rl.big == nil || rl.big.Sign() < 0
+	}
+	return false
+}
+
+// ltOutputs: output intrinsics: what they are given leaves the analysis.
+var ltOutputs = map[string]bool{"addOutput": true, "addRawOutput": true, "addDataOutput": true}
+
 // ltAssertStates: states after `assert(v)`.
 func ltAssertStates(s pathSet, lv int, lit ltLit) pathSet {
 	if lit.is(false) {
@@ -447,13 +501,27 @@ func ltAssertStates(s pathSet, lv int, lit ltLit) pathSet {
 	return s.orAll(ltBits(b&ltBT != 0, ltGate2) | ltBits(b&ltPT != 0, ltPin2))
 }
 
-// ltBranchStates: states through `if (c) then else alt`. Each arm is charged
-// when the condition enters it on a large locktime (not when valueOnly: the
-// result carries it). An arm that cannot complete asserts the other outcome.
-func ltBranchStates(s pathSet, cond int, valueOnly bool, then, alt func(pathSet) pathSet) pathSet {
+// ltArm is what the walk needs to know about one arm of an `if` / ternary /
+// `&&` / `||`: the literal it is, whether it may fail the script or has an
+// effect, and whether it has an effect (or calls a private helper, which may).
+type ltArm struct {
+	lit            ltLit
+	active, effect bool
+}
+
+// ltBranchStates: states through `if (c) then else alt`. An arm is charged when
+// the condition enters it on a large locktime, unless the whole is a boolean
+// VALUE of the condition (one arm a literal), which carries the outcome itself.
+// Such an arm is charged all the same when it has an effect, or when the OTHER
+// arm may fail the script: completing through this one then says something the
+// value does not. Not when it is the literal `false` of a value an assert
+// requires (must): that path fails too. An arm that cannot complete asserts the
+// other outcome. Mirrors branchStates in locktime-domain.ts.
+func ltBranchStates(s pathSet, cond int, must bool, a0, a1 ltArm, then, alt func(pathSet) pathSet) pathSet {
 	c := ltAsBool(cond)
-	if valueOnly {
-		c = 0
+	value := a0.lit.b != nil || a1.lit.b != nil
+	charged := func(arm, other ltArm) bool {
+		return !value || arm.effect || (other.active && !(must && arm.lit.is(false)))
 	}
 	dead := func(x pathSet) bool {
 		for y := range x {
@@ -463,8 +531,8 @@ func ltBranchStates(s pathSet, cond int, valueOnly bool, then, alt func(pathSet)
 		}
 		return true
 	}
-	t := then(s.orAll(ltBits(c&ltBT != 0, ltGate2)))
-	e := alt(s.orAll(ltBits(c&ltBF != 0, ltGate2)))
+	t := then(s.orAll(ltBits(c&ltBT != 0 && charged(a0, a1), ltGate2)))
+	e := alt(s.orAll(ltBits(c&ltBF != 0 && charged(a1, a0), ltGate2)))
 	if dead(t) && c&ltPF != 0 {
 		e = e.orAll(ltPin2)
 	} else if dead(e) && c&ltPT != 0 {
@@ -676,7 +744,27 @@ func ComparesCurrentBlockHeightToTimestamp(method MethodNode) bool {
 // HasUnpinnedLocktimeGate is the D26 source rule: true iff some path through
 // public method carries an unpinned gate.
 func HasUnpinnedLocktimeGate(contract *ContractNode, method MethodNode) bool {
-	return ltUnpinned(newSourceGates(contract).exits(method, map[string]int{}))
+	sg := newSourceGates(contract)
+	for {
+		sg.analyses = map[string]*sourceAnalysis{}
+		sg.helperExits = map[string]pathSet{}
+		sg.returnsReached = map[string]bool{}
+		before := len(sg.tiedProps)
+		ex := sg.exits(method, map[string]int{}, "public "+method.Name)
+		if len(sg.tiedProps) == before {
+			return ltUnpinned(ex)
+		}
+	}
+}
+
+// sourceAnalysis is one method walked with given parameter levels.
+type sourceAnalysis struct {
+	body []Statement
+	// Levels of its locals and parameters.
+	locals map[string]int
+	// F-0459: parameters (by position) an equality in it ties to a
+	// locktime-derived value.
+	tied map[int]bool
 }
 
 type sourceGates struct {
@@ -686,22 +774,23 @@ type sourceGates struct {
 	inProgress  map[string]bool
 	// Taint level of the locals and parameters of the method being walked.
 	locals map[string]int
-	// Helper return levels, by helper key (name + argument levels).
-	returnLevels     map[string]int
-	returnInProgress map[string]bool
+	// Analyses, by helper key (name + argument levels); nil while in progress.
+	analyses map[string]*sourceAnalysis
+	// F-0459: properties an equality ties to a locktime-derived value, in the
+	// public method being checked or a helper it calls. Grows while that method
+	// is walked; the walk repeats until it does not.
+	tiedProps      map[string]bool
+	returnsReached map[string]bool
 	// F-0178 round 2: the contract's property names (see ltScopedBody).
 	props map[string]bool
 }
 
 func newSourceGates(contract *ContractNode) *sourceGates {
 	sg := &sourceGates{
-		privates:    map[string]MethodNode{},
-		helperExits: map[string]pathSet{},
-		inProgress:  map[string]bool{},
-		locals:      map[string]int{},
-
-		returnLevels:     map[string]int{},
-		returnInProgress: map[string]bool{},
+		privates:   map[string]MethodNode{},
+		inProgress: map[string]bool{},
+		locals:     map[string]int{},
+		tiedProps:  map[string]bool{},
 	}
 	for _, m := range contract.Methods {
 		if m.Visibility == "private" {
@@ -715,16 +804,208 @@ func newSourceGates(contract *ContractNode) *sourceGates {
 	return sg
 }
 
-func (sg *sourceGates) exits(method MethodNode, params map[string]int) pathSet {
+func (sg *sourceGates) exits(method MethodNode, params map[string]int, key string) pathSet {
+	a := sg.analyse(method, params, key)
+	if a == nil {
+		return pathSetOf(0)
+	}
 	saved := sg.locals
-	body := ltScopedBody(method, sg.props)
-	sg.locals = collectLocktimeLocals(body, ltSeedParams(method, params), sg.helperReturn)
-	live, returned := sg.stmts(body, pathSetOf(0))
+	sg.locals = a.locals
+	live, returned := sg.stmts(a.body, pathSetOf(0))
 	sg.locals = saved
 	return live.union(returned)
 }
 
-func (sg *sourceGates) level(e Expression) int { return ltExprLevel(e, sg.locals, sg.helperReturn) }
+func (sg *sourceGates) level(e Expression) int { return sg.levelIn(e, sg.locals) }
+
+func (sg *sourceGates) levelIn(e Expression, names map[string]int) int {
+	return ltExprLevel(e, names, sg.helperReturn, sg.tiedProps)
+}
+
+func (sg *sourceGates) levelsIn(es []Expression, names map[string]int) []int {
+	out := make([]int, len(es))
+	for i, e := range es {
+		out[i] = sg.levelIn(e, names)
+	}
+	return out
+}
+
+func ltHelperParams(m MethodNode, argLevels []int) (map[string]int, string) {
+	params := map[string]int{}
+	names := make([]string, len(m.Params))
+	for i, p := range m.Params {
+		names[i] = p.Name
+		if i < len(argLevels) && argLevels[i] != ltNone {
+			params[p.Name] = argLevels[i]
+		}
+	}
+	return params, ltHelperKey(m.Name, names, params)
+}
+
+// ltNameBinds: the expressions each parameter (none) and local is bound to.
+func ltNameBinds(m MethodNode, binds []ltBind[ltSourceBind]) map[string][]Expression {
+	names := map[string][]Expression{}
+	for _, p := range m.Params {
+		names[p.Name] = []Expression{}
+	}
+	for _, b := range binds {
+		names[b.name] = append(names[b.name], b.b.expr)
+	}
+	return names
+}
+
+// analyse returns the analysis of m; nil inside a call cycle (the validator
+// refuses those). Mirrors SourceGates.analyse in locktime-domain.ts.
+func (sg *sourceGates) analyse(m MethodNode, params map[string]int, key string) *sourceAnalysis {
+	if a, ok := sg.analyses[key]; ok {
+		return a
+	}
+	sg.analyses[key] = nil
+	body := ltScopedBody(m, sg.props)
+	binds := ltLocalBindings(body)
+	names := ltNameBinds(m, binds)
+	for n, lv := range ltSeedParams(m, params) {
+		binds = append(binds, ltBind[ltSourceBind]{n, ltSourceBind{level: lv}})
+	}
+	for {
+		locals := ltSolveLevels(binds, func(b ltSourceBind, env map[string]int) int {
+			if b.expr == nil {
+				return b.level
+			}
+			return sg.levelIn(b.expr, env)
+		})
+		before, grew := len(sg.tiedProps), false
+		reached := sg.reach(names, sg.equated(body, locals))
+		for _, p := range m.Params {
+			if reached[p.Name] && locals[p.Name] == ltNone {
+				binds = append(binds, ltBind[ltSourceBind]{p.Name, ltSourceBind{level: ltInc | ltDec}})
+				grew = true
+			}
+		}
+		if grew || len(sg.tiedProps) != before {
+			continue
+		}
+		a := &sourceAnalysis{body: body, locals: locals, tied: map[int]bool{}}
+		for i, p := range m.Params {
+			if reached[p.Name] {
+				a.tied[i] = true
+			}
+		}
+		sg.analyses[key] = a
+		return a
+	}
+}
+
+// equated (F-0459): what the body equates with a locktime-derived value: both
+// sides of an `===` / `!==`, the argument of bool() (a compare with zero), what
+// it passes to a helper that does so, and what it stores in a property so tied.
+func (sg *sourceGates) equated(body []Statement, locals map[string]int) []Expression {
+	var out []Expression
+	walkExpressionsInBody(body, func(e Expression) {
+		switch x := e.(type) {
+		case BinaryExpr:
+			if (x.Op == "===" || x.Op == "!==") && ltSourceLit(x.Left).b == nil && ltSourceLit(x.Right).b == nil &&
+				(ltCarries(sg.levelIn(x.Left, locals)) || ltCarries(sg.levelIn(x.Right, locals))) {
+				out = append(out, x.Left, x.Right)
+			}
+		case CallExpr:
+			if helper, ok := sg.privates[ltHelperCallName(x)]; ok {
+				params, key := ltHelperParams(helper, sg.levelsIn(x.Args, locals))
+				if a := sg.analyse(helper, params, key); a != nil {
+					for i, arg := range x.Args {
+						if a.tied[i] {
+							out = append(out, arg)
+						}
+					}
+				}
+			} else if ltIsCallTo(x, "bool") && len(x.Args) > 0 && ltCarries(sg.levelIn(x.Args[0], locals)) {
+				out = append(out, x.Args[0])
+			}
+		}
+	})
+	var stores func(stmts []Statement)
+	stores = func(stmts []Statement) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case AssignmentStmt:
+				if p, ok := s.Target.(PropertyAccessExpr); ok && sg.tiedProps[p.Property] {
+					out = append(out, s.Value)
+				}
+			case IfStmt:
+				stores(s.Then)
+				stores(s.Else)
+			case ForStmt:
+				stores(s.Body)
+				if s.Update != nil {
+					stores([]Statement{s.Update})
+				}
+			}
+		}
+	}
+	stores(body)
+	return out
+}
+
+// reach: every name the expressions are computed from, through locals; adds
+// the properties to tiedProps.
+func (sg *sourceGates) reach(names map[string][]Expression, roots []Expression) map[string]bool {
+	seen := map[string]bool{}
+	work := append([]Expression{}, roots...)
+	for len(work) > 0 {
+		e := work[len(work)-1]
+		work = work[:len(work)-1]
+		switch x := e.(type) {
+		case Identifier:
+			if seen[x.Name] {
+				continue
+			}
+			seen[x.Name] = true
+			if binds, ok := names[x.Name]; ok {
+				work = append(work, binds...)
+			} else if sg.props[x.Name] {
+				sg.tiedProps[x.Name] = true
+			}
+		case PropertyAccessExpr:
+			sg.tiedProps[x.Property] = true
+		case CallExpr:
+			// The read itself is no name.
+			if ltIsRead(x) {
+				continue
+			}
+			if helper, ok := sg.privates[ltHelperCallName(x)]; ok {
+				sg.reachReturn(helper)
+			}
+			work = append(work, x.Args...)
+		case BinaryExpr:
+			work = append(work, x.Left, x.Right)
+		case UnaryExpr:
+			work = append(work, x.Operand)
+		case TernaryExpr:
+			work = append(work, x.Condition, x.Consequent, x.Alternate)
+		case MemberExpr:
+			work = append(work, x.Object)
+		case IndexAccessExpr:
+			work = append(work, x.Object, x.Index)
+		case IncrementExpr:
+			work = append(work, x.Operand)
+		case DecrementExpr:
+			work = append(work, x.Operand)
+		case ArrayLiteralExpr:
+			work = append(work, x.Elements...)
+		}
+	}
+	return seen
+}
+
+// reachReturn ties the properties a helper's return value is computed from.
+func (sg *sourceGates) reachReturn(m MethodNode) {
+	if sg.returnsReached[m.Name] {
+		return
+	}
+	sg.returnsReached[m.Name] = true
+	body := ltScopedBody(m, sg.props)
+	sg.reach(ltNameBinds(m, ltLocalBindings(body)), ltReturnExpressions(body))
+}
 
 // helperReturn: level of a private helper's return value, its `return`
 // expressions joined (the rule a local with several bindings follows). A call
@@ -735,32 +1016,12 @@ func (sg *sourceGates) helperReturn(name string, argLevels []int) (int, bool) {
 	if !ok {
 		return ltNone, false
 	}
-	params := map[string]int{}
-	names := make([]string, len(m.Params))
-	for i, p := range m.Params {
-		names[i] = p.Name
-		if i < len(argLevels) && argLevels[i] != ltNone {
-			params[p.Name] = argLevels[i]
-		}
-	}
-	key := ltHelperKey(m.Name, names, params)
-	if lv, ok := sg.returnLevels[key]; ok {
-		return lv, true
-	}
-	if sg.returnInProgress[key] {
+	params, key := ltHelperParams(m, argLevels)
+	a := sg.analyse(m, params, key)
+	if a == nil {
 		return ltNone, true
 	}
-	sg.returnInProgress[key] = true
-	body := ltScopedBody(m, sg.props)
-	locals := collectLocktimeLocals(body, ltSeedParams(m, params), sg.helperReturn)
-	var levels []int
-	for _, r := range ltReturnExpressions(body) {
-		levels = append(levels, ltExprLevel(r, locals, sg.helperReturn))
-	}
-	delete(sg.returnInProgress, key)
-	lv := ltJoinLevels(levels)
-	sg.returnLevels[key] = lv
-	return lv, true
+	return ltJoinLevels(sg.levelsIn(ltReturnExpressions(a.body), a.locals)), true
 }
 
 // ltReturnExpressions: every `return` expression of a method body (if arms and
@@ -831,23 +1092,24 @@ func (sg *sourceGates) stmt(st Statement, states pathSet) (pathSet, pathSet) {
 	none := pathSet{}
 	switch s := st.(type) {
 	case AssignmentStmt:
-		out := sg.expr(s.Value, sg.expr(s.Target, states))
-		// F-0459: a boolean stored in a property leaves the analysis.
-		if _, local := s.Target.(Identifier); !local && sg.level(s.Value)&(ltBT|ltBF) != 0 {
+		out := sg.expr(s.Value, sg.expr(s.Target, states, false), false)
+		// F-0459: a value stored in a property leaves the analysis.
+		if _, local := s.Target.(Identifier); !local && ltEscapes(sg.level(s.Value)) {
 			out = out.orAll(ltGate2)
 		}
 		return out, none
 	case ExpressionStmt:
-		return sg.expr(s.Expr, states), none
+		return sg.expr(s.Expr, states, false), none
 	case VariableDeclStmt:
-		return sg.expr(s.Init, states), none
+		return sg.expr(s.Init, states, false), none
 	case ReturnStmt:
 		if s.Value != nil {
-			return none, sg.expr(s.Value, states)
+			return none, sg.expr(s.Value, states, false)
 		}
 		return none, states
 	case IfStmt:
-		c := sg.expr(s.Condition, states)
+		c := sg.expr(s.Condition, states, false)
+		branch := ltArm{active: true, effect: true}
 		arm := func(body []Statement) func(pathSet) pathSet {
 			return func(in pathSet) pathSet {
 				l, r := sg.stmts(body, in)
@@ -855,7 +1117,7 @@ func (sg *sourceGates) stmt(st Statement, states pathSet) (pathSet, pathSet) {
 			}
 		}
 		live, returned := pathSet{}, pathSet{}
-		for x := range ltBranchStates(c, sg.level(s.Condition), false, arm(s.Then), arm(s.Else)) {
+		for x := range ltBranchStates(c, sg.level(s.Condition), false, branch, branch, arm(s.Then), arm(s.Else)) {
 			if x&ltRet != 0 {
 				returned[x&^ltRet] = true
 			} else {
@@ -865,7 +1127,7 @@ func (sg *sourceGates) stmt(st Statement, states pathSet) (pathSet, pathSet) {
 		return live, returned
 	case ForStmt:
 		il, ir := sg.stmt(s.Init, states)
-		c := sg.expr(s.Condition, il)
+		c := sg.expr(s.Condition, il, false)
 		if ltAsBool(sg.level(s.Condition))&(ltBT|ltBF) != 0 {
 			c = c.orAll(ltGate2)
 		}
@@ -879,17 +1141,19 @@ func (sg *sourceGates) stmt(st Statement, states pathSet) (pathSet, pathSet) {
 	return states, none
 }
 
-func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
+// expr: must says an assert requires e to be true (F-0459).
+func (sg *sourceGates) expr(e Expression, states pathSet, must bool) pathSet {
 	switch x := e.(type) {
 	case CallExpr:
 		s := states
 		if _, isID := x.Callee.(Identifier); !isID {
-			s = sg.expr(x.Callee, s)
+			s = sg.expr(x.Callee, s, false)
 		}
+		isAssert := ltIsCallTo(x, "assert")
 		for _, a := range x.Args {
-			s = sg.expr(a, s)
+			s = sg.expr(a, s, isAssert)
 		}
-		if isAssert := ltIsCallTo(x, "assert"); (isAssert || ltIsCallTo(x, "exit")) && len(x.Args) > 0 {
+		if (isAssert || ltIsCallTo(x, "exit")) && len(x.Args) > 0 {
 			s = ltAssertStates(s, sg.level(x.Args[0]), ltSourceLit(x.Args[0]))
 			if isAssert && sg.assertedPin(x.Args[0]) {
 				return s.orAll(ltPin)
@@ -900,9 +1164,10 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		// lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
 		// Go, Rust, Python and Zig surfaces spell a helper call.
 		name := ltHelperCallName(x)
-		levels := make([]int, len(x.Args))
-		for i, a := range x.Args {
-			levels[i] = sg.level(a)
+		levels := sg.levelsIn(x.Args, sg.locals)
+		// F-0459: a value committed in an output leaves the analysis.
+		if _, isID := x.Callee.(Identifier); !isID && ltOutputs[name] {
+			return s.orAll(ltBits(ltEscapes(levels...), ltGate2))
 		}
 		if helper, ok := sg.privates[name]; ok && name != "" {
 			return ltCompose(s, sg.helper(helper, levels))
@@ -919,21 +1184,20 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		// The right operand of && / || runs on some paths only: union the
 		// paths that skip it with the paths through it, as the ternary case
 		// does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+		// F-0459: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
 		if x.Op == "&&" || x.Op == "||" {
-			l := sg.expr(x.Left, states)
-			entered := l
-			// F-0459: the outcome carries the left operand's polarity, but a
-			// private helper on the right can have effects: that is a path.
-			if sg.callsHelper(x.Right) {
-				bit := ltBF
-				if x.Op == "&&" {
-					bit = ltBT
-				}
-				entered = l.orAll(ltBits(ltAsBool(sg.level(x.Left))&bit != 0, ltGate2))
+			and := x.Op == "&&"
+			l := sg.expr(x.Left, states, must && and)
+			skipped := !and
+			skip, arm := ltArm{lit: ltLit{b: &skipped}}, sg.arm(x.Right)
+			right := func(s pathSet) pathSet { return sg.expr(x.Right, s, must) }
+			same := func(s pathSet) pathSet { return s }
+			if and {
+				return ltBranchStates(l, sg.level(x.Left), must, arm, skip, right, same)
 			}
-			return l.union(sg.expr(x.Right, entered))
+			return ltBranchStates(l, sg.level(x.Left), must, skip, arm, same, right)
 		}
-		s := sg.expr(x.Right, sg.expr(x.Left, states))
+		s := sg.expr(x.Right, sg.expr(x.Left, states, false), false)
 		if ltOpFails(x.Op, sg.level(x.Right)) {
 			return s.orAll(ltGate2)
 		}
@@ -942,59 +1206,65 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		}
 		return s
 	case UnaryExpr:
-		return sg.expr(x.Operand, states)
+		return sg.expr(x.Operand, states, false)
 	case TernaryExpr:
-		c := sg.expr(x.Condition, states)
-		literalArm := ltSourceLit(x.Consequent).b != nil || ltSourceLit(x.Alternate).b != nil
-		valueOnly := literalArm && !sg.callsHelper(x.Consequent) && !sg.callsHelper(x.Alternate)
-		return ltBranchStates(c, sg.level(x.Condition), valueOnly,
-			func(s pathSet) pathSet { return sg.expr(x.Consequent, s) },
-			func(s pathSet) pathSet { return sg.expr(x.Alternate, s) })
+		c := sg.expr(x.Condition, states, must && ltSourceLit(x.Alternate).is(false))
+		return ltBranchStates(c, sg.level(x.Condition), must, sg.arm(x.Consequent), sg.arm(x.Alternate),
+			func(s pathSet) pathSet { return sg.expr(x.Consequent, s, must) },
+			func(s pathSet) pathSet { return sg.expr(x.Alternate, s, must) })
 	case IndexAccessExpr:
-		s := sg.expr(x.Index, sg.expr(x.Object, states))
+		s := sg.expr(x.Index, sg.expr(x.Object, states, false), false)
 		if ltIsDerived(sg.level(x.Index)) {
 			return s.orAll(ltGate2)
 		}
 		return s
 	case MemberExpr:
-		return sg.expr(x.Object, states)
+		return sg.expr(x.Object, states, false)
 	case IncrementExpr:
-		return sg.expr(x.Operand, states)
+		return sg.step(x.Operand, states)
 	case DecrementExpr:
-		return sg.expr(x.Operand, states)
+		return sg.step(x.Operand, states)
 	case ArrayLiteralExpr:
 		s := states
 		for _, el := range x.Elements {
-			s = sg.expr(el, s)
+			s = sg.expr(el, s, false)
 		}
 		return s
 	}
 	return states
 }
 
-// callsHelper: true iff e calls a private helper anywhere.
-func (sg *sourceGates) callsHelper(e Expression) bool {
-	found := false
+// step: states after `operand++` / `--`, a store when operand is a property.
+func (sg *sourceGates) step(operand Expression, states pathSet) pathSet {
+	s := sg.expr(operand, states, false)
+	_, local := operand.(Identifier)
+	return s.orAll(ltBits(!local && ltEscapes(sg.level(operand)), ltGate2))
+}
+
+// arm (F-0459): what e is as one arm of a boolean value (see ltBranchStates).
+func (sg *sourceGates) arm(e Expression) ltArm {
+	arm := ltArm{lit: ltSourceLit(e)}
 	walkExpressionsInBody([]Statement{ExpressionStmt{Expr: e}}, func(x Expression) {
-		if c, ok := x.(CallExpr); ok {
-			if _, ok := sg.privates[ltHelperCallName(c)]; ok {
-				found = true
+		switch x := x.(type) {
+		case CallExpr:
+			if _, ok := sg.privates[ltHelperCallName(x)]; ok {
+				arm.active, arm.effect = true, true
+			} else if id, ok := x.Callee.(Identifier); !ok || !ltNeverFails(id.Name) {
+				arm.active = true
 			}
+		case BinaryExpr:
+			arm.active = arm.active || ltOpMayFail(x.Op, ltSourceLit(x.Right))
+		case IndexAccessExpr:
+			arm.active = arm.active || ltSourceLit(x.Index).big == nil
+		case IncrementExpr, DecrementExpr:
+			arm.active, arm.effect = true, true
 		}
 	})
-	return found
+	return arm
 }
 
 func (sg *sourceGates) helper(m MethodNode, argLevels []int) pathSet {
-	params := map[string]int{}
-	names := make([]string, len(m.Params))
-	for i, p := range m.Params {
-		names[i] = p.Name
-		if i < len(argLevels) && argLevels[i] != ltNone {
-			params[p.Name] = argLevels[i]
-		}
-	}
-	key := ltHelperKey(m.Name, names, params)
+	params, key := ltHelperParams(m, argLevels)
 	if cached, ok := sg.helperExits[key]; ok {
 		return cached
 	}
@@ -1003,7 +1273,7 @@ func (sg *sourceGates) helper(m MethodNode, argLevels []int) pathSet {
 		return pathSetOf(0)
 	}
 	sg.inProgress[m.Name] = true
-	ex := sg.exits(m, params)
+	ex := sg.exits(m, params, key)
 	delete(sg.inProgress, m.Name)
 	sg.helperExits[key] = ex
 	return ex
@@ -1025,11 +1295,11 @@ func ltSourceLit(e Expression) ltLit {
 
 // ltExprLevel: level of a source expression, given the levels of the names in
 // scope. Each operand is read once (#326).
-func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int {
+func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel, tiedProps map[string]bool) int {
 	if ltIsRead(e) {
 		return ltDirect
 	}
-	of := func(x Expression) int { return ltExprLevel(x, names, hr) }
+	of := func(x Expression) int { return ltExprLevel(x, names, hr, tiedProps) }
 	levelsOf := func(xs []Expression) ([]int, []ltLit) {
 		levels, lits := make([]int, len(xs)), make([]ltLit, len(xs))
 		for i, x := range xs {
@@ -1039,7 +1309,12 @@ func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int
 	}
 	switch x := e.(type) {
 	case Identifier:
-		return names[x.Name]
+		if lv, ok := names[x.Name]; ok {
+			return lv
+		}
+		return ltBits(tiedProps[x.Name], ltInc|ltDec)
+	case PropertyAccessExpr:
+		return ltBits(tiedProps[x.Property], ltInc|ltDec)
 	case BinaryExpr:
 		return ltBinaryLevel(x.Op, of(x.Left), of(x.Right), ltSourceLit(x.Left), ltSourceLit(x.Right))
 	case UnaryExpr:
@@ -1067,7 +1342,7 @@ func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int
 				return ltBot
 			}
 		}
-		if name := ltHelperCallName(x); name != "" && hr != nil {
+		if name := ltHelperCallName(x); name != "" {
 			if lv, ok := hr(name, levels); ok {
 				return lv
 			}
@@ -1314,15 +1589,11 @@ func ltScopedBody(m MethodNode, props map[string]bool) []Statement {
 	return out
 }
 
-// collectLocktimeLocals: taint of the method's locals and parameters, from
-// every binding in the body (declaration or assignment, anywhere) plus one
-// binding per parameter (F-0178: every parameter, NONE included), run on the
-// alpha-renamed body (ltScopedBody). Order-blind on purpose within a name.
-func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperReturnLevel) map[string]int {
+// ltLocalBindings: every binding of the method's locals (declaration or
+// assignment, anywhere in the body), on the alpha-renamed body (ltScopedBody).
+// Order-blind on purpose within a name.
+func ltLocalBindings(body []Statement) []ltBind[ltSourceBind] {
 	var binds []ltBind[ltSourceBind]
-	for n, lv := range params {
-		binds = append(binds, ltBind[ltSourceBind]{n, ltSourceBind{level: lv}})
-	}
 	var visit func(stmts []Statement)
 	visit = func(stmts []Statement) {
 		for _, st := range stmts {
@@ -1364,12 +1635,7 @@ func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperR
 			binds = append(binds, ltBind[ltSourceBind]{id.Name, ltSourceBind{expr: e}})
 		}
 	})
-	return ltSolveLevels(binds, func(b ltSourceBind, env map[string]int) int {
-		if b.expr == nil {
-			return b.level
-		}
-		return ltExprLevel(b.expr, env, hr)
-	})
+	return binds
 }
 
 // ---------------------------------------------------------------------------
@@ -1439,75 +1705,128 @@ func AssertIRLocktimeDomain(program *ir.ANFProgram) error {
 			privates[m.Name] = m
 		}
 	}
-	exitsOf := map[string]pathSet{}
-	inProgress := map[string]bool{}
-	paramLevels := func(m *ir.ANFMethod, argLevels []int) (map[string]int, string) {
-		params := map[string]int{}
-		names := make([]string, len(m.Params))
-		for i, p := range m.Params {
-			names[i] = p.Name
-			if i < len(argLevels) && argLevels[i] != ltNone {
-				params[p.Name] = argLevels[i]
-			}
-		}
-		return params, ltHelperKey(m.Name, names, params)
-	}
-	var exits func(m *ir.ANFMethod, argLevels []int) pathSet
-	helperExits := func(name string, levels []int) (pathSet, bool) {
-		t, ok := privates[name]
-		if !ok {
-			return nil, false
-		}
-		return exits(t, levels), true
-	}
-	// A helper's RETURN level: the level of its last binding (the value the
-	// inlined call yields), given its argument levels. A cycle contributes NONE.
-	returnOf := map[string]int{}
-	returnInProgress := map[string]bool{}
-	var helperReturn ltHelperReturnLevel
-	helperReturn = func(name string, argLevels []int) (int, bool) {
-		m, ok := privates[name]
-		if !ok {
-			return ltNone, false
-		}
-		params, key := paramLevels(m, argLevels)
-		if lv, ok := returnOf[key]; ok {
-			return lv, true
-		}
-		if returnInProgress[key] || len(m.Body) == 0 {
-			return ltNone, true
-		}
-		returnInProgress[key] = true
-		lv := newIRGates(m, params, helperExits, helperReturn).level(m.Body[len(m.Body)-1].Name)
-		delete(returnInProgress, key)
-		returnOf[key] = lv
-		return lv, true
-	}
-	exits = func(m *ir.ANFMethod, argLevels []int) pathSet {
-		params, key := paramLevels(m, argLevels)
-		if cached, ok := exitsOf[key]; ok {
-			return cached
-		}
-		if inProgress[m.Name] {
-			return pathSetOf(0)
-		}
-		inProgress[m.Name] = true
-		g := newIRGates(m, params, helperExits, helperReturn)
-		ex := g.run(m.Body, pathSetOf(0))
-		delete(inProgress, m.Name)
-		exitsOf[key] = ex
-		return ex
-	}
+	// F-0459: as sourceGates.tiedProps, for the --ir path.
+	h := &irHelpers{privates: privates}
 	for i := range program.Methods {
 		m := &program.Methods[i]
 		if !m.IsPublic || m.Name == "constructor" {
 			continue
 		}
-		if ltUnpinned(exits(m, nil)) {
-			return errors.New(LocktimeDomainMessage(m.Name))
+		h.tiedProps = map[string]bool{}
+		for {
+			h.exitsOf = map[string]pathSet{}
+			h.gatesOf = map[string]*irGates{}
+			h.returnsReached = map[string]bool{}
+			h.numbers = map[string]bool{}
+			h.inProgress = map[string]bool{}
+			before := len(h.tiedProps)
+			ex := h.exits(m, nil)
+			if len(h.tiedProps) != before {
+				continue
+			}
+			if ltUnpinned(ex) {
+				return errors.New(LocktimeDomainMessage(m.Name))
+			}
+			break
 		}
 	}
 	return nil
+}
+
+// irHelpers answers what an irGates asks about the private helpers its method
+// calls (by name and argument levels). Mirrors IrHelpers in locktime-domain.ts.
+type irHelpers struct {
+	privates       map[string]*ir.ANFMethod
+	tiedProps      map[string]bool
+	exitsOf        map[string]pathSet
+	gatesOf        map[string]*irGates
+	returnsReached map[string]bool
+	numbers        map[string]bool
+	inProgress     map[string]bool
+}
+
+// gates: the analysis of m for these argument levels; nil inside a call cycle.
+func (h *irHelpers) gates(m *ir.ANFMethod, argLevels []int) (*irGates, string) {
+	params := map[string]int{}
+	names := make([]string, len(m.Params))
+	for i, p := range m.Params {
+		names[i] = p.Name
+		if i < len(argLevels) && argLevels[i] != ltNone {
+			params[p.Name] = argLevels[i]
+		}
+	}
+	key := ltHelperKey(m.Name, names, params)
+	if _, ok := h.gatesOf[key]; !ok {
+		h.gatesOf[key] = nil
+		h.gatesOf[key] = newIRGates(m, params, h)
+	}
+	return h.gatesOf[key], key
+}
+
+func (h *irHelpers) exits(m *ir.ANFMethod, argLevels []int) pathSet {
+	g, key := h.gates(m, argLevels)
+	if cached, ok := h.exitsOf[key]; ok {
+		return cached
+	}
+	if g == nil || h.inProgress[m.Name] {
+		return pathSetOf(0)
+	}
+	h.inProgress[m.Name] = true
+	ex := g.run(m.Body, pathSetOf(0))
+	delete(h.inProgress, m.Name)
+	h.exitsOf[key] = ex
+	return ex
+}
+
+// returns: a helper's RETURN level: the level of its last binding (the value
+// the inlined call yields). A cycle contributes NONE.
+func (h *irHelpers) returns(name string, levels []int) int {
+	m, ok := h.privates[name]
+	if !ok || len(m.Body) == 0 {
+		return ltNone
+	}
+	g, _ := h.gates(m, levels)
+	if g == nil {
+		return ltNone
+	}
+	return g.level(m.Body[len(m.Body)-1].Name)
+}
+
+// tied (F-0459): as sourceAnalysis.tied.
+func (h *irHelpers) tied(name string, levels []int) map[int]bool {
+	if m, ok := h.privates[name]; ok {
+		if g, _ := h.gates(m, levels); g != nil {
+			return g.tied
+		}
+	}
+	return nil
+}
+
+// reachReturn (F-0459): as sourceGates.reachReturn.
+func (h *irHelpers) reachReturn(name string) {
+	m, ok := h.privates[name]
+	if !ok || h.returnsReached[name] {
+		return
+	}
+	h.returnsReached[name] = true
+	if g, _ := h.gates(m, nil); g != nil && len(m.Body) > 0 {
+		g.reach([]string{m.Body[len(m.Body)-1].Name})
+	}
+}
+
+// returnsNumber (F-0459): irGates.isNumber of the helper's return value.
+func (h *irHelpers) returnsNumber(name string) bool {
+	m, ok := h.privates[name]
+	if !ok || len(m.Body) == 0 {
+		return false
+	}
+	if _, ok := h.numbers[name]; !ok {
+		h.numbers[name] = false // a call cycle
+		if g, _ := h.gates(m, nil); g != nil {
+			h.numbers[name] = g.isNumber(m.Body[len(m.Body)-1].Name, map[string]bool{})
+		}
+	}
+	return h.numbers[name]
 }
 
 type irGates struct {
@@ -1518,8 +1837,16 @@ type irGates struct {
 	// locktime read, but its assert still pins the domain on its path (the pin
 	// bounds the transaction's nLockTime, whichever read it is spelled on).
 	selfPinCompares map[*ir.ANFValue]bool
-	helperExits     func(name string, argLevels []int) (pathSet, bool)
+	helpers         *irHelpers
 	paramNames      map[string]bool
+	// Parameters not declared boolean.
+	numberParams map[string]bool
+	// The first binding of the block each name is (last) bound in.
+	home map[string]*ir.ANFBinding
+	// F-0459: values an assert requires to be true (sourceGates.expr's must).
+	must map[*ir.ANFValue]bool
+	// F-0459: as sourceAnalysis.tied.
+	tied map[int]bool
 }
 
 func ltRef(v *ir.ANFValue) (string, bool) {
@@ -1529,10 +1856,16 @@ func ltRef(v *ir.ANFValue) (string, bool) {
 	return "", false
 }
 
-func newIRGates(method *ir.ANFMethod, params map[string]int, helperExits func(string, []int) (pathSet, bool), helperReturn ltHelperReturnLevel) *irGates {
-	g := &irGates{defs: map[string][]*ir.ANFValue{}, selfPinCompares: map[*ir.ANFValue]bool{}, helperExits: helperExits, paramNames: map[string]bool{}}
+func newIRGates(method *ir.ANFMethod, params map[string]int, helpers *irHelpers) *irGates {
+	g := &irGates{
+		defs: map[string][]*ir.ANFValue{}, selfPinCompares: map[*ir.ANFValue]bool{}, helpers: helpers, paramNames: map[string]bool{}, numberParams: map[string]bool{},
+		home: map[string]*ir.ANFBinding{}, must: map[*ir.ANFValue]bool{}, tied: map[int]bool{},
+	}
 	for _, p := range method.Params {
 		g.paramNames[p.Name] = true
+		if p.Type != "boolean" {
+			g.numberParams[p.Name] = true
+		}
 	}
 	var binds []ltBind[*ir.ANFValue]
 	// currentBlockHeight()'s reads: not locktime reads (IsSelfPinnedLocktimeRead).
@@ -1553,11 +1886,14 @@ func newIRGates(method *ir.ANFMethod, params map[string]int, helperExits func(st
 				index(v.Body)
 			}
 			g.defs[bs[i].Name] = append(g.defs[bs[i].Name], v)
+			g.home[bs[i].Name] = &bs[0]
 			binds = append(binds, ltBind[*ir.ANFValue]{bs[i].Name, v})
 		}
 	}
 	index(method.Body)
-	g.taint = ltSolveLevels(binds, func(v *ir.ANFValue, env map[string]int) int {
+	g.requireAsserted(method.Body)
+	ties := map[string]bool{}
+	level := func(v *ir.ANFValue, env map[string]int) int {
 		lastOf := func(arm []ir.ANFBinding) int {
 			if len(arm) == 0 {
 				return ltNone
@@ -1584,10 +1920,16 @@ func newIRGates(method *ir.ANFMethod, params map[string]int, helperExits func(st
 		case "load_param":
 			// A reassigned parameter is bound under its own name, and read
 			// back with load_param all the same (F-0459, X-0024).
-			if own, ok := env[v.Name]; ok {
-				return ltJoinLevels([]int{params[v.Name], own})
+			own := params[v.Name]
+			if ties[v.Name] {
+				own = ltJoinLevels([]int{own, ltInc | ltDec})
 			}
-			return params[v.Name]
+			if bound, ok := env[v.Name]; ok {
+				return ltJoinLevels([]int{own, bound})
+			}
+			return own
+		case "load_prop":
+			return ltBits(helpers.tiedProps[v.Name], ltInc|ltDec)
 		case "bin_op":
 			return ltBinaryLevel(v.Op, env[v.Left], env[v.Right], g.lit(v.Left), g.lit(v.Right))
 		case "unary_op":
@@ -1601,21 +1943,207 @@ func newIRGates(method *ir.ANFMethod, params map[string]int, helperExits func(st
 		case "method_call":
 			// The inlined call yields the helper's return value: it carries
 			// the helper's locktime taint into the caller.
-			if helperReturn == nil {
-				return ltNone
-			}
 			levels, _ := levelsOf(v.Args)
 			for _, lv := range levels {
 				if lv == ltBot {
 					return ltBot
 				}
 			}
-			lv, _ := helperReturn(v.Method, levels)
-			return lv
+			return helpers.returns(v.Method, levels)
 		}
 		return ltNone
-	})
-	return g
+	}
+	for {
+		g.taint = ltSolveLevels(binds, level)
+		before, grew := len(helpers.tiedProps), false
+		reached := g.reach(g.equated())
+		for _, p := range method.Params {
+			// A parameter's own level, its reassignments aside, as the source path solves it.
+			if reached[p.Name] && !ties[p.Name] && ltJoinLevels([]int{params[p.Name], g.level(p.Name)}) == ltNone {
+				ties[p.Name] = true
+				grew = true
+			}
+		}
+		if grew || len(helpers.tiedProps) != before {
+			continue
+		}
+		for i, p := range method.Params {
+			if reached[p.Name] {
+				g.tied[i] = true
+			}
+		}
+		return g
+	}
+}
+
+// requireAsserted (F-0459) marks the `if`s an assert of the same block requires
+// to be true: the asserted one, and through it what each arm yields and (when
+// the else arm is the literal `false`, the `&&` lowering) the condition.
+func (g *irGates) requireAsserted(bs []ir.ANFBinding) {
+	var mark func(name string, block []ir.ANFBinding)
+	mark = func(name string, block []ir.ANFBinding) {
+		vs := g.defs[name]
+		if len(vs) != 1 || vs[0].Kind != "if" || g.home[name] != &block[0] {
+			return
+		}
+		v := vs[0]
+		g.must[v] = true
+		if ltIsConstFalseArm(v.Else) {
+			mark(v.Cond, block)
+		}
+		for _, arm := range [][]ir.ANFBinding{v.Then, v.Else} {
+			if len(arm) > 0 {
+				mark(arm[len(arm)-1].Name, arm)
+			}
+		}
+	}
+	for i := range bs {
+		switch v := &bs[i].Value; v.Kind {
+		case "assert":
+			mark(v.ValueRef, bs)
+		case "if":
+			g.requireAsserted(v.Then)
+			g.requireAsserted(v.Else)
+		case "loop":
+			g.requireAsserted(v.Body)
+		}
+	}
+}
+
+// equated (F-0459): as sourceGates.equated: the names the method equates with a
+// locktime-derived value.
+func (g *irGates) equated() []string {
+	var out []string
+	for _, vs := range g.defs {
+		for _, v := range vs {
+			var tests []string
+			switch v.Kind {
+			case "bin_op":
+				if v.Op != "===" && v.Op != "!==" {
+					continue
+				}
+				if g.lit(v.Left).b != nil || g.lit(v.Right).b != nil {
+					tests = []string{v.Left, v.Right}
+				} else if ltCarries(g.level(v.Left)) || ltCarries(g.level(v.Right)) {
+					out = append(out, v.Left, v.Right)
+				}
+			case "method_call":
+				tied := g.helpers.tied(v.Method, g.levels(v.Args))
+				for i, a := range v.Args {
+					if tied[i] {
+						out = append(out, a)
+					}
+				}
+			case "call":
+				if v.Func == "bool" && len(v.Args) > 0 && ltCarries(g.level(v.Args[0])) {
+					out = append(out, v.Args[0])
+				}
+			case "update_prop":
+				if g.helpers.tiedProps[v.Name] {
+					out = append(out, v.ValueRef)
+				}
+			case "if":
+				tests = []string{v.Cond}
+			case "unary_op":
+				if v.Op == "!" {
+					tests = []string{v.Operand}
+				}
+			}
+			// A number used as a boolean (hand-written IR only) is a compare with zero.
+			for _, n := range tests {
+				if g.isNumber(n, map[string]bool{}) && ltCarries(g.level(n)) {
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// isNumber: may this value be a number (or byte string), not a boolean?
+func (g *irGates) isNumber(name string, seen map[string]bool) bool {
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	for _, v := range g.defs[name] {
+		number := false
+		if r, ok := ltRef(v); ok {
+			number = g.isNumber(r, seen)
+		} else {
+			switch v.Kind {
+			case "bin_op":
+				number = ltPropagate[v.Op]
+			case "unary_op":
+				number = ltPropagateUnary[v.Op]
+			case "call":
+				number = !ltReturnsBoolean(v.Func)
+			case "method_call":
+				number = g.helpers.returnsNumber(v.Method)
+			case "if":
+				for _, arm := range [][]ir.ANFBinding{v.Then, v.Else} {
+					number = number || (len(arm) > 0 && g.isNumber(arm[len(arm)-1].Name, seen))
+				}
+			case "load_param":
+				number = g.numberParams[v.Name]
+			}
+		}
+		if number {
+			return true
+		}
+	}
+	return false
+}
+
+// reach (F-0459): as sourceGates.reach, over temps; returns the parameters.
+func (g *irGates) reach(roots []string) map[string]bool {
+	seen, params := map[string]bool{}, map[string]bool{}
+	work := append([]string{}, roots...)
+	for len(work) > 0 {
+		n := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		for _, v := range g.defs[n] {
+			if r, ok := ltRef(v); ok {
+				work = append(work, r)
+				continue
+			}
+			switch v.Kind {
+			case "load_param":
+				if g.paramNames[v.Name] {
+					params[v.Name] = true
+				}
+				work = append(work, v.Name)
+			case "load_prop":
+				g.helpers.tiedProps[v.Name] = true
+			case "bin_op":
+				work = append(work, v.Left, v.Right)
+			case "unary_op":
+				work = append(work, v.Operand)
+			case "call":
+				// The read itself is no name.
+				if v.Func != "extractLocktime" {
+					work = append(work, v.Args...)
+				}
+			case "method_call":
+				g.helpers.reachReturn(v.Method)
+				work = append(work, v.Args...)
+			case "array_literal":
+				work = append(work, v.Elements...)
+			case "if":
+				work = append(work, v.Cond)
+				for _, arm := range [][]ir.ANFBinding{v.Then, v.Else} {
+					if len(arm) > 0 {
+						work = append(work, arm[len(arm)-1].Name)
+					}
+				}
+			}
+		}
+	}
+	return params
 }
 
 // valueArms: the boolean literal each arm of a VALUE `if` is (`&&`, `||`, a
@@ -1634,16 +2162,77 @@ func (g *irGates) valueArms(v *ir.ANFValue) (ltLit, ltLit) {
 	return arm(v.Then), arm(v.Else)
 }
 
-// callsHelper: true iff a method_call sits anywhere in bs.
-func (g *irGates) callsHelper(bs []ir.ANFBinding) bool {
-	for i := range bs {
-		v := &bs[i].Value
-		if v.Kind == "method_call" || (v.Kind == "if" && (g.callsHelper(v.Then) || g.callsHelper(v.Else))) ||
-			(v.Kind == "loop" && g.callsHelper(v.Body)) {
-			return true
+// arm (F-0459): as sourceGates.arm.
+func (g *irGates) arm(bs []ir.ANFBinding, lit ltLit) ltArm {
+	arm := ltArm{lit: lit}
+	var walk func(bs []ir.ANFBinding)
+	walk = func(bs []ir.ANFBinding) {
+		for i := range bs {
+			v := &bs[i].Value
+			if len(g.defs[bs[i].Name]) != 1 || g.paramNames[bs[i].Name] {
+				arm.active, arm.effect = true, true
+			}
+			switch v.Kind {
+			case "load_param", "load_prop", "load_const", "unary_op", "array_literal":
+			case "bin_op":
+				arm.active = arm.active || ltOpMayFail(v.Op, g.directLit(v.Right))
+			case "call":
+				arm.active = arm.active || !ltNeverFails(v.Func)
+			case "if":
+				walk(v.Then)
+				walk(v.Else)
+			case "assert", "check_preimage", "get_state_script", "deserialize_state":
+				arm.active = true
+			default:
+				arm.active, arm.effect = true, true
+			}
 		}
 	}
-	return false
+	walk(bs)
+	return arm
+}
+
+// directLit: the constant a temp is bound to itself (not through a local, as
+// the source path reads a literal).
+func (g *irGates) directLit(name string) ltLit {
+	if vs := g.defs[name]; len(vs) > 0 {
+		if _, ref := ltRef(vs[0]); !ref {
+			return g.lit(name)
+		}
+	}
+	return ltLit{}
+}
+
+// storeEscapes (F-0459): does storing value in property prop lose sight of the
+// locktime? An arm that stores the property's own value back stores nothing: a
+// store in one arm of a statement `if` is lowered to
+// `prop = if c then value else prop`.
+func (g *irGates) storeEscapes(prop, value string) bool {
+	vs := g.defs[value]
+	own := len(vs) > 0
+	for _, v := range vs {
+		own = own && v.Kind == "load_prop" && v.Name == prop
+	}
+	if own {
+		return false
+	}
+	if len(vs) == 1 {
+		v := vs[0]
+		if v.Kind == "if" && len(v.Then) > 0 && len(v.Else) > 0 {
+			if tl, el := g.valueArms(v); tl.b == nil && el.b == nil {
+				return g.storeEscapes(prop, v.Then[len(v.Then)-1].Name) || g.storeEscapes(prop, v.Else[len(v.Else)-1].Name)
+			}
+		}
+	}
+	return ltEscapes(g.level(value))
+}
+
+func (g *irGates) levels(names []string) []int {
+	out := make([]int, len(names))
+	for i, n := range names {
+		out[i] = g.level(n)
+	}
+	return out
 }
 
 func (g *irGates) level(name string) int { return g.taint[name] }
@@ -1712,38 +2301,30 @@ func (g *irGates) run(bs []ir.ANFBinding, states pathSet) pathSet {
 				s = s.orAll(ltGate2)
 			}
 		case "call":
-			levels := make([]int, len(v.Args))
-			for j, a := range v.Args {
-				levels[j] = g.level(a)
-			}
+			levels := g.levels(v.Args)
 			if v.Func == "exit" && len(v.Args) > 0 {
 				s = ltAssertStates(s, levels[0], g.lit(v.Args[0]))
 			} else if ltCallConsumes(v.Func, levels) {
 				s = s.orAll(ltGate2)
 			}
 		case "update_prop":
-			s = s.orAll(ltBits(g.level(v.ValueRef)&(ltBT|ltBF) != 0, ltGate2))
+			s = s.orAll(ltBits(g.storeEscapes(v.Name, v.ValueRef), ltGate2))
 		case "add_output":
-			for _, a := range v.StateValues {
-				s = s.orAll(ltBits(g.level(a)&(ltBT|ltBF) != 0, ltGate2))
-			}
+			s = s.orAll(ltBits(ltEscapes(g.level(v.Satoshis)) || ltEscapes(g.levels(v.StateValues)...), ltGate2))
+		case "add_raw_output", "add_data_output":
+			s = s.orAll(ltBits(ltEscapes(g.level(v.Satoshis), g.level(v.ScriptBytes)), ltGate2))
 		case "assert":
 			s = ltAssertStates(s, g.level(v.ValueRef), g.lit(v.ValueRef))
 			if g.assertedPin(v.ValueRef, map[string]bool{}) {
 				s = s.orAll(ltPin)
 			}
 		case "method_call":
-			levels := make([]int, len(v.Args))
-			for j, a := range v.Args {
-				levels[j] = g.level(a)
-			}
-			if ex, ok := g.helperExits(v.Method, levels); ok {
-				s = ltCompose(s, ex)
+			if m, ok := g.helpers.privates[v.Method]; ok {
+				s = ltCompose(s, g.helpers.exits(m, g.levels(v.Args)))
 			}
 		case "if":
 			tl, el := g.valueArms(v)
-			valueOnly := (tl.b != nil || el.b != nil) && !g.callsHelper(v.Then) && !g.callsHelper(v.Else)
-			s = ltBranchStates(s, g.level(v.Cond), valueOnly,
+			s = ltBranchStates(s, g.level(v.Cond), g.must[v], g.arm(v.Then, tl), g.arm(v.Else, el),
 				func(x pathSet) pathSet { return g.run(v.Then, x) },
 				func(x pathSet) pathSet { return g.run(v.Else, x) })
 		case "loop":

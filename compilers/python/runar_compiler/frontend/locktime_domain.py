@@ -33,6 +33,7 @@ second, stricter-only gate (G2) is charged where that outcome is consumed.
 from __future__ import annotations
 
 import dataclasses
+from typing import NamedTuple
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -175,6 +176,16 @@ def is_derived(lv: int) -> bool:
     return lv > 0 and lv != DIRECT
 
 
+def carries(lv: int) -> bool:
+    """A number or byte string that carries the locktime (a boolean carries only BOOL bits)."""
+    return lv > 0 and lv & (DIRECT | ANY) != 0
+
+
+def escapes(lv: int) -> bool:
+    """A value the analysis may not lose sight of: it carries the locktime, or a boolean hazard."""
+    return lv > 0 and lv & (DIRECT | ANY | BT | BF) != 0
+
+
 def join_levels(levels: list[int]) -> int:
     """Level of a name with several bindings (or a helper with several returns)."""
     if len(levels) == 1:
@@ -307,12 +318,25 @@ def unary_level(op: str, lv: int) -> int:
     return _flip_dir(_num(lv)) if op == "-" else _bits(op in PROPAGATE_UNARY, ANY)
 
 
-# Builtins that carry their argument exactly (an encoding, a hash, a signature
-# check): equality stays exact.
-_EXACT_BUILTINS = frozenset({
-    "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString",
+# Hashes and signature checks: an equality on the result is an equality on the
+# argument, whatever it encodes.
+_HASH_BUILTINS = frozenset({
     "sha256", "ripemd160", "hash160", "hash256", "sha256Compress", "sha256Finalize", "blake3Compress", "blake3Hash",
     "checkSig", "checkMultiSig",
+})
+def returns_boolean(name: str) -> bool:
+    """Builtins whose result is a boolean."""
+    return (
+        name in ("within", "bool", "checkSig", "checkMultiSig", "checkPreimage")
+        or name.startswith("verify")
+        or name.endswith("OnCurve")
+    )
+
+
+# Encodings: exact for the read itself. An encoding of a DERIVED number is
+# opaque: `bin2num(cat(num2bin(x, 4n), toByteString('00'))) === x` is `x >= 0`.
+_ENCODE_BUILTINS = frozenset({
+    "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString",
 })
 
 
@@ -336,28 +360,35 @@ def builtin_level(name: str, args: list[int], lits=()) -> int:
         for a in args:
             out |= _num(a)
         return out
-    if name in _EXACT_BUILTINS or name.startswith("verify"):
+    if name in _HASH_BUILTINS or name.startswith("verify"):
         return INC | DEC | _bits(opaque, OPQ)
+    if name in _ENCODE_BUILTINS:
+        return INC | DEC | _bits(any(is_derived(a) for a in args), OPQ)
     return ANY
 
 
-# Argument positions at which a builtin FAILS the script for a negative (or too
-# small) value / for zero.
-_FAILS_NEGATIVE = {
-    "sqrt": (0,), "log2": (0,), "pow": (1,), "substr": (1, 2), "left": (1,), "right": (1,), "split": (1,),
-    "num2bin": (1,), "int2str": (1,),
-}
+# Builtins that cannot fail the script, whatever their arguments (audited; every
+# other one may).
+_SAFE_BUILTINS = frozenset({
+    "sha256", "ripemd160", "hash160", "hash256", "len", "cat", "pack", "unpack", "bin2num", "toByteString",
+    "abs", "min", "max", "within", "sign", "bool",
+})
+# Builtins that fail only when this argument is zero.
 _FAILS_ZERO = {"safediv": 1, "safemod": 1, "divmod": 1, "mulDiv": 2, "ecModReduce": 1}
 
 
+def never_fails(name: str) -> bool:
+    return name in _SAFE_BUILTINS or (name.startswith("extract") and name != "extractPrevOutputScript")
+
+
 def call_consumes(name: str, args: list[int]) -> bool:
-    """Does this builtin call consume a boolean hazard, or fail for a small locktime?"""
+    """Does this builtin call consume a boolean hazard, or may it fail for a small locktime?"""
     if any(a & (BT | BF) for a in args):
         return True
-    if any(i < len(args) and is_derived(args[i]) for i in _FAILS_NEGATIVE.get(name, ())):
-        return True
     i = _FAILS_ZERO.get(name)
-    return i is not None and i < len(args) and args[i] & OPQ != 0
+    if i is not None:
+        return i < len(args) and args[i] & OPQ != 0
+    return not never_fails(name) and any(is_derived(a) for a in args)
 
 
 def op_fails(op: str, r: int) -> bool:
@@ -365,6 +396,18 @@ def op_fails(op: str, r: int) -> bool:
     if op in ("/", "%"):
         return r & OPQ != 0
     return op in ("<<", ">>") and is_derived(r)
+
+
+def op_may_fail(op: str, rl) -> bool:
+    """May this operator fail at all, given its right operand's literal?"""
+    n = _big(rl)
+    if op in ("/", "%"):
+        return n is None or n <= 0
+    return op in ("<<", ">>") and (n is None or n < 0)
+
+
+# Output intrinsics: what they are given leaves the analysis.
+_OUTPUTS = frozenset({"addOutput", "addRawOutput", "addDataOutput"})
 
 
 def assert_states(s: frozenset[int], lv: int, lit) -> frozenset[int]:
@@ -375,13 +418,35 @@ def assert_states(s: frozenset[int], lv: int, lit) -> frozenset[int]:
     return or_all(s, _bits(b & BT, G2) | _bits(b & PT, P2))
 
 
-def branch_states(s: frozenset[int], cond: int, value_only: bool, then, alt) -> frozenset[int]:
-    """States through ``if (c) then else alt``. Each arm is charged when the
-    condition enters it on a large locktime (not when ``value_only``: the result
-    carries it). An arm that cannot complete asserts the other outcome."""
-    c = 0 if value_only else as_bool(cond)
-    t = then(or_all(s, _bits(c & BT, G2)))
-    e = alt(or_all(s, _bits(c & BF, G2)))
+class Arm(NamedTuple):
+    """What the walk needs to know about one arm of an ``if`` / ternary /
+    ``&&`` / ``||``: the boolean literal it is (or None), whether it may fail the
+    script or has an effect, and whether it has an effect (or calls a private
+    helper, which may)."""
+
+    lit: object
+    active: bool
+    effect: bool
+
+
+def branch_states(s: frozenset[int], cond: int, must: bool, arms, then, alt) -> frozenset[int]:
+    """States through ``if (c) then else alt``. An arm is charged when the
+    condition enters it on a large locktime, unless the whole is a boolean VALUE
+    of the condition (one arm a literal), which carries the outcome itself. Such
+    an arm is charged all the same when it has an effect, or when the OTHER arm
+    may fail the script: completing through this one then says something the
+    value does not. Not when it is the literal ``false`` of a value an assert
+    requires (``must``): that path fails too. An arm that cannot complete asserts
+    the other outcome. Mirrors branchStates in locktime-domain.ts."""
+    c = as_bool(cond)
+    a0, a1 = arms
+    value = isinstance(a0.lit, bool) or isinstance(a1.lit, bool)
+
+    def charged(arm: Arm, other: Arm) -> bool:
+        return not value or arm.effect or (other.active and not (must and arm.lit is False))
+
+    t = then(or_all(s, _bits(c & BT and charged(a0, a1), G2)))
+    e = alt(or_all(s, _bits(c & BF and charged(a1, a0), G2)))
     if all(x & DEAD for x in t) and c & PF:
         e = or_all(e, P2)
     elif all(x & DEAD for x in e) and c & PT:
@@ -527,7 +592,7 @@ def compares_current_block_height_to_timestamp(method) -> bool:
 def has_unpinned_locktime_gate(contract, method) -> bool:
     """D26 (source path): some path through public ``method`` carries an
     unpinned gate."""
-    return unpinned(_SourceGates(contract).exits(method, {}))
+    return _SourceGates(contract).unpinned(method)
 
 
 def _source_lit(e):
@@ -535,21 +600,23 @@ def _source_lit(e):
     return e.value if isinstance(e, (BigIntLiteral, BoolLiteral)) else None
 
 
-def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
+def _expr_level(e, names: dict[str, int], helper_return, tied_props) -> int:
     """Level of a source expression, given the levels of the names in scope.
     ``helper_return(name, arg_levels)`` is a private helper's return level (None
-    when ``name`` is no private helper). Each operand is read once (#326)."""
+    when ``name`` is no private helper); ``tied_props`` as in _SourceGates. Each operand is read once (#326)."""
     if e is None:
         return NONE
     if _is_read(e):
         return DIRECT
 
     def of(x) -> int:
-        return _expr_level(x, names, helper_return)
+        return _expr_level(x, names, helper_return, tied_props)
 
     lit = _source_lit
     if isinstance(e, Identifier):
-        return names.get(e.name, NONE)
+        return names[e.name] if e.name in names else _bits(e.name in tied_props, INC | DEC)
+    if isinstance(e, PropertyAccessExpr):
+        return _bits(e.property in tied_props, INC | DEC)
     if isinstance(e, BinaryExpr):
         return binary_level(e.op, of(e.left), of(e.right), lit(e.left), lit(e.right))
     if isinstance(e, UnaryExpr):
@@ -572,7 +639,7 @@ def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
         if BOT in levels:
             return BOT
         name = _helper_call_name(e)
-        if name is not None and helper_return is not None:
+        if name is not None:
             lv = helper_return(name, levels)
             if lv is not None:
                 return lv
@@ -746,13 +813,11 @@ def _scoped_body(m, props=frozenset()) -> list:
     return [stmt(x) for x in (m.body or [])]
 
 
-def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -> dict[str, int]:
-    """Taint of the method's locals and parameters, from every binding in the
-    body (declaration or assignment, anywhere) plus one binding per parameter
-    (F-0178: every parameter, NONE included), run on the alpha-renamed body
-    (_scoped_body). Order-blind on purpose within a name, as the ANF names
-    every binding the same."""
-    binds: list = [(n, lv) for n, lv in params.items()]
+def _local_bindings(body) -> list:
+    """Every binding of the method's locals (declaration or assignment, anywhere
+    in the body), on the alpha-renamed body (_scoped_body). Order-blind on
+    purpose within a name, as the ANF names every binding the same."""
+    binds: list = []
 
     def visit(stmts) -> None:
         for st in stmts or []:
@@ -789,7 +854,7 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
 
     incs(body)
 
-    return solve_levels(binds, lambda b, env: b if isinstance(b, int) else _expr_level(b, env, helper_return))
+    return binds
 
 
 class _SourceGates:
@@ -801,9 +866,126 @@ class _SourceGates:
         self.helper_exits: dict[tuple, frozenset[int]] = {}
         self.in_progress: set[str] = set()
         self.locals: dict[str, int] = {}
-        # Helper return levels, by helper key (name + argument levels).
-        self.return_levels: dict[tuple, int] = {}
-        self.return_in_progress: set[tuple] = set()
+        # Analyses, by helper key (name + argument levels); None while in
+        # progress: (body, locals' levels, parameters by position an equality
+        # ties to a locktime-derived value).
+        self.analyses: dict = {}
+        # F-0459: properties an equality ties to a locktime-derived value, in
+        # the public method being checked or a helper it calls. Grows while that
+        # method is walked; the walk repeats until it does not.
+        self.tied_props: set[str] = set()
+        self.returns_reached: set[str] = set()
+
+    def unpinned(self, method) -> bool:
+        """Some path through public ``method`` carries an unpinned gate."""
+        while True:
+            self.analyses.clear()
+            self.helper_exits.clear()
+            self.returns_reached.clear()
+            before = len(self.tied_props)
+            ex = self.exits(method, {}, ("public", method.name))
+            if len(self.tied_props) == before:
+                return unpinned(ex)
+
+    def _names(self, m, body) -> dict:
+        """The expressions each parameter (none) and local is bound to."""
+        names: dict = {p.name: [] for p in m.params or []}
+        for n, e in _local_bindings(body):
+            names.setdefault(n, []).append(e)
+        return names
+
+    def _analyse(self, m, params: dict[str, int], key):
+        """The analysis of ``m``; None inside a call cycle (the validator
+        refuses those). Mirrors SourceGates.analyse."""
+        if key in self.analyses:
+            return self.analyses[key]
+        self.analyses[key] = None
+        body = _scoped_body(m, self.props)
+        names = self._names(m, body)
+        binds: list = [*_seed_params(m, params).items()] + [(n, e) for n, es in names.items() for e in es]
+        while True:
+            locals_ = solve_levels(binds, lambda b, env: b if isinstance(b, int) else self._level_in(b, env))
+            before = len(self.tied_props)
+            reached = self._reach(names, self._equated(body, locals_))
+            fresh = [p.name for p in m.params or [] if p.name in reached and locals_[p.name] == NONE]
+            binds += [(n, INC | DEC) for n in fresh]
+            if fresh or len(self.tied_props) != before:
+                continue
+            tied = {i for i, p in enumerate(m.params or []) if p.name in reached}
+            self.analyses[key] = (body, locals_, tied)
+            return self.analyses[key]
+
+    def _equated(self, body, locals_) -> list:
+        """F-0459: what the body equates with a locktime-derived value: both
+        sides of an ``===`` / ``!==``, the argument of ``bool()`` (a compare with
+        zero), what it passes to a helper that does so, and what it stores in a
+        property so tied."""
+        out: list = []
+        work: list = [body]
+        while work:
+            x = work.pop()
+            if isinstance(x, (list, tuple)):
+                work.extend(x)
+                continue
+            if not hasattr(x, "__dict__") or isinstance(x, type):
+                continue
+            if isinstance(x, BinaryExpr) and x.op in ("===", "!=="):
+                if not isinstance(x.left, BoolLiteral) and not isinstance(x.right, BoolLiteral) and (
+                    carries(self._level_in(x.left, locals_)) or carries(self._level_in(x.right, locals_))
+                ):
+                    out += [x.left, x.right]
+            elif isinstance(x, CallExpr):
+                helper = self.privates.get(_helper_call_name(x))
+                if helper is not None:
+                    params, sig = helper_params(helper.params, [self._level_in(a, locals_) for a in x.args])
+                    a = self._analyse(helper, params, (helper.name, sig))
+                    out += [arg for i, arg in enumerate(x.args) if a is not None and i in a[2]]
+                elif _is_call_to(x, "bool") and x.args and carries(self._level_in(x.args[0], locals_)):
+                    out.append(x.args[0])
+            elif isinstance(x, AssignmentStmt):
+                if isinstance(x.target, PropertyAccessExpr) and x.target.property in self.tied_props:
+                    out.append(x.value)
+            work.extend(vars(x).values())
+        return out
+
+    def _reach(self, names: dict, roots: list) -> set[str]:
+        """Every name the expressions are computed from, through locals; adds
+        the properties to ``tied_props``."""
+        seen: set[str] = set()
+        work: list = list(roots)
+        while work:
+            x = work.pop()
+            if isinstance(x, (list, tuple)):
+                work.extend(x)
+            elif isinstance(x, Identifier):
+                if x.name in seen:
+                    continue
+                seen.add(x.name)
+                if x.name in names:
+                    work.extend(names[x.name])
+                elif x.name in self.props:
+                    self.tied_props.add(x.name)
+            elif isinstance(x, PropertyAccessExpr):
+                self.tied_props.add(x.property)
+            elif isinstance(x, CallExpr):
+                # The read itself is no name.
+                if _is_read(x):
+                    continue
+                helper = self.privates.get(_helper_call_name(x))
+                if helper is not None:
+                    self._reach_return(helper)
+                work.extend(x.args)
+            elif hasattr(x, "__dict__") and not isinstance(x, type):
+                work.extend(vars(x).values())
+        return seen
+
+    def _reach_return(self, m) -> None:
+        """Ties the properties a helper's return value is computed from."""
+        if m.name in self.returns_reached:
+            return
+        self.returns_reached.add(m.name)
+        body = _scoped_body(m, self.props)
+        self._reach(self._names(m, body), _return_expressions(body))
 
     def _helper_return(self, name, arg_levels):
         """Level of a private helper's return value: its ``return`` expressions
@@ -813,30 +995,26 @@ class _SourceGates:
         if m is None:
             return None
         params, sig = helper_params(m.params, arg_levels)
-        key = (m.name, sig)
-        if key in self.return_levels:
-            return self.return_levels[key]
-        if key in self.return_in_progress:
+        a = self._analyse(m, params, (m.name, sig))
+        if a is None:
             return NONE
-        self.return_in_progress.add(key)
-        body = _scoped_body(m, self.props)
-        locals_ = _collect_locktime_locals(body, _seed_params(m, params), self._helper_return)
-        levels = [_expr_level(r, locals_, self._helper_return) for r in _return_expressions(body)]
-        self.return_in_progress.discard(key)
-        lv = join_levels(levels)
-        self.return_levels[key] = lv
-        return lv
+        return join_levels([self._level_in(x, a[1]) for x in _return_expressions(a[0])])
 
-    def exits(self, method, params: dict[str, int]) -> frozenset[int]:
+    def exits(self, method, params: dict[str, int], key) -> frozenset[int]:
+        a = self._analyse(method, params, key)
+        if a is None:
+            return FRESH
         saved = self.locals
-        body = _scoped_body(method, self.props)
-        self.locals = _collect_locktime_locals(body, _seed_params(method, params), self._helper_return)
-        live, returned = self._stmts(body, FRESH)
+        self.locals = a[1]
+        live, returned = self._stmts(a[0], FRESH)
         self.locals = saved
         return live | returned
 
+    def _level_in(self, e, names: dict[str, int]) -> int:
+        return _expr_level(e, names, self._helper_return, self.tied_props)
+
     def _level(self, e) -> int:
-        return _expr_level(e, self.locals, self._helper_return)
+        return self._level_in(e, self.locals)
 
     def _compare(self, e) -> str:
         if not isinstance(e, BinaryExpr):
@@ -867,8 +1045,8 @@ class _SourceGates:
         none: frozenset[int] = frozenset()
         if isinstance(st, AssignmentStmt):
             s = self._expr(st.value, self._expr(st.target, states))
-            # F-0459: a boolean stored in a property leaves the analysis.
-            if not isinstance(st.target, Identifier) and self._level(st.value) & (BT | BF):
+            # F-0459: a value stored in a property leaves the analysis.
+            if not isinstance(st.target, Identifier) and escapes(self._level(st.value)):
                 s = or_all(s, G2)
             return s, none
         if isinstance(st, ExpressionStmt):
@@ -887,7 +1065,8 @@ class _SourceGates:
 
                 return walk
 
-            out = branch_states(c, self._level(st.condition), False, arm(st.then), arm(st.else_))
+            branch = Arm(None, True, True)
+            out = branch_states(c, self._level(st.condition), False, (branch, branch), arm(st.then), arm(st.else_))
             return frozenset(x for x in out if not x & RET), frozenset(x & ~RET for x in out if x & RET)
         if isinstance(st, ForStmt):
             il, ir = self._stmt(st.init, states) if st.init is not None else (states, none)
@@ -899,7 +1078,8 @@ class _SourceGates:
             return c | ul, ir | br | ur
         return states, none
 
-    def _expr(self, e, states):
+    def _expr(self, e, states, must=False):
+        """``must``: an assert requires ``e`` to be true (F-0459)."""
         if e is None:
             return states
         if isinstance(e, CallExpr):
@@ -907,7 +1087,7 @@ class _SourceGates:
             if not isinstance(e.callee, Identifier):
                 s = self._expr(e.callee, s)
             for a in e.args:
-                s = self._expr(a, s)
+                s = self._expr(a, s, _is_call_to(e, "assert"))
             if (_is_call_to(e, "assert") or _is_call_to(e, "exit")) and e.args:
                 s = assert_states(s, self._level(e.args[0]), _source_lit(e.args[0]))
                 return or_all(s, P) if _is_call_to(e, "assert") and self._asserted_pin(e.args[0]) else s
@@ -917,6 +1097,9 @@ class _SourceGates:
             name = _helper_call_name(e)
             helper = self.privates.get(name) if name is not None else None
             levels = [self._level(a) for a in e.args]
+            # F-0459: a value committed in an output leaves the analysis.
+            if not isinstance(e.callee, Identifier) and name in _OUTPUTS:
+                return or_all(s, G2) if any(escapes(lv) for lv in levels) else s
             if helper is not None:
                 return compose(s, self._helper(helper, levels))
             builtin = e.callee.name if isinstance(e.callee, Identifier) else ""
@@ -925,26 +1108,36 @@ class _SourceGates:
             # The right operand of && / || runs on some paths only: union the
             # paths that skip it with the paths through it, as the ternary case
             # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+            # F-0459: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
             if e.op in ("&&", "||"):
-                left = self._expr(e.left, states)
-                # F-0459: the outcome carries the left operand's polarity, but a
-                # private helper on the right can have effects: that is a path.
-                c = as_bool(self._level(e.left)) if self._calls_helper(e.right) else 0
-                entered = or_all(left, _bits(c & (BT if e.op == "&&" else BF), G2))
-                return left | self._expr(e.right, entered)
+                conj = e.op == "&&"
+                left = self._expr(e.left, states, must and conj)
+                skip, arm = Arm(not conj, False, False), self._arm(e.right)
+
+                def right(s):
+                    return self._expr(e.right, s, must)
+
+                def same(s):
+                    return s
+
+                return branch_states(
+                    left, self._level(e.left), must, (arm, skip) if conj else (skip, arm),
+                    right if conj else same, same if conj else right,
+                )
             s = self._expr(e.right, self._expr(e.left, states))
             if op_fails(e.op, self._level(e.right)):
                 return or_all(s, G2)
             return or_all(s, G) if self._compare(e) == "gate" else s
-        if isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):
+        if isinstance(e, UnaryExpr):
             return self._expr(e.operand, states)
+        if isinstance(e, (IncrementExpr, DecrementExpr)):
+            s = self._expr(e.operand, states)
+            return or_all(s, G2) if not isinstance(e.operand, Identifier) and escapes(self._level(e.operand)) else s
         if isinstance(e, TernaryExpr):
-            c = self._expr(e.condition, states)
-            literal_arm = isinstance(e.consequent, BoolLiteral) or isinstance(e.alternate, BoolLiteral)
-            value_only = literal_arm and not self._calls_helper(e.consequent) and not self._calls_helper(e.alternate)
+            c = self._expr(e.condition, states, must and _source_lit(e.alternate) is False)
             return branch_states(
-                c, self._level(e.condition), value_only,
-                lambda s: self._expr(e.consequent, s), lambda s: self._expr(e.alternate, s),
+                c, self._level(e.condition), must, (self._arm(e.consequent), self._arm(e.alternate)),
+                lambda s: self._expr(e.consequent, s, must), lambda s: self._expr(e.alternate, s, must),
             )
         if isinstance(e, IndexAccessExpr):
             s = self._expr(e.index, self._expr(e.object, states))
@@ -958,15 +1151,30 @@ class _SourceGates:
             return s
         return states
 
-    def _calls_helper(self, e) -> bool:
-        """True iff ``e`` calls a private helper anywhere."""
-        if isinstance(e, (list, tuple)):
-            return any(self._calls_helper(x) for x in e)
-        if not hasattr(e, "__dict__") or isinstance(e, type):
-            return False
-        if isinstance(e, CallExpr) and _helper_call_name(e) in self.privates:
-            return True
-        return any(self._calls_helper(v) for v in vars(e).values())
+    def _arm(self, e) -> Arm:
+        """F-0459: what ``e`` is as one arm of a boolean value (see branch_states)."""
+        active = effect = False
+        work: list = [e]
+        while work:
+            x = work.pop()
+            if isinstance(x, (list, tuple)):
+                work.extend(x)
+                continue
+            if not hasattr(x, "__dict__") or isinstance(x, type):
+                continue
+            if isinstance(x, CallExpr):
+                if _helper_call_name(x) in self.privates:
+                    active = effect = True
+                elif not isinstance(x.callee, Identifier) or not never_fails(x.callee.name):
+                    active = True
+            elif isinstance(x, BinaryExpr):
+                active = active or op_may_fail(x.op, _source_lit(x.right))
+            elif isinstance(x, IndexAccessExpr):
+                active = active or not isinstance(x.index, BigIntLiteral)
+            elif isinstance(x, (IncrementExpr, DecrementExpr)):
+                active = effect = True
+            work.extend(vars(x).values())
+        return Arm(_source_lit(e), active, effect)
 
     def _helper(self, m, arg_levels) -> frozenset[int]:
         params, sig = helper_params(m.params, arg_levels)
@@ -978,7 +1186,7 @@ class _SourceGates:
         if m.name in self.in_progress:
             return FRESH
         self.in_progress.add(m.name)
-        ex = self.exits(m, params)
+        ex = self.exits(m, params, key)
         self.in_progress.discard(m.name)
         self.helper_exits[key] = ex
         return ex

@@ -10,7 +10,9 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import runar.compiler.ir.anf.AddDataOutput;
 import runar.compiler.ir.anf.AddOutput;
+import runar.compiler.ir.anf.AddRawOutput;
 import runar.compiler.ir.anf.AnfBinding;
 import runar.compiler.ir.anf.AnfMethod;
 import runar.compiler.ir.anf.AnfParam;
@@ -22,9 +24,13 @@ import runar.compiler.ir.anf.BinOp;
 import runar.compiler.ir.anf.BoolConst;
 import runar.compiler.ir.anf.BytesConst;
 import runar.compiler.ir.anf.Call;
+import runar.compiler.ir.anf.CheckPreimage;
+import runar.compiler.ir.anf.DeserializeState;
+import runar.compiler.ir.anf.GetStateScript;
 import runar.compiler.ir.anf.If;
 import runar.compiler.ir.anf.LoadConst;
 import runar.compiler.ir.anf.LoadParam;
+import runar.compiler.ir.anf.LoadProp;
 import runar.compiler.ir.anf.Loop;
 import runar.compiler.ir.anf.MethodCall;
 import runar.compiler.ir.anf.UnaryOp;
@@ -237,6 +243,16 @@ public final class LocktimeDomain {
         return lv > 0 && lv != DIRECT;
     }
 
+    /** A number or byte string that carries the locktime (a boolean carries only BOOL bits). */
+    private static boolean carries(int lv) {
+        return lv > 0 && on(lv, DIRECT | ANY);
+    }
+
+    /** A value the analysis may not lose sight of: it carries the locktime, or a boolean hazard. */
+    private static boolean escapes(int lv) {
+        return lv > 0 && on(lv, DIRECT | ANY | BT | BF);
+    }
+
     /** Level of a name with several bindings (or a helper with several returns). */
     private static int joinLevels(List<Integer> levels) {
         if (levels.size() == 1) return levels.get(0);
@@ -373,20 +389,34 @@ public final class LocktimeDomain {
     }
 
     /**
-     * Builtins that carry their argument exactly (an encoding, a hash, a
-     * signature check): equality stays exact.
+     * Hashes and signature checks: an equality on the result is an equality on
+     * the argument, whatever it encodes.
      */
-    private static final Set<String> EXACT_BUILTINS = Set.of(
-        "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString",
+    private static final Set<String> HASH_BUILTINS = Set.of(
         "sha256", "ripemd160", "hash160", "hash256", "sha256Compress", "sha256Finalize", "blake3Compress", "blake3Hash",
         "checkSig", "checkMultiSig");
+    /** Builtins whose result is a boolean. */
+    private static boolean returnsBoolean(String name) {
+        return Set.of("within", "bool", "checkSig", "checkMultiSig", "checkPreimage").contains(name)
+            || name.startsWith("verify") || name.endsWith("OnCurve");
+    }
+
+    /**
+     * Encodings: exact for the read itself. An encoding of a DERIVED number is
+     * opaque: {@code bin2num(cat(num2bin(x, 4n), toByteString('00'))) === x} is
+     * {@code x >= 0}.
+     */
+    private static final Set<String> ENCODE_BUILTINS = Set.of(
+        "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString");
 
     /** Level of a builtin call; {@code lits} are the arguments' literals (read for within only). */
     private static int builtinLevel(String name, int[] args, Object[] lits) {
         boolean all = true;
         boolean opaque = false;
+        boolean derived = false;
         for (int a : args) {
             if (a == BOT) return BOT;
+            if (isDerived(a)) derived = true;
             if (a != NONE) all = false;
             if (on(a, OPQ | BOOL)) opaque = true;
         }
@@ -403,25 +433,33 @@ public final class LocktimeDomain {
             for (int a : args) out |= num(a);
             return out;
         }
-        if (EXACT_BUILTINS.contains(name) || name.startsWith("verify")) return INC | DEC | bits(opaque, OPQ);
+        if (HASH_BUILTINS.contains(name) || name.startsWith("verify")) return INC | DEC | bits(opaque, OPQ);
+        if (ENCODE_BUILTINS.contains(name)) return INC | DEC | bits(derived, OPQ);
         return ANY;
     }
 
-    /** Argument positions at which a builtin FAILS the script for a negative (or too small) value. */
-    private static final Map<String, int[]> FAILS_NEGATIVE = Map.of(
-        "sqrt", new int[] {0}, "log2", new int[] {0}, "pow", new int[] {1}, "substr", new int[] {1, 2},
-        "left", new int[] {1}, "right", new int[] {1}, "split", new int[] {1}, "num2bin", new int[] {1},
-        "int2str", new int[] {1});
-    /** The argument position at which a builtin FAILS the script for zero. */
+    /** Builtins that cannot fail the script, whatever their arguments (audited; every other one may). */
+    private static final Set<String> SAFE_BUILTINS = Set.of(
+        "sha256", "ripemd160", "hash160", "hash256", "len", "cat", "pack", "unpack", "bin2num", "toByteString",
+        "abs", "min", "max", "within", "sign", "bool");
+    /** Builtins that fail only when this argument is zero. */
     private static final Map<String, Integer> FAILS_ZERO =
         Map.of("safediv", 1, "safemod", 1, "divmod", 1, "mulDiv", 2, "ecModReduce", 1);
 
-    /** Does this builtin call consume a boolean hazard, or fail for a small locktime? */
+    private static boolean neverFails(String name) {
+        return SAFE_BUILTINS.contains(name) || (name.startsWith("extract") && !name.equals("extractPrevOutputScript"));
+    }
+
+    /** Does this builtin call consume a boolean hazard, or may it fail for a small locktime? */
     private static boolean callConsumes(String name, int[] args) {
-        for (int a : args) if (on(a, BT | BF)) return true;
-        for (int i : FAILS_NEGATIVE.getOrDefault(name, new int[0])) if (i < args.length && isDerived(args[i])) return true;
+        boolean derived = false;
+        for (int a : args) {
+            if (on(a, BT | BF)) return true;
+            if (isDerived(a)) derived = true;
+        }
         Integer z = FAILS_ZERO.get(name);
-        return z != null && z < args.length && on(args[z], OPQ);
+        if (z != null) return z < args.length && on(args[z], OPQ);
+        return derived && !neverFails(name);
     }
 
     /** Does this operator fail for a small locktime (zero divisor, negative shift)? */
@@ -429,6 +467,15 @@ public final class LocktimeDomain {
         if (op.equals("/") || op.equals("%")) return on(r, OPQ);
         return (op.equals("<<") || op.equals(">>")) && isDerived(r);
     }
+
+    /** May this operator fail at all, given its right operand's literal? */
+    private static boolean opMayFail(String op, Object rl) {
+        if (op.equals("/") || op.equals("%")) return !positive(rl);
+        return (op.equals("<<") || op.equals(">>")) && !(rl instanceof BigInteger bi && bi.signum() >= 0);
+    }
+
+    /** Output intrinsics: what they are given leaves the analysis. */
+    private static final Set<String> OUTPUTS = Set.of("addOutput", "addRawOutput", "addDataOutput");
 
     /** States after {@code assert(v)}. */
     private static long assertStates(long s, int lv, Object lit) {
@@ -438,16 +485,37 @@ public final class LocktimeDomain {
     }
 
     /**
-     * States through {@code if (c) then else alt}. Each arm is charged when the
-     * condition enters it on a large locktime (not when {@code valueOnly}: the
-     * result carries it). An arm that cannot complete asserts the other outcome.
+     * What the walk needs to know about one arm of an {@code if} / ternary /
+     * {@code &&} / {@code ||}: the boolean literal it is (or null), whether it
+     * may fail the script or has an effect, and whether it has an effect (or
+     * calls a private helper, which may).
+     */
+    private record Arm(Boolean lit, boolean active, boolean effect) {
+        /** Charged when entered on a large locktime ({@link #branchStates}). */
+        boolean charged(Arm other, boolean must) {
+            boolean value = lit != null || other.lit != null;
+            return !value || effect || (other.active && !(must && Boolean.FALSE.equals(lit)));
+        }
+    }
+
+    /**
+     * States through {@code if (c) then else alt}. An arm is charged when the
+     * condition enters it on a large locktime, unless the whole is a boolean
+     * VALUE of the condition (one arm a literal), which carries the outcome
+     * itself. Such an arm is charged all the same when it has an effect, or when
+     * the OTHER arm may fail the script: completing through this one then says
+     * something the value does not. Not when it is the literal {@code false} of a
+     * value an assert requires ({@code must}): that path fails too. An arm that
+     * cannot complete asserts the other outcome. Mirrors branchStates in
+     * locktime-domain.ts.
      */
     private static long branchStates(
-        long s, int cond, boolean valueOnly, java.util.function.LongUnaryOperator then, java.util.function.LongUnaryOperator alt
+        long s, int cond, boolean must, Arm thenArm, Arm altArm,
+        java.util.function.LongUnaryOperator then, java.util.function.LongUnaryOperator alt
     ) {
-        int c = valueOnly ? 0 : asBool(cond);
-        long t = then.applyAsLong(orAll(s, bits(on(c, BT), G2)));
-        long e = alt.applyAsLong(orAll(s, bits(on(c, BF), G2)));
+        int c = asBool(cond);
+        long t = then.applyAsLong(orAll(s, bits(on(c, BT) && thenArm.charged(altArm, must), G2)));
+        long e = alt.applyAsLong(orAll(s, bits(on(c, BF) && altArm.charged(thenArm, must), G2)));
         if (allDead(t) && on(c, PF)) e = orAll(e, P2);
         else if (allDead(e) && on(c, PT)) t = orAll(t, P2);
         return t | e;
@@ -602,10 +670,13 @@ public final class LocktimeDomain {
         if (o != null) work.push(o);
     }
 
-    /** A private helper's return level, given its argument levels; null when the name is no private helper. */
-    @FunctionalInterface
-    private interface HelperReturn {
-        Integer level(String name, int[] argLevels);
+    /** What a source expression's level depends on besides the names in scope. */
+    private interface SourceEnv {
+        /** A private helper's return level, given its argument levels; null when the name is no private helper. */
+        Integer helperReturn(String name, int[] argLevels);
+
+        /** F-0459: is this property tied to a locktime-derived value? */
+        boolean tied(String property);
     }
 
     /** The bigint or boolean literal {@code e} is, or null. */
@@ -613,17 +684,21 @@ public final class LocktimeDomain {
         return e instanceof BigIntLiteral bl ? bl.value() : e instanceof BoolLiteral b ? (Object) b.value() : null;
     }
 
-    private static int[] exprLevels(List<Expression> es, Map<String, Integer> names, HelperReturn hr) {
+    private static int[] exprLevels(List<Expression> es, Map<String, Integer> names, SourceEnv hr) {
         int[] out = new int[es.size()];
         for (int i = 0; i < out.length; i++) out[i] = exprLevel(es.get(i), names, hr);
         return out;
     }
 
     /** Level of a source expression, given the levels of the names in scope. Each operand is read once (#326). */
-    private static int exprLevel(Expression e, Map<String, Integer> names, HelperReturn hr) {
+    private static int exprLevel(Expression e, Map<String, Integer> names, SourceEnv hr) {
         if (e == null) return NONE;
         if (isLocktimeRead(e)) return DIRECT;
-        if (e instanceof Identifier id) return names.getOrDefault(id.name(), NONE);
+        if (e instanceof Identifier id) {
+            Integer lv = names.get(id.name());
+            return lv != null ? lv : bits(hr.tied(id.name()), INC | DEC);
+        }
+        if (e instanceof PropertyAccessExpr pa) return bits(hr.tied(pa.property()), INC | DEC);
         if (e instanceof BinaryExpr b) {
             return binaryLevel(b.op().canonical(), exprLevel(b.left(), names, hr), exprLevel(b.right(), names, hr),
                 sourceLit(b.left()), sourceLit(b.right()));
@@ -648,8 +723,8 @@ public final class LocktimeDomain {
             int[] levels = exprLevels(c.args(), names, hr);
             for (int lv : levels) if (lv == BOT) return BOT;
             String name = helperCallName(c);
-            if (name != null && hr != null) {
-                Integer lv = hr.level(name, levels);
+            if (name != null) {
+                Integer lv = hr.helperReturn(name, levels);
                 if (lv != null) return lv;
             }
             // A builtin (identifier callee) derives from its arguments.
@@ -864,19 +939,11 @@ public final class LocktimeDomain {
     }
 
     /**
-     * Taint of the method's locals and parameters, from every binding in the
-     * body (declaration or assignment, anywhere) plus one binding per
-     * parameter (F-0178: every parameter, NONE included; the level its call
-     * passes it), run on the alpha-renamed body ({@link #scopedBody}).
-     * Order-blind on purpose within a name.
+     * Every binding of the method's locals (declaration or assignment, anywhere
+     * in the body), on the alpha-renamed body ({@link #scopedBody}), into
+     * {@code names} / {@code binds}. Order-blind on purpose within a name.
      */
-    private static Map<String, Integer> collectLocals(List<Statement> body, Map<String, Integer> params, HelperReturn hr) {
-        List<String> names = new ArrayList<>();
-        List<Object> binds = new ArrayList<>();
-        for (Map.Entry<String, Integer> p : params.entrySet()) {
-            names.add(p.getKey());
-            binds.add(p.getValue());
-        }
+    private static void localBindings(List<Statement> body, List<String> names, List<Object> binds) {
         ArrayDeque<List<Statement>> work = new ArrayDeque<>();
         work.add(body);
         while (!work.isEmpty()) {
@@ -908,15 +975,40 @@ public final class LocktimeDomain {
             }
             return false;
         });
-        return solveLevels(names, binds, (b, env) -> b instanceof Integer lv ? lv : exprLevel((Expression) b, env, hr));
     }
 
     /** D26 (source path): true iff some path through public {@code method} carries an unpinned gate. */
     static boolean hasUnpinnedLocktimeGate(ContractNode contract, MethodNode method) {
-        return unpinned(new SourceGates(contract).exits(method, new HashMap<>()));
+        return new SourceGates(contract).unpinnedGate(method);
     }
 
-    private static final class SourceGates {
+    /**
+     * One analysis of a method for given parameter levels: the alpha-renamed
+     * body, the level of every local and parameter, and (F-0459) the parameters,
+     * by position, an equality ties to a locktime-derived value.
+     */
+    private record Analysis(List<Statement> body, Map<String, Integer> locals, Set<Integer> tied) {}
+
+    /** A helper's tainted parameters from its call's argument levels, and its cache key. */
+    private record HelperKey(Map<String, Integer> params, String key) {
+        static HelperKey of(String name, List<String> ps, int[] argLevels) {
+            Map<String, Integer> params = new HashMap<>();
+            StringBuilder key = new StringBuilder(name).append('|');
+            for (int i = 0; i < ps.size(); i++) {
+                int lv = i < argLevels.length ? argLevels[i] : NONE;
+                if (lv != NONE) params.put(ps.get(i), lv);
+                if (i > 0) key.append(',');
+                key.append(lv);
+            }
+            return new HelperKey(params, key.toString());
+        }
+
+        static HelperKey of(MethodNode m, int[] argLevels) {
+            return of(m.name(), m.params().stream().map(ParamNode::name).toList(), argLevels);
+        }
+    }
+
+    private static final class SourceGates implements SourceEnv {
         private record Flow(long live, long returned) {}
 
         private final Map<String, MethodNode> privates = new HashMap<>();
@@ -925,39 +1017,205 @@ public final class LocktimeDomain {
         private final Set<String> inProgress = new HashSet<>();
         /** Taint level of the locals and parameters of the method being walked. */
         private Map<String, Integer> locals = new HashMap<>();
-        /** Helper return levels, by helper key (name + argument levels). */
-        private final Map<String, Integer> returnLevels = new HashMap<>();
-        private final Set<String> returnInProgress = new HashSet<>();
+        /** Analyses, by helper key (name + argument levels); null while in progress. */
+        private final Map<String, Analysis> analyses = new HashMap<>();
+        /**
+         * F-0459: properties an equality ties to a locktime-derived value, in the
+         * public method being checked or a helper it calls. Grows while that
+         * method is walked; the walk repeats until it does not.
+         */
+        private final Set<String> tiedProps = new HashSet<>();
+        private final Set<String> returnsReached = new HashSet<>();
+
+        /** True iff some path through public {@code method} carries an unpinned gate. */
+        boolean unpinnedGate(MethodNode method) {
+            while (true) {
+                analyses.clear();
+                helperExits.clear();
+                returnsReached.clear();
+                int before = tiedProps.size();
+                long ex = exits(method, Map.of(), "public " + method.name());
+                if (tiedProps.size() == before) return unpinned(ex);
+            }
+        }
+
+        @Override
+        public boolean tied(String property) {
+            return tiedProps.contains(property);
+        }
+
+        /** The expressions each parameter (none) and local is bound to. */
+        private static Map<String, List<Expression>> nameBindings(MethodNode m, List<Statement> body) {
+            Map<String, List<Expression>> out = new HashMap<>();
+            for (ParamNode p : m.params()) out.put(p.name(), new ArrayList<>());
+            List<String> names = new ArrayList<>();
+            List<Object> binds = new ArrayList<>();
+            localBindings(body, names, binds);
+            for (int i = 0; i < names.size(); i++) {
+                out.computeIfAbsent(names.get(i), k -> new ArrayList<>()).add((Expression) binds.get(i));
+            }
+            return out;
+        }
+
+        /**
+         * The analysis of {@code m}; null inside a call cycle (the validator
+         * refuses those). Mirrors SourceGates.analyse in locktime-domain.ts.
+         */
+        private Analysis analyse(MethodNode m, Map<String, Integer> params, String key) {
+            if (analyses.containsKey(key)) return analyses.get(key);
+            analyses.put(key, null);
+            List<Statement> body = scopedBody(m, props);
+            Map<String, List<Expression>> bindings = nameBindings(m, body);
+            List<String> names = new ArrayList<>();
+            List<Object> binds = new ArrayList<>();
+            seedParams(m, params).forEach((n, lv) -> {
+                names.add(n);
+                binds.add(lv);
+            });
+            bindings.forEach((n, es) -> es.forEach(e -> {
+                names.add(n);
+                binds.add(e);
+            }));
+            while (true) {
+                Map<String, Integer> ls = solveLevels(names, binds,
+                    (b, env) -> b instanceof Integer lv ? lv : exprLevel((Expression) b, env, this));
+                int before = tiedProps.size();
+                Set<String> reached = reach(bindings, equated(body, ls));
+                Set<Integer> tied = new HashSet<>();
+                boolean fresh = false;
+                for (int i = 0; i < m.params().size(); i++) {
+                    String n = m.params().get(i).name();
+                    if (!reached.contains(n)) continue;
+                    tied.add(i);
+                    if (ls.get(n) == NONE) {
+                        fresh = true;
+                        names.add(n);
+                        binds.add(INC | DEC);
+                    }
+                }
+                if (fresh || tiedProps.size() != before) continue;
+                Analysis a = new Analysis(body, ls, tied);
+                analyses.put(key, a);
+                return a;
+            }
+        }
+
+        /**
+         * F-0459: what the body equates with a locktime-derived value: both sides
+         * of an {@code ===} / {@code !==}, the argument of {@code bool()} (a
+         * compare with zero), what it passes to a helper that does so, and what it
+         * stores in a property so tied.
+         */
+        private List<Expression> equated(List<Statement> body, Map<String, Integer> ls) {
+            List<Expression> out = new ArrayList<>();
+            containsExpr(new ArrayList<>(body), e -> {
+                if (e instanceof BinaryExpr b) {
+                    String op = b.op().canonical();
+                    boolean literal = b.left() instanceof BoolLiteral || b.right() instanceof BoolLiteral;
+                    if ((op.equals("===") || op.equals("!==")) && !literal
+                        && (carries(exprLevel(b.left(), ls, this)) || carries(exprLevel(b.right(), ls, this)))) {
+                        out.add(b.left());
+                        out.add(b.right());
+                    }
+                } else if (e instanceof CallExpr c) {
+                    MethodNode h = privates.get(helperCallName(c));
+                    if (h != null) {
+                        HelperKey k = HelperKey.of(h, exprLevels(c.args(), ls, this));
+                        Analysis a = analyse(h, k.params(), k.key());
+                        if (a != null) for (int i : a.tied()) if (i < c.args().size()) out.add(c.args().get(i));
+                    } else if (isCallTo(e, "bool") && !c.args().isEmpty() && carries(exprLevel(c.args().get(0), ls, this))) {
+                        out.add(c.args().get(0));
+                    }
+                }
+                return false;
+            });
+            propertyStores(body, out);
+            return out;
+        }
+
+        private void propertyStores(List<Statement> body, List<Expression> out) {
+            if (body == null) return;
+            for (Statement st : body) {
+                if (st instanceof AssignmentStatement a && a.target() instanceof PropertyAccessExpr pa
+                    && tiedProps.contains(pa.property())) {
+                    out.add(a.value());
+                } else if (st instanceof IfStatement i) {
+                    propertyStores(i.thenBody(), out);
+                    propertyStores(i.elseBody(), out);
+                } else if (st instanceof ForStatement f) {
+                    if (f.init() != null) propertyStores(List.of(f.init()), out);
+                    propertyStores(f.body(), out);
+                    if (f.update() != null) propertyStores(List.of(f.update()), out);
+                }
+            }
+        }
+
+        /** Every name the expressions are computed from, through locals; adds the properties to {@link #tiedProps}. */
+        private Set<String> reach(Map<String, List<Expression>> names, List<Expression> roots) {
+            Set<String> seen = new HashSet<>();
+            ArrayDeque<Expression> work = new ArrayDeque<>(roots);
+            while (!work.isEmpty()) {
+                Expression e = work.pop();
+                if (e instanceof Identifier id) {
+                    if (!seen.add(id.name())) continue;
+                    List<Expression> binds = names.get(id.name());
+                    if (binds != null) work.addAll(binds);
+                    else if (props.contains(id.name())) tiedProps.add(id.name());
+                } else if (e instanceof PropertyAccessExpr pa) {
+                    tiedProps.add(pa.property());
+                } else if (e instanceof CallExpr c) {
+                    // The read itself is no name.
+                    if (isLocktimeRead(e)) continue;
+                    MethodNode h = privates.get(helperCallName(c));
+                    if (h != null) reachReturn(h);
+                    work.addAll(c.args());
+                } else if (e instanceof BinaryExpr b) {
+                    work.push(b.left());
+                    work.push(b.right());
+                } else if (e instanceof UnaryExpr u) {
+                    work.push(u.operand());
+                } else if (e instanceof IncrementExpr ie) {
+                    work.push(ie.operand());
+                } else if (e instanceof DecrementExpr de) {
+                    work.push(de.operand());
+                } else if (e instanceof TernaryExpr t) {
+                    work.push(t.condition());
+                    work.push(t.consequent());
+                    work.push(t.alternate());
+                } else if (e instanceof IndexAccessExpr ia) {
+                    work.push(ia.object());
+                    work.push(ia.index());
+                } else if (e instanceof MemberExpr me) {
+                    work.push(me.object());
+                } else if (e instanceof ArrayLiteralExpr al) {
+                    work.addAll(al.elements());
+                }
+            }
+            return seen;
+        }
+
+        /** Ties the properties a helper's return value is computed from. */
+        private void reachReturn(MethodNode m) {
+            if (!returnsReached.add(m.name())) return;
+            List<Statement> body = scopedBody(m, props);
+            reach(nameBindings(m, body), returnExpressions(body));
+        }
 
         /**
          * Level of a private helper's return value: its return expressions
          * joined (the rule a local with several bindings follows). A call cycle
          * contributes NONE. Mirrors SourceGates.helperReturn in locktime-domain.ts.
          */
-        private Integer helperReturn(String name, int[] argLevels) {
+        @Override
+        public Integer helperReturn(String name, int[] argLevels) {
             MethodNode m = privates.get(name);
             if (m == null) return null;
-            Map<String, Integer> params = new HashMap<>();
-            StringBuilder key = new StringBuilder(m.name()).append('|');
-            List<ParamNode> ps = m.params();
-            for (int i = 0; i < ps.size(); i++) {
-                int lv = i < argLevels.length ? argLevels[i] : NONE;
-                if (lv != NONE) params.put(ps.get(i).name(), lv);
-                if (i > 0) key.append(',');
-                key.append(lv);
-            }
-            String k = key.toString();
-            Integer cached = returnLevels.get(k);
-            if (cached != null) return cached;
-            if (!returnInProgress.add(k)) return NONE;
-            List<Statement> body = scopedBody(m, props);
-            Map<String, Integer> ls = collectLocals(body, seedParams(m, params), this::helperReturn);
+            HelperKey k = HelperKey.of(m, argLevels);
+            Analysis a = analyse(m, k.params(), k.key());
+            if (a == null) return NONE;
             List<Integer> levels = new ArrayList<>();
-            for (Expression r : returnExpressions(body)) levels.add(exprLevel(r, ls, this::helperReturn));
-            returnInProgress.remove(k);
-            int lv = joinLevels(levels);
-            returnLevels.put(k, lv);
-            return lv;
+            for (Expression r : returnExpressions(a.body())) levels.add(exprLevel(r, a.locals(), this));
+            return joinLevels(levels);
         }
 
         /** F-0178 round 2: the contract's property names (see {@link #scopedBody}). */
@@ -970,17 +1228,18 @@ public final class LocktimeDomain {
             for (var p : contract.properties()) props.add(p.name());
         }
 
-        long exits(MethodNode method, Map<String, Integer> params) {
+        long exits(MethodNode method, Map<String, Integer> params, String key) {
+            Analysis a = analyse(method, params, key);
+            if (a == null) return ZERO;
             Map<String, Integer> saved = locals;
-            List<Statement> body = scopedBody(method, props);
-            locals = collectLocals(body, seedParams(method, params), this::helperReturn);
-            Flow f = stmts(body, ZERO);
+            locals = a.locals();
+            Flow f = stmts(a.body(), ZERO);
             locals = saved;
             return f.live() | f.returned();
         }
 
         private int level(Expression e) {
-            return exprLevel(e, locals, this::helperReturn);
+            return exprLevel(e, locals, this);
         }
 
         private Cls compare(Expression e) {
@@ -1013,8 +1272,8 @@ public final class LocktimeDomain {
             if (st == null) return new Flow(states, 0);
             if (st instanceof AssignmentStatement a) {
                 long s = expr(a.value(), expr(a.target(), states));
-                // F-0459: a boolean stored in a property leaves the analysis.
-                if (!(a.target() instanceof Identifier) && on(level(a.value()), BT | BF)) s = orAll(s, G2);
+                // F-0459: a value stored in a property leaves the analysis.
+                if (!(a.target() instanceof Identifier) && escapes(level(a.value()))) s = orAll(s, G2);
                 return new Flow(s, 0);
             }
             if (st instanceof ExpressionStatement es) return new Flow(expr(es.expression(), states), 0);
@@ -1024,7 +1283,9 @@ public final class LocktimeDomain {
             }
             if (st instanceof IfStatement i) {
                 long c = expr(i.condition(), states);
-                long out = branchStates(c, level(i.condition()), false, s -> arm(i.thenBody(), s), s -> arm(i.elseBody(), s));
+                Arm arm = new Arm(null, true, true);
+                long out = branchStates(c, level(i.condition()), false, arm, arm,
+                    s -> arm(i.thenBody(), s), s -> arm(i.elseBody(), s));
                 long live = 0;
                 long returned = 0;
                 for (int x = 0; x < STATES; x++) {
@@ -1052,13 +1313,18 @@ public final class LocktimeDomain {
         }
 
         private long expr(Expression e, long states) {
+            return expr(e, states, false);
+        }
+
+        /** {@code must}: an assert requires {@code e} to be true (F-0459). */
+        private long expr(Expression e, long states, boolean must) {
             if (e == null) return states;
             if (e instanceof CallExpr call) {
                 long s = states;
                 if (call.callee() != null && !(call.callee() instanceof Identifier)) s = expr(call.callee(), s);
-                for (Expression a : call.args()) s = expr(a, s);
                 // The Java surface keeps assertThat(...) as its own callee (see PreimageChecked).
                 boolean isAssert = isCallTo(e, "assert") || isCallTo(e, "assertThat");
+                for (Expression a : call.args()) s = expr(a, s, isAssert);
                 if ((isAssert || isCallTo(e, "exit")) && !call.args().isEmpty()) {
                     Expression a = call.args().get(0);
                     s = assertStates(s, level(a), sourceLit(a));
@@ -1069,7 +1335,12 @@ public final class LocktimeDomain {
                 // Go, Rust, Python and Zig surfaces spell a helper call.
                 String name = helperCallName(call);
                 MethodNode helper = name != null ? privates.get(name) : null;
-                int[] levels = exprLevels(call.args(), locals, this::helperReturn);
+                int[] levels = exprLevels(call.args(), locals, this);
+                // F-0459: a value committed in an output leaves the analysis.
+                if (!(call.callee() instanceof Identifier) && name != null && OUTPUTS.contains(name)) {
+                    for (int lv : levels) if (escapes(lv)) return orAll(s, G2);
+                    return s;
+                }
                 if (helper == null) {
                     return callConsumes(call.callee() instanceof Identifier id ? id.name() : "", levels) ? orAll(s, G2) : s;
                 }
@@ -1081,11 +1352,14 @@ public final class LocktimeDomain {
                 // case does (F-0175 review B2). Otherwise a pin helper there
                 // pinned every path.
                 if (b.op() == Expression.BinaryOp.AND || b.op() == Expression.BinaryOp.OR) {
-                    long l = expr(b.left(), states);
-                    // F-0459: the outcome carries the left operand's polarity, but a
-                    // private helper on the right can have effects: that is a path.
-                    int c = callsHelper(b.right()) ? asBool(level(b.left())) : 0;
-                    return l | expr(b.right(), orAll(l, bits(on(c, b.op() == Expression.BinaryOp.AND ? BT : BF), G2)));
+                    // F-0459: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
+                    boolean conj = b.op() == Expression.BinaryOp.AND;
+                    long l = expr(b.left(), states, must && conj);
+                    Arm skip = new Arm(!conj, false, false);
+                    Arm arm = armOf(b.right());
+                    java.util.function.LongUnaryOperator right = s -> expr(b.right(), s, must);
+                    return conj ? branchStates(l, level(b.left()), must, arm, skip, right, s -> s)
+                        : branchStates(l, level(b.left()), must, skip, arm, s -> s, right);
                 }
                 long s = expr(b.right(), expr(b.left(), states));
                 if (opFails(b.op().canonical(), level(b.right()))) return orAll(s, G2);
@@ -1093,18 +1367,17 @@ public final class LocktimeDomain {
             }
             if (e instanceof UnaryExpr u) return expr(u.operand(), states);
             if (e instanceof TernaryExpr t) {
-                long c = expr(t.condition(), states);
-                boolean literalArm = t.consequent() instanceof BoolLiteral || t.alternate() instanceof BoolLiteral;
-                boolean valueOnly = literalArm && !callsHelper(t.consequent()) && !callsHelper(t.alternate());
-                return branchStates(c, level(t.condition()), valueOnly, s -> expr(t.consequent(), s), s -> expr(t.alternate(), s));
+                long c = expr(t.condition(), states, must && Boolean.FALSE.equals(sourceLit(t.alternate())));
+                return branchStates(c, level(t.condition()), must, armOf(t.consequent()), armOf(t.alternate()),
+                    s -> expr(t.consequent(), s, must), s -> expr(t.alternate(), s, must));
             }
             if (e instanceof IndexAccessExpr ia) {
                 long s = expr(ia.index(), expr(ia.object(), states));
                 return isDerived(level(ia.index())) ? orAll(s, G2) : s;
             }
             if (e instanceof MemberExpr me) return expr(me.object(), states);
-            if (e instanceof IncrementExpr ie) return expr(ie.operand(), states);
-            if (e instanceof DecrementExpr de) return expr(de.operand(), states);
+            if (e instanceof IncrementExpr ie) return step(ie.operand(), states);
+            if (e instanceof DecrementExpr de) return step(de.operand(), states);
             if (e instanceof ArrayLiteralExpr al) {
                 long s = states;
                 for (Expression el : al.elements()) s = expr(el, s);
@@ -1113,31 +1386,44 @@ public final class LocktimeDomain {
             return states;
         }
 
-        /** True iff {@code e} calls a private helper anywhere. */
-        private boolean callsHelper(Expression e) {
+        /** A {@code ++} / {@code --}: a store, when its operand is a property. */
+        private long step(Expression operand, long states) {
+            long s = expr(operand, states);
+            return !(operand instanceof Identifier) && escapes(level(operand)) ? orAll(s, G2) : s;
+        }
+
+        /** F-0459: what {@code e} is as one arm of a boolean value ({@link #branchStates}). */
+        private Arm armOf(Expression e) {
+            boolean[] out = new boolean[2];
             List<Object> roots = new ArrayList<>();
             roots.add(e);
-            return containsExpr(roots, x -> x instanceof CallExpr c && privates.containsKey(helperCallName(c)));
+            containsExpr(roots, x -> {
+                if (x instanceof CallExpr c) {
+                    boolean helper = privates.containsKey(helperCallName(c));
+                    out[0] |= helper || !(c.callee() instanceof Identifier id) || !neverFails(id.name());
+                    out[1] |= helper;
+                } else if (x instanceof BinaryExpr b) {
+                    out[0] |= opMayFail(b.op().canonical(), sourceLit(b.right()));
+                } else if (x instanceof IndexAccessExpr ia) {
+                    out[0] |= !(ia.index() instanceof BigIntLiteral);
+                } else if (x instanceof IncrementExpr || x instanceof DecrementExpr) {
+                    out[0] = out[1] = true;
+                }
+                return false;
+            });
+            return new Arm(sourceLit(e) instanceof Boolean b ? b : null, out[0], out[1]);
         }
 
         private long helper(MethodNode m, int[] argLevels) {
-            Map<String, Integer> params = new HashMap<>();
-            StringBuilder key = new StringBuilder(m.name()).append('|');
-            List<ParamNode> ps = m.params();
-            for (int i = 0; i < ps.size(); i++) {
-                int lv = i < argLevels.length ? argLevels[i] : NONE;
-                if (lv != NONE) params.put(ps.get(i).name(), lv);
-                if (i > 0) key.append(',');
-                key.append(lv);
-            }
-            Long cached = helperExits.get(key.toString());
+            HelperKey k = HelperKey.of(m, argLevels);
+            Long cached = helperExits.get(k.key());
             if (cached != null) return cached;
             // Recursion is refused by the validator; a cycle contributes nothing.
             if (inProgress.contains(m.name())) return ZERO;
             inProgress.add(m.name());
-            long ex = exits(m, params);
+            long ex = exits(m, k.params(), k.key());
             inProgress.remove(m.name());
-            helperExits.put(key.toString(), ex);
+            helperExits.put(k.key(), ex);
             return ex;
         }
     }
@@ -1210,72 +1496,101 @@ public final class LocktimeDomain {
         boolean any = false;
         for (AnfMethod m : methods) if (readsIr(m.body())) any = true;
         if (!any) return;
-        IrProgram prog = new IrProgram(methods);
         for (AnfMethod m : methods) {
             if (!m.isPublic() || "constructor".equals(m.name())) continue;
-            if (unpinned(prog.exits(m, new int[0]))) {
-                throw new RuntimeException("IR validation: " + locktimeDomainMessage(m.name()));
-            }
+            // F-0459: as SourceGates.tiedProps: the walk repeats until it stops growing.
+            Set<String> tiedProps = new HashSet<>();
+            long ex;
+            int before;
+            do {
+                before = tiedProps.size();
+                ex = new IrProgram(methods, tiedProps).exits(m, new int[0]);
+            } while (tiedProps.size() != before);
+            if (unpinned(ex)) throw new RuntimeException("IR validation: " + locktimeDomainMessage(m.name()));
         }
     }
 
+    /**
+     * What an IrGates asks about the private helpers its method calls (by name
+     * and argument levels). Mirrors IrHelpers in locktime-domain.ts.
+     */
     private static final class IrProgram {
         private final Map<String, AnfMethod> privates = new HashMap<>();
         private final Map<String, Long> exitsOf = new HashMap<>();
         private final Set<String> inProgress = new HashSet<>();
-        private final Map<String, Integer> returnsOf = new HashMap<>();
-        private final Set<String> returnsInProgress = new HashSet<>();
+        private final Map<String, IrGates> gatesOf = new HashMap<>();
+        private final Set<String> returnsReached = new HashSet<>();
+        private final Map<String, Boolean> numbers = new HashMap<>();
+        private final Set<String> tiedProps;
 
-        /**
-         * A helper's RETURN level: the level of its last binding (the value the
-         * inlined call yields), given its argument levels. A cycle contributes
-         * NONE; null when the name is no private helper.
-         */
-        Integer helperReturn(String name, int[] argLevels) {
-            AnfMethod m = privates.get(name);
-            if (m == null) return null;
-            Map<String, Integer> params = new HashMap<>();
-            StringBuilder key = new StringBuilder(m.name()).append('|');
-            List<AnfParam> ps = m.params() != null ? m.params() : List.of();
-            for (int i = 0; i < ps.size(); i++) {
-                int lv = i < argLevels.length ? argLevels[i] : NONE;
-                if (lv != NONE) params.put(ps.get(i).name(), lv);
-                if (i > 0) key.append(',');
-                key.append(lv);
-            }
-            String k = key.toString();
-            Integer cached = returnsOf.get(k);
-            if (cached != null) return cached;
-            if (m.body() == null || m.body().isEmpty() || !returnsInProgress.add(k)) return NONE;
-            int lv = new IrGates(this, m, params).level(m.body().get(m.body().size() - 1).name());
-            returnsInProgress.remove(k);
-            returnsOf.put(k, lv);
-            return lv;
-        }
-
-        IrProgram(List<AnfMethod> methods) {
+        IrProgram(List<AnfMethod> methods, Set<String> tiedProps) {
+            this.tiedProps = tiedProps;
             for (AnfMethod m : methods) {
                 if (!m.isPublic() && !"constructor".equals(m.name())) privates.put(m.name(), m);
             }
         }
 
-        long exits(AnfMethod m, int[] argLevels) {
-            Map<String, Integer> params = new HashMap<>();
-            StringBuilder key = new StringBuilder(m.name()).append('|');
+        private static HelperKey keyOf(AnfMethod m, int[] argLevels) {
             List<AnfParam> ps = m.params() != null ? m.params() : List.of();
-            for (int i = 0; i < ps.size(); i++) {
-                int lv = i < argLevels.length ? argLevels[i] : NONE;
-                if (lv != NONE) params.put(ps.get(i).name(), lv);
-                if (i > 0) key.append(',');
-                key.append(lv);
+            return HelperKey.of(m.name(), ps.stream().map(AnfParam::name).toList(), argLevels);
+        }
+
+        /** The analysis of {@code m} for these argument levels; null inside a call cycle. */
+        private IrGates gates(AnfMethod m, HelperKey k) {
+            if (gatesOf.containsKey(k.key())) return gatesOf.get(k.key());
+            gatesOf.put(k.key(), null);
+            IrGates g = new IrGates(this, m, k.params());
+            gatesOf.put(k.key(), g);
+            return g;
+        }
+
+        /**
+         * A helper's RETURN level: the level of its last binding (the value the
+         * inlined call yields), given its argument levels. A cycle contributes NONE.
+         */
+        int helperReturn(String name, int[] argLevels) {
+            AnfMethod m = privates.get(name);
+            if (m == null || m.body() == null || m.body().isEmpty()) return NONE;
+            IrGates g = gates(m, keyOf(m, argLevels));
+            return g == null ? NONE : g.level(IrGates.lastName(m.body()));
+        }
+
+        /** F-0459: the helper's parameters, by position, an equality ties. */
+        Set<Integer> tied(String name, int[] argLevels) {
+            AnfMethod m = privates.get(name);
+            IrGates g = m == null ? null : gates(m, keyOf(m, argLevels));
+            return g == null ? Set.of() : g.tied;
+        }
+
+        /** F-0459: as SourceGates.reachReturn. */
+        void reachReturn(String name) {
+            AnfMethod m = privates.get(name);
+            if (m == null || !returnsReached.add(name)) return;
+            IrGates g = gates(m, keyOf(m, new int[0]));
+            if (g != null && m.body() != null && !m.body().isEmpty()) g.reach(List.of(IrGates.lastName(m.body())));
+        }
+
+        /** F-0459: IrGates.isNumber of the helper's return value. */
+        boolean returnsNumber(String name) {
+            AnfMethod m = privates.get(name);
+            if (m == null) return false;
+            if (!numbers.containsKey(name)) {
+                numbers.put(name, false); // a call cycle
+                IrGates g = gates(m, keyOf(m, new int[0]));
+                numbers.put(name, g != null && g.isNumber(IrGates.lastName(m.body()), new HashSet<>()));
             }
-            Long cached = exitsOf.get(key.toString());
+            return numbers.get(name);
+        }
+
+        long exits(AnfMethod m, int[] argLevels) {
+            HelperKey k = keyOf(m, argLevels);
+            IrGates g = gates(m, k);
+            Long cached = exitsOf.get(k.key());
             if (cached != null) return cached;
-            if (inProgress.contains(m.name())) return ZERO;
-            inProgress.add(m.name());
-            long ex = new IrGates(this, m, params).run(m.body(), ZERO);
+            if (g == null || !inProgress.add(m.name())) return ZERO;
+            long ex = g.run(m.body(), ZERO);
             inProgress.remove(m.name());
-            exitsOf.put(key.toString(), ex);
+            exitsOf.put(k.key(), ex);
             return ex;
         }
     }
@@ -1284,8 +1599,16 @@ public final class LocktimeDomain {
         private final IrProgram prog;
         /** Every binding of the method, by name (a name bound more than once keeps all its values). */
         private final Map<String, List<AnfValue>> defs = new HashMap<>();
-        private final Map<String, Integer> taint;
+        private Map<String, Integer> taint = Map.of();
+        /** The block each name is (last) bound in. */
+        private final Map<String, List<AnfBinding>> home = new HashMap<>();
+        /** F-0459: values an assert requires to be true (SourceGates.expr's {@code must}). */
+        private final Set<AnfValue> must = Collections.newSetFromMap(new IdentityHashMap<>());
+        /** F-0459: as {@link Analysis#tied}. */
+        private final Set<Integer> tied = new HashSet<>();
         private final Set<String> paramNames = new HashSet<>();
+        /** Parameters not declared boolean. */
+        private final Set<String> numberParams = new HashSet<>();
         /**
          * The {@code bin_op <} of each currentBlockHeight() image: its read is
          * no locktime read, but its assert still pins the domain on its path
@@ -1296,7 +1619,10 @@ public final class LocktimeDomain {
 
         IrGates(IrProgram prog, AnfMethod method, Map<String, Integer> params) {
             this.prog = prog;
-            if (method.params() != null) for (AnfParam p : method.params()) paramNames.add(p.name());
+            if (method.params() != null) for (AnfParam p : method.params()) {
+                paramNames.add(p.name());
+                if (!"boolean".equals(p.type())) numberParams.add(p.name());
+            }
             List<String> names = new ArrayList<>();
             List<AnfValue> vals = new ArrayList<>();
             // currentBlockHeight()'s reads: not locktime reads. By identity.
@@ -1313,6 +1639,7 @@ public final class LocktimeDomain {
                         selfPinCompares.add(block.get(i + 2).value());
                     }
                     defs.computeIfAbsent(b.name(), k -> new ArrayList<>()).add(b.value());
+                    home.put(b.name(), block);
                     names.add(b.name());
                     vals.add(b.value());
                     if (b.value() instanceof If iff) {
@@ -1323,7 +1650,9 @@ public final class LocktimeDomain {
                     }
                 }
             }
-            this.taint = solveLevels(names, vals, (v, env) -> {
+            requireAsserted(method.body());
+            Set<String> ties = new HashSet<>();
+            BindLevel<AnfValue> bindLevel = (v, env) -> {
                 String r = refOf(v);
                 if (r != null) return env.getOrDefault(r, NONE);
                 if (v instanceof Call c) {
@@ -1334,9 +1663,11 @@ public final class LocktimeDomain {
                     // A reassigned parameter is bound under its own name, and
                     // read back with load_param all the same (F-0459, X-0024).
                     int own = params.getOrDefault(lp.name(), NONE);
+                    if (ties.contains(lp.name())) own = joinLevels(List.of(own, INC | DEC));
                     Integer bound = env.get(lp.name());
                     return bound == null ? own : joinLevels(List.of(own, bound));
                 }
+                if (v instanceof LoadProp lp) return bits(prog.tiedProps.contains(lp.name()), INC | DEC);
                 if (v instanceof BinOp b) {
                     return binaryLevel(b.op(), env.getOrDefault(b.left(), NONE), env.getOrDefault(b.right(), NONE),
                         lit(b.left()), lit(b.right()));
@@ -1353,11 +1684,202 @@ public final class LocktimeDomain {
                     // carries the helper's locktime taint into the caller.
                     int[] levels = levelsIn(mc.args(), env);
                     for (int lv : levels) if (lv == BOT) return BOT;
-                    Integer lv = prog.helperReturn(mc.method(), levels);
-                    return lv != null ? lv : NONE;
+                    return prog.helperReturn(mc.method(), levels);
                 }
                 return NONE;
-            });
+            };
+            List<AnfParam> ps = method.params() != null ? method.params() : List.of();
+            while (true) {
+                this.taint = solveLevels(names, vals, bindLevel);
+                int before = prog.tiedProps.size();
+                Set<String> reached = reach(equated());
+                boolean fresh = false;
+                for (AnfParam p : ps) {
+                    String n = p.name();
+                    // A parameter's own level, its reassignments aside, as the source path solves it.
+                    if (reached.contains(n) && !ties.contains(n)
+                        && joinLevels(List.of(params.getOrDefault(n, NONE), level(n))) == NONE) {
+                        fresh |= ties.add(n);
+                    }
+                }
+                if (fresh || prog.tiedProps.size() != before) continue;
+                for (int i = 0; i < ps.size(); i++) if (reached.contains(ps.get(i).name())) tied.add(i);
+                break;
+            }
+        }
+
+        /**
+         * F-0459: marks the {@code if}s an assert of the same block requires to be
+         * true: the asserted one, and through it what each arm yields and (when the
+         * else arm is the literal {@code false}, the {@code &&} lowering) the condition.
+         */
+        private void requireAsserted(List<AnfBinding> bs) {
+            if (bs == null) return;
+            for (AnfBinding b : bs) {
+                if (b.value() instanceof Assert a) {
+                    mark(a.value(), bs);
+                } else if (b.value() instanceof If iff) {
+                    requireAsserted(iff.thenBranch());
+                    requireAsserted(iff.elseBranch());
+                } else if (b.value() instanceof Loop lp) {
+                    requireAsserted(lp.body());
+                }
+            }
+        }
+
+        private void mark(String name, List<AnfBinding> block) {
+            if (name == null || !(single(name) instanceof If iff) || home.get(name) != block) return;
+            must.add(iff);
+            if (isConstFalseArm(iff.elseBranch())) mark(iff.cond(), block);
+            mark(lastName(iff.thenBranch()), iff.thenBranch());
+            mark(lastName(iff.elseBranch()), iff.elseBranch());
+        }
+
+        /** F-0459: as SourceGates.equated: the names the method equates with a locktime-derived value. */
+        private List<String> equated() {
+            List<String> out = new ArrayList<>();
+            for (List<AnfValue> vs : defs.values()) {
+                for (AnfValue v : vs) {
+                    List<String> tests = List.of();
+                    if (v instanceof BinOp b && (b.op().equals("===") || b.op().equals("!=="))) {
+                        boolean literal = lit(b.left()) instanceof Boolean || lit(b.right()) instanceof Boolean;
+                        if (literal) {
+                            tests = List.of(b.left(), b.right());
+                        } else if (carries(level(b.left())) || carries(level(b.right()))) {
+                            out.add(b.left());
+                            out.add(b.right());
+                        }
+                    } else if (v instanceof MethodCall mc) {
+                        for (int i : prog.tied(mc.method(), levelsIn(mc.args(), taint))) {
+                            if (mc.args() != null && i < mc.args().size()) out.add(mc.args().get(i));
+                        }
+                    } else if (v instanceof Call c && "bool".equals(c.func())) {
+                        if (!c.args().isEmpty() && carries(level(c.args().get(0)))) out.add(c.args().get(0));
+                    } else if (v instanceof UpdateProp up) {
+                        if (prog.tiedProps.contains(up.name())) out.add(up.value());
+                    } else if (v instanceof If iff) {
+                        tests = List.of(iff.cond());
+                    } else if (v instanceof UnaryOp u && u.op().equals("!")) {
+                        tests = List.of(u.operand());
+                    }
+                    // A number used as a boolean (hand-written IR only) is a compare with zero.
+                    for (String n : tests) if (isNumber(n, new HashSet<>()) && carries(level(n))) out.add(n);
+                }
+            }
+            return out;
+        }
+
+        /** May this value be a number (or byte string), not a boolean? */
+        private boolean isNumber(String name, Set<String> seen) {
+            if (name == null || !seen.add(name)) return false;
+            for (AnfValue v : defs.getOrDefault(name, List.of())) {
+                String r = refOf(v);
+                boolean number = r != null ? isNumber(r, seen)
+                    : v instanceof BinOp b ? PROPAGATE.contains(b.op())
+                    : v instanceof UnaryOp u ? PROPAGATE_UNARY.contains(u.op())
+                    : v instanceof Call c ? !returnsBoolean(c.func())
+                    : v instanceof MethodCall mc ? prog.returnsNumber(mc.method())
+                    : v instanceof If iff ? isNumber(lastName(iff.thenBranch()), seen) || isNumber(lastName(iff.elseBranch()), seen)
+                    : v instanceof LoadParam lp && numberParams.contains(lp.name());
+                if (number) return true;
+            }
+            return false;
+        }
+
+        /** F-0459: as SourceGates.reach, over temps; returns the parameters. */
+        private Set<String> reach(List<String> roots) {
+            Set<String> seen = new HashSet<>();
+            Set<String> out = new HashSet<>();
+            ArrayDeque<String> work = new ArrayDeque<>(roots);
+            while (!work.isEmpty()) {
+                String n = work.pop();
+                if (!seen.add(n)) continue;
+                for (AnfValue v : defs.getOrDefault(n, List.of())) {
+                    String r = refOf(v);
+                    if (r != null) {
+                        work.push(r);
+                    } else if (v instanceof LoadParam lp) {
+                        if (paramNames.contains(lp.name())) out.add(lp.name());
+                        work.push(lp.name());
+                    } else if (v instanceof LoadProp lp) {
+                        prog.tiedProps.add(lp.name());
+                    } else if (v instanceof BinOp b) {
+                        work.push(b.left());
+                        work.push(b.right());
+                    } else if (v instanceof UnaryOp u) {
+                        work.push(u.operand());
+                    } else if (v instanceof Call c) {
+                        // The read itself is no name.
+                        if (!"extractLocktime".equals(c.func())) work.addAll(c.args());
+                    } else if (v instanceof MethodCall mc) {
+                        prog.reachReturn(mc.method());
+                        if (mc.args() != null) work.addAll(mc.args());
+                    } else if (v instanceof ArrayLiteral al) {
+                        work.addAll(al.elements());
+                    } else if (v instanceof If iff) {
+                        work.push(iff.cond());
+                        if (lastName(iff.thenBranch()) != null) work.push(lastName(iff.thenBranch()));
+                        if (lastName(iff.elseBranch()) != null) work.push(lastName(iff.elseBranch()));
+                    }
+                }
+            }
+            return out;
+        }
+
+        /** F-0459: as SourceGates.armOf. */
+        private Arm armOf(List<AnfBinding> arm, Boolean lit) {
+            boolean active = false;
+            boolean effect = false;
+            ArrayDeque<List<AnfBinding>> work = new ArrayDeque<>();
+            if (arm != null) work.add(arm);
+            while (!work.isEmpty()) {
+                for (AnfBinding b : work.poll()) {
+                    AnfValue v = b.value();
+                    if (single(b.name()) == null || paramNames.contains(b.name())) active = effect = true;
+                    if (v instanceof LoadParam || v instanceof LoadProp || v instanceof LoadConst || v instanceof UnaryOp
+                        || v instanceof ArrayLiteral) {
+                        continue;
+                    }
+                    if (v instanceof BinOp op) {
+                        active |= opMayFail(op.op(), directLit(op.right()));
+                    } else if (v instanceof Call c) {
+                        active |= !neverFails(c.func());
+                    } else if (v instanceof If iff) {
+                        if (iff.thenBranch() != null) work.add(iff.thenBranch());
+                        if (iff.elseBranch() != null) work.add(iff.elseBranch());
+                    } else if (v instanceof Assert || v instanceof CheckPreimage || v instanceof GetStateScript
+                        || v instanceof DeserializeState) {
+                        active = true;
+                    } else {
+                        active = effect = true;
+                    }
+                }
+            }
+            return new Arm(lit, active, effect);
+        }
+
+        /** The constant a temp is bound to itself (not through a local, as the source path reads a literal). */
+        private Object directLit(String name) {
+            AnfValue v = single(name);
+            return v != null && refOf(v) == null ? lit(name) : null;
+        }
+
+        /**
+         * F-0459: does storing {@code value} in property {@code prop} lose sight of
+         * the locktime? An arm that stores the property's own value back stores
+         * nothing: a store in one arm of a statement {@code if} is lowered to
+         * {@code prop = if c then value else prop}.
+         */
+        private boolean storeEscapes(String prop, String value) {
+            List<AnfValue> vs = defs.getOrDefault(value, List.of());
+            if (!vs.isEmpty() && vs.stream().allMatch(v -> v instanceof LoadProp lp && lp.name().equals(prop))) return false;
+            if (single(value) instanceof If iff && lastName(iff.thenBranch()) != null && lastName(iff.elseBranch()) != null) {
+                Boolean[] arms = valueArms(iff);
+                if (arms[0] == null && arms[1] == null) {
+                    return storeEscapes(prop, lastName(iff.thenBranch())) || storeEscapes(prop, lastName(iff.elseBranch()));
+                }
+            }
+            return escapes(level(value));
         }
 
         private static int[] levelsIn(List<String> names, Map<String, Integer> env) {
@@ -1456,9 +1978,14 @@ public final class LocktimeDomain {
                     if ("exit".equals(c.func()) && levels.length > 0) s = assertStates(s, levels[0], lit(c.args().get(0)));
                     else if (callConsumes(c.func(), levels)) s = orAll(s, G2);
                 } else if (v instanceof UpdateProp up) {
-                    if (on(level(up.value()), BT | BF)) s = orAll(s, G2);
+                    if (storeEscapes(up.name(), up.value())) s = orAll(s, G2);
                 } else if (v instanceof AddOutput ao) {
-                    for (int lv : levelsIn(ao.stateValues(), taint)) if (on(lv, BT | BF)) s = orAll(s, G2);
+                    if (escapes(level(ao.satoshis()))) s = orAll(s, G2);
+                    for (int lv : levelsIn(ao.stateValues(), taint)) if (escapes(lv)) s = orAll(s, G2);
+                } else if (v instanceof AddRawOutput ro) {
+                    if (escapes(level(ro.satoshis())) || escapes(level(ro.scriptBytes()))) s = orAll(s, G2);
+                } else if (v instanceof AddDataOutput od) {
+                    if (escapes(level(od.satoshis())) || escapes(level(od.scriptBytes()))) s = orAll(s, G2);
                 } else if (v instanceof Assert a) {
                     s = assertStates(s, level(a.value()), lit(a.value()));
                     if (assertedPin(a.value())) s = orAll(s, P);
@@ -1469,27 +1996,15 @@ public final class LocktimeDomain {
                     }
                 } else if (v instanceof If iff) {
                     Boolean[] arms = valueArms(iff);
-                    boolean valueOnly = (arms[0] != null || arms[1] != null)
-                        && !callsHelper(iff.thenBranch()) && !callsHelper(iff.elseBranch());
-                    s = branchStates(s, level(iff.cond()), valueOnly, x -> run(iff.thenBranch(), x), x -> run(iff.elseBranch(), x));
+                    s = branchStates(s, level(iff.cond()), must.contains(iff),
+                        armOf(iff.thenBranch(), arms[0]), armOf(iff.elseBranch(), arms[1]),
+                        x -> run(iff.thenBranch(), x), x -> run(iff.elseBranch(), x));
                 } else if (v instanceof Loop lp) {
                     s |= run(lp.body(), s);
                 }
             }
             return s;
         }
-    }
-
-    /** True iff a method_call sits anywhere in {@code bs}. */
-    private static boolean callsHelper(List<AnfBinding> bs) {
-        if (bs == null) return false;
-        for (AnfBinding b : bs) {
-            AnfValue v = b.value();
-            if (v instanceof MethodCall) return true;
-            if (v instanceof If i && (callsHelper(i.thenBranch()) || callsHelper(i.elseBranch()))) return true;
-            if (v instanceof Loop lp && callsHelper(lp.body())) return true;
-        }
-        return false;
     }
 
     private static boolean isConstFalseArm(List<AnfBinding> arm) {

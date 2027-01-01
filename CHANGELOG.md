@@ -46,8 +46,12 @@ keeps the script it was created with. This list is not complete.
   `within(lt, H, max)`, `max(lt, H) === lt`, `-lt <= -H`, `if (lt < H) { assert(false); }` and their variants through
   locals, helpers, ternaries, `&&` and `||` are now the same compile error in all seven compilers, from source and from
   `--ir`. `--ir` input also refuses a gate on a method parameter that was reassigned to a locktime. Where the compiler
-  cannot tell, it refuses: assert `lt < 500000000n` (or `lt >= 500000000n`) directly on the same path. Contracts that
-  still compile keep their bytes.
+  cannot tell, it refuses: assert `lt < 500000000n` (or `lt >= 500000000n`) directly on the same path. That covers
+  these shapes, which were accepted before and now need the assertion even when nothing in them is a lock: storing a
+  locktime in a property or committing it in an output; `if (lt < deadline) {...}` and `lt < deadline ? a : b`;
+  `assert(lt === w)` in a method that also gives `w` a lower bound, encodes it or stores it; an equality with an
+  encoding of a number computed from the locktime. A locktime read by slicing the raw preimage instead of
+  `extractLocktime` is still not recognised. Contracts that still compile keep their bytes.
 - **BREAKING (D27):** in a method that declares its own outputs, a state write after the path's last `addOutput` never
   reached the chain. It is now a compile error.
 - **Security, BREAKING (F-007):** `verifySP1FRI` is refused at compile time. The verifier it compiled to never checked the

@@ -998,9 +998,16 @@ is no gate. The spelling of the gate does not matter: `!(extractLocktime(p) < H)
 `within(extractLocktime(p), H, max)`, `max(extractLocktime(p), H) === extractLocktime(p)`,
 `if (extractLocktime(p) < H) { assert(false); }`, choosing a branch or storing a
 boolean by such a test, and an operation that fails for a small locktime (a
-divisor, a shift count, a length) all need the pin. When the compiler cannot
-tell whether a test relies on a large locktime, it asks for the pin. Every
-compiler refuses an unpinned path (on the `--ir` path too):
+divisor, a shift count, a length) all need the pin. So does a value the
+compiler cannot follow further: a locktime stored in a property or committed by
+`addOutput`, `addRawOutput` or `addDataOutput`. An equality ties the other side
+to the locktime: after `assert(extractLocktime(p) === w)` a lower bound on `w`
+is a gate too, anywhere in the method. When the compiler cannot tell whether a
+test relies on a large locktime, it asks for the pin. Only `extractLocktime` is
+recognised as a locktime: a contract that slices the field out of the raw
+preimage itself gets no error and must pin it by hand. Every compiler refuses an
+unpinned path (on the `--ir` path too), with the same message for all of these
+shapes:
 
 ```
 method 'm' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate

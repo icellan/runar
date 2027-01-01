@@ -149,6 +149,18 @@ module RunarCompiler
         lv.positive? && lv != DIRECT
       end
 
+      # A number or byte string that carries the locktime (a boolean carries
+      # only BOOL bits).
+      def self.carries?(lv)
+        lv.positive? && on?(lv, DIRECT | ANY)
+      end
+
+      # A value the analysis may not lose sight of: it carries the locktime, or
+      # a boolean hazard.
+      def self.escapes?(lv)
+        lv.positive? && on?(lv, DIRECT | ANY | BT | BF)
+      end
+
       # Level of a name with several bindings (or a helper with several returns).
       def self.join_levels(levels)
         return levels[0] if levels.length == 1
@@ -273,12 +285,22 @@ module RunarCompiler
         end
       end
 
-      # Builtins that carry their argument exactly (an encoding, a hash, a
-      # signature check): equality stays exact.
-      EXACT_BUILTINS = Set[
-        "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString",
+      # Hashes and signature checks: an equality on the result is an equality on
+      # the argument, whatever it encodes.
+      HASH_BUILTINS = Set[
         "sha256", "ripemd160", "hash160", "hash256", "sha256Compress", "sha256Finalize", "blake3Compress", "blake3Hash",
         "checkSig", "checkMultiSig"
+      ].freeze
+      # Builtins whose result is a boolean.
+      def self.returns_boolean?(name)
+        %w[within bool checkSig checkMultiSig checkPreimage].include?(name) || name.start_with?("verify") ||
+          name.end_with?("OnCurve")
+      end
+
+      # Encodings: exact for the read itself. An encoding of a DERIVED number is
+      # opaque: bin2num(cat(num2bin(x, 4n), toByteString('00'))) === x is x >= 0.
+      ENCODE_BUILTINS = Set[
+        "num2bin", "bin2num", "int2str", "pack", "unpack", "cat", "reverseBytes", "toByteString"
       ].freeze
 
       # Level of a builtin call.
@@ -295,25 +317,32 @@ module RunarCompiler
         opaque = args.any? { |a| on?(a, OPQ | BOOL) }
         return INC | DEC | bits(opaque, BT | BF) if name == "bool"
         return args.reduce(OPQ) { |a, l| a | num(l) } if name == "min" || name == "max"
-        return INC | DEC | bits(opaque, OPQ) if EXACT_BUILTINS.include?(name) || name.start_with?("verify")
+        return INC | DEC | bits(opaque, OPQ) if HASH_BUILTINS.include?(name) || name.start_with?("verify")
+        return INC | DEC | bits(args.any? { |a| derived?(a) }, OPQ) if ENCODE_BUILTINS.include?(name)
 
         ANY
       end
 
-      # Argument positions at which a builtin FAILS the script for a negative
-      # (or too small) value / for zero.
-      FAILS_NEGATIVE = {
-        "sqrt" => [0], "log2" => [0], "pow" => [1], "substr" => [1, 2], "left" => [1], "right" => [1],
-        "split" => [1], "num2bin" => [1], "int2str" => [1]
-      }.freeze
+      # Builtins that cannot fail the script, whatever their arguments (audited;
+      # every other one may).
+      SAFE_BUILTINS = Set[
+        "sha256", "ripemd160", "hash160", "hash256", "len", "cat", "pack", "unpack", "bin2num", "toByteString",
+        "abs", "min", "max", "within", "sign", "bool"
+      ].freeze
+      # Builtins that fail only when this argument is zero.
       FAILS_ZERO = { "safediv" => 1, "safemod" => 1, "divmod" => 1, "mulDiv" => 2, "ecModReduce" => 1 }.freeze
 
-      # Does this builtin call consume a boolean hazard, or fail for a small locktime?
+      def self.never_fails?(name)
+        SAFE_BUILTINS.include?(name) || (name.start_with?("extract") && name != "extractPrevOutputScript")
+      end
+
+      # Does this builtin call consume a boolean hazard, or may it fail for a
+      # small locktime?
       def self.call_consumes?(name, args)
         return true if args.any? { |a| on?(a, BT | BF) }
-        return true if (FAILS_NEGATIVE[name] || []).any? { |i| derived?(args[i] || NONE) }
+        return on?(args[FAILS_ZERO[name]] || NONE, OPQ) if FAILS_ZERO.key?(name)
 
-        FAILS_ZERO.key?(name) && on?(args[FAILS_ZERO[name]] || NONE, OPQ)
+        !never_fails?(name) && args.any? { |a| derived?(a) }
       end
 
       # Does this operator fail for a small locktime (zero divisor, negative shift)?
@@ -325,6 +354,19 @@ module RunarCompiler
         end
       end
 
+      # May this operator fail at all, given its right operand's literal?
+      def self.op_may_fail?(op, rl)
+        n = rl.is_a?(Integer) ? rl : nil
+        case op
+        when "/", "%" then n.nil? || n <= 0
+        when "<<", ">>" then n.nil? || n.negative?
+        else false
+        end
+      end
+
+      # Output intrinsics: what they are given leaves the analysis.
+      OUTPUTS = Set["addOutput", "addRawOutput", "addDataOutput"].freeze
+
       # States after assert(v).
       def self.assert_states(s, lv, lit)
         return or_all(s, DEAD) if lit == false
@@ -333,13 +375,28 @@ module RunarCompiler
         or_all(s, bits(on?(b, BT), G2) | bits(on?(b, PT), P2))
       end
 
-      # States through +if (c) then else alt+. Each arm is charged when the
-      # condition enters it on a large locktime (not when +value_only+: the
-      # result carries it). An arm that cannot complete asserts the other outcome.
-      def self.branch_states(s, cond, value_only, then_walk, alt_walk)
-        c = value_only ? 0 : as_bool(cond)
-        t = then_walk.call(or_all(s, bits(on?(c, BT), G2)))
-        e = alt_walk.call(or_all(s, bits(on?(c, BF), G2)))
+      # What the walk needs to know about one arm of an if / ternary / && / ||:
+      # the boolean literal it is (or nil), whether it may fail the script or has
+      # an effect, and whether it has an effect (or calls a private helper, which
+      # may).
+      Arm = Struct.new(:lit, :active, :effect)
+
+      # States through +if (c) then else alt+. An arm is charged when the
+      # condition enters it on a large locktime, unless the whole is a boolean
+      # VALUE of the condition (one arm a literal), which carries the outcome
+      # itself. Such an arm is charged all the same when it has an effect, or when
+      # the OTHER arm may fail the script: completing through this one then says
+      # something the value does not. Not when it is the literal +false+ of a
+      # value an assert requires (+must+): that path fails too. An arm that cannot
+      # complete asserts the other outcome. Mirrors branchStates in
+      # locktime-domain.ts.
+      def self.branch_states(s, cond, must, arms, then_walk, alt_walk)
+        c = as_bool(cond)
+        a0, a1 = arms
+        value = !a0.lit.nil? || !a1.lit.nil?
+        charged = ->(arm, other) { !value || arm.effect || (other.active && !(must && arm.lit == false)) }
+        t = then_walk.call(or_all(s, bits(on?(c, BT) && charged.call(a0, a1), G2)))
+        e = alt_walk.call(or_all(s, bits(on?(c, BF) && charged.call(a1, a0), G2)))
         if t.all? { |x| on?(x, DEAD) } && on?(c, PF)
           e = or_all(e, P2)
         elsif e.all? { |x| on?(x, DEAD) } && on?(c, PT)
@@ -511,7 +568,7 @@ module RunarCompiler
 
       # D26 (source path): some path through public +method+ carries an unpinned gate.
       def self.unpinned_gate?(contract, method)
-        unpinned?(SourceGates.new(contract).exits(method, {}))
+        SourceGates.new(contract).unpinned?(method)
       end
 
       # The bigint or boolean literal +e+ is, or nil.
@@ -519,16 +576,22 @@ module RunarCompiler
         e.is_a?(BigIntLiteral) || e.is_a?(BoolLiteral) ? e.value : nil
       end
 
+      # The boolean literal +e+ is, or nil.
+      def self.bool_lit(e)
+        e.is_a?(BoolLiteral) ? e.value : nil
+      end
+
       # Level of a source expression, given the levels of the names in scope.
       # +helper_return+ (name, arg_levels) is a private helper's return level
-      # (nil when +name+ is no private helper). Each operand is read once (#326).
-      def self.expr_level(e, names, helper_return = nil)
+      # (nil when +name+ is no private helper); +tied_props+ as in SourceGates. Each operand is read once (#326).
+      def self.expr_level(e, names, helper_return, tied_props)
         return NONE if e.nil?
         return DIRECT if read?(e)
 
-        of = ->(x) { expr_level(x, names, helper_return) }
+        of = ->(x) { expr_level(x, names, helper_return, tied_props) }
         case e
-        when Identifier then names[e.name] || NONE
+        when Identifier then names[e.name] || bits(tied_props.include?(e.name), INC | DEC)
+        when PropertyAccessExpr then bits(tied_props.include?(e.property), INC | DEC)
         when BinaryExpr
           binary_level(e.op, of.call(e.left), of.call(e.right), source_lit(e.left), source_lit(e.right))
         when UnaryExpr then unary_level(e.op, of.call(e.operand))
@@ -548,7 +611,7 @@ module RunarCompiler
           return BOT if levels.include?(BOT)
 
           name = helper_call_name(e)
-          lv = (helper_return.call(name, levels) if name && helper_return)
+          lv = (helper_return.call(name, levels) if name)
           # A builtin (identifier callee) derives from its arguments.
           lv = builtin_level(e.callee.name, levels, e.args.map { |a| source_lit(a) }) if lv.nil? && e.callee.is_a?(Identifier)
           lv || NONE
@@ -687,13 +750,11 @@ module RunarCompiler
         (m.body || []).map { |x| stmt.call(x) }
       end
 
-      # Taint of the method's locals and parameters, from every binding in the
-      # body (declaration or assignment, anywhere) plus one binding per
-      # parameter (F-0178: every parameter, NONE included), run on the
-      # alpha-renamed body (scoped_body). Order-blind on purpose within a name,
-      # as the ANF names every binding the same.
-      def self.collect_locktime_locals(body, params, helper_return = nil)
-        binds = params.map { |n, lv| [n, lv] }
+      # Every binding of the method's locals (declaration or assignment, anywhere
+      # in the body), on the alpha-renamed body (scoped_body). Order-blind on
+      # purpose within a name, as the ANF names every binding the same.
+      def self.local_bindings(body)
+        binds = []
         visit = lambda do |stmts|
           (stmts || []).each do |st|
             case st
@@ -723,7 +784,7 @@ module RunarCompiler
           end
         end
         incs.call(body)
-        solve_levels(binds, ->(b, env) { b.is_a?(Integer) ? b : expr_level(b, env, helper_return) })
+        binds
       end
 
       class SourceGates
@@ -736,10 +797,28 @@ module RunarCompiler
           @helper_exits = {}
           @in_progress = Set.new
           @locals = {}
-          # Helper return levels, by helper key (name + argument levels).
-          @return_levels = {}
-          @return_in_progress = Set.new
+          # Analyses, by helper key (name + argument levels); nil while in
+          # progress: [body, locals' levels, parameters by position an equality
+          # ties to a locktime-derived value].
+          @analyses = {}
+          # F-0459: properties an equality ties to a locktime-derived value, in
+          # the public method being checked or a helper it calls. Grows while that
+          # method is walked; the walk repeats until it does not.
+          @tied_props = Set.new
+          @returns_reached = Set.new
           @helper_return = method(:helper_return)
+        end
+
+        # Some path through public +method+ carries an unpinned gate.
+        def unpinned?(method)
+          loop do
+            @analyses.clear
+            @helper_exits.clear
+            @returns_reached.clear
+            before = @tied_props.length
+            ex = exits(method, {}, [:public, method.name])
+            return LocktimeDomain.unpinned?(ex) if @tied_props.length == before
+          end
         end
 
         # Level of a private helper's return value: DIRECT when every return
@@ -752,31 +831,139 @@ module RunarCompiler
 
           params, sig = LocktimeDomain.helper_params(m.params, arg_levels)
           key = [m.name, sig]
-          return @return_levels[key] if @return_levels.key?(key)
-          return NONE if @return_in_progress.include?(key)
+          a = analyse(m, params, key)
+          return NONE unless a
 
-          @return_in_progress.add(key)
-          body = LocktimeDomain.scoped_body(m, @props)
-          locals = LocktimeDomain.collect_locktime_locals(body, LocktimeDomain.seed_params(m, params), @helper_return)
-          levels = LocktimeDomain.return_expressions(body).map { |r| LocktimeDomain.expr_level(r, locals, @helper_return) }
-          @return_in_progress.delete(key)
-          lv = LocktimeDomain.join_levels(levels)
-          @return_levels[key] = lv
+          LocktimeDomain.join_levels(LocktimeDomain.return_expressions(a[0]).map { |r| level_in(r, a[1]) })
         end
 
-        def exits(method, params)
+        def exits(method, params, key)
+          a = analyse(method, params, key)
+          return FRESH unless a
+
           saved = @locals
-          body = LocktimeDomain.scoped_body(method, @props)
-          @locals = LocktimeDomain.collect_locktime_locals(body, LocktimeDomain.seed_params(method, params), @helper_return)
-          live, returned = stmts(body, FRESH)
+          @locals = a[1]
+          live, returned = stmts(a[0], FRESH)
           @locals = saved
           live | returned
         end
 
         private
 
+        def level_in(e, names)
+          LocktimeDomain.expr_level(e, names, @helper_return, @tied_props)
+        end
+
         def level(e)
-          LocktimeDomain.expr_level(e, @locals, @helper_return)
+          level_in(e, @locals)
+        end
+
+        # The expressions each parameter (none) and local is bound to.
+        def name_bindings(m, body)
+          names = (m.params || []).map { |p| [p.name, []] }.to_h
+          LocktimeDomain.local_bindings(body).each { |n, e| (names[n] ||= []) << e }
+          names
+        end
+
+        # The analysis of +m+; nil inside a call cycle (the validator refuses
+        # those). Mirrors SourceGates.analyse.
+        def analyse(m, params, key)
+          return @analyses[key] if @analyses.key?(key)
+
+          @analyses[key] = nil
+          body = LocktimeDomain.scoped_body(m, @props)
+          names = name_bindings(m, body)
+          binds = LocktimeDomain.seed_params(m, params).map { |n, lv| [n, lv] }
+          names.each { |n, es| es.each { |e| binds << [n, e] } }
+          loop do
+            locals = LocktimeDomain.solve_levels(binds, ->(b, env) { b.is_a?(Integer) ? b : level_in(b, env) })
+            before = @tied_props.length
+            reached = reach(names, equated(body, locals))
+            fresh = (m.params || []).map(&:name).select { |n| reached.include?(n) && locals[n] == NONE }
+            fresh.each { |n| binds << [n, INC | DEC] }
+            next if !fresh.empty? || @tied_props.length != before
+
+            tied = (m.params || []).each_index.select { |i| reached.include?(m.params[i].name) }
+            return @analyses[key] = [body, locals, tied]
+          end
+        end
+
+        # F-0459: what the body equates with a locktime-derived value: both sides
+        # of an === / !==, the argument of bool() (a compare with zero), what it
+        # passes to a helper that does so, and what it stores in a property so
+        # tied.
+        def equated(body, locals)
+          out = []
+          work = [body]
+          until work.empty?
+            x = work.pop
+            if x.is_a?(Array)
+              work.concat(x)
+              next
+            end
+            next unless x.is_a?(Struct)
+
+            case x
+            when BinaryExpr
+              if (x.op == "===" || x.op == "!==") && !x.left.is_a?(BoolLiteral) && !x.right.is_a?(BoolLiteral) &&
+                 [x.left, x.right].any? { |e| LocktimeDomain.carries?(level_in(e, locals)) }
+                out.push(x.left, x.right)
+              end
+            when CallExpr
+              args = x.args || []
+              h = @privates[LocktimeDomain.helper_call_name(x)]
+              if h
+                params, sig = LocktimeDomain.helper_params(h.params, args.map { |a| level_in(a, locals) })
+                a = analyse(h, params, [h.name, sig])
+                out.concat(args.each_with_index.select { |_, i| a[2].include?(i) }.map(&:first)) if a
+              elsif LocktimeDomain.call_to?(x, "bool") && args[0] && LocktimeDomain.carries?(level_in(args[0], locals))
+                out << args[0]
+              end
+            when AssignmentStmt
+              out << x.value if x.target.is_a?(PropertyAccessExpr) && @tied_props.include?(x.target.property)
+            end
+            work.concat(x.to_a)
+          end
+          out
+        end
+
+        # Every name the expressions are computed from, through locals; adds the
+        # properties to @tied_props.
+        def reach(names, roots)
+          seen = Set.new
+          work = roots.dup
+          until work.empty?
+            x = work.pop
+            case x
+            when Array then work.concat(x)
+            when Identifier
+              next unless seen.add?(x.name)
+
+              if names.key?(x.name)
+                work.concat(names[x.name])
+              elsif @props.include?(x.name)
+                @tied_props << x.name
+              end
+            when PropertyAccessExpr then @tied_props << x.property
+            when CallExpr
+              # The read itself is no name.
+              next if LocktimeDomain.read?(x)
+
+              h = @privates[LocktimeDomain.helper_call_name(x)]
+              reach_return(h) if h
+              work.concat(x.args || [])
+            when Struct then work.concat(x.to_a)
+            end
+          end
+          seen
+        end
+
+        # Ties the properties a helper's return value is computed from.
+        def reach_return(m)
+          return unless @returns_reached.add?(m.name)
+
+          body = LocktimeDomain.scoped_body(m, @props)
+          reach(name_bindings(m, body), LocktimeDomain.return_expressions(body))
         end
 
         def compare(e)
@@ -813,8 +1000,8 @@ module RunarCompiler
           case st
           when AssignmentStmt
             s = expr(st.value, expr(st.target, states))
-            # F-0459: a boolean stored in a property leaves the analysis.
-            s = LocktimeDomain.or_all(s, G2) if !st.target.is_a?(Identifier) && (level(st.value) & (BT | BF)) != 0
+            # F-0459: a value stored in a property leaves the analysis.
+            s = LocktimeDomain.or_all(s, G2) if !st.target.is_a?(Identifier) && LocktimeDomain.escapes?(level(st.value))
             [s, none]
           when ExpressionStmt then [expr(st.expr, states), none]
           when VariableDeclStmt then [expr(st.init, states), none]
@@ -827,7 +1014,8 @@ module RunarCompiler
                 live | LocktimeDomain.or_all(returned, RET)
               end
             end
-            out = LocktimeDomain.branch_states(c, level(st.condition), false, arm.call(st.then), arm.call(st.else_))
+            branch = Arm.new(nil, true, true)
+            out = LocktimeDomain.branch_states(c, level(st.condition), false, [branch, branch], arm.call(st.then), arm.call(st.else_))
             returned, live = out.partition { |x| (x & RET) != 0 }
             [live.to_set, returned.map { |x| x & ~RET }.to_set]
           when ForStmt
@@ -841,14 +1029,15 @@ module RunarCompiler
           end
         end
 
-        def expr(e, states)
+        # +must+: an assert requires +e+ to be true (F-0459).
+        def expr(e, states, must = false)
           case e
           when CallExpr
             s = states
             s = expr(e.callee, s) if e.callee && !e.callee.is_a?(Identifier)
             args = e.args || []
-            args.each { |a| s = expr(a, s) }
             is_assert = LocktimeDomain.call_to?(e, "assert")
+            args.each { |a| s = expr(a, s, is_assert) }
             if (is_assert || LocktimeDomain.call_to?(e, "exit")) && args[0]
               s = LocktimeDomain.assert_states(s, level(args[0]), LocktimeDomain.source_lit(args[0]))
               return is_assert && asserted_pin?(args[0]) ? LocktimeDomain.or_all(s, P) : s
@@ -860,6 +1049,10 @@ module RunarCompiler
             name = LocktimeDomain.helper_call_name(e)
             h = name && @privates[name]
             levels = args.map { |a| level(a) }
+            # F-0459: a value committed in an output leaves the analysis.
+            if !e.callee.is_a?(Identifier) && OUTPUTS.include?(name)
+              return levels.any? { |lv| LocktimeDomain.escapes?(lv) } ? LocktimeDomain.or_all(s, G2) : s
+            end
             return LocktimeDomain.compose(s, helper(h, levels)) if h
 
             builtin = e.callee.is_a?(Identifier) ? e.callee.name : ""
@@ -869,25 +1062,28 @@ module RunarCompiler
             # paths that skip it with the paths through it, as the ternary case
             # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
             if e.op == "&&" || e.op == "||"
-              left = expr(e.left, states)
-              # F-0459: the outcome carries the left operand's polarity, but a
-              # private helper on the right can have effects: that is a path.
-              c = calls_helper?(e.right) ? LocktimeDomain.as_bool(level(e.left)) : 0
-              hit = (c & (e.op == "&&" ? BT : BF)) != 0
-              left | expr(e.right, hit ? LocktimeDomain.or_all(left, G2) : left)
+              # F-0459: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
+              conj = e.op == "&&"
+              left = expr(e.left, states, must && conj)
+              arms = [arm_of(e.right), Arm.new(!conj, false, false)]
+              walks = [->(s) { expr(e.right, s, must) }, ->(s) { s }]
+              arms, walks = [arms, walks].map(&:reverse) unless conj
+              LocktimeDomain.branch_states(left, level(e.left), must, arms, *walks)
             else
               s = expr(e.right, expr(e.left, states))
               return LocktimeDomain.or_all(s, G2) if LocktimeDomain.op_fails?(e.op, level(e.right))
 
               compare(e) == :gate ? LocktimeDomain.or_all(s, G) : s
             end
-          when UnaryExpr, IncrementExpr, DecrementExpr then expr(e.operand, states)
+          when UnaryExpr then expr(e.operand, states)
+          when IncrementExpr, DecrementExpr
+            s = expr(e.operand, states)
+            stored = !e.operand.is_a?(Identifier) && LocktimeDomain.escapes?(level(e.operand))
+            stored ? LocktimeDomain.or_all(s, G2) : s
           when TernaryExpr
-            c = expr(e.condition, states)
-            literal_arm = e.consequent.is_a?(BoolLiteral) || e.alternate.is_a?(BoolLiteral)
-            value_only = literal_arm && !calls_helper?(e.consequent) && !calls_helper?(e.alternate)
-            LocktimeDomain.branch_states(c, level(e.condition), value_only,
-                                         ->(s) { expr(e.consequent, s) }, ->(s) { expr(e.alternate, s) })
+            c = expr(e.condition, states, must && LocktimeDomain.bool_lit(e.alternate) == false)
+            LocktimeDomain.branch_states(c, level(e.condition), must, [arm_of(e.consequent), arm_of(e.alternate)],
+                                         ->(s) { expr(e.consequent, s, must) }, ->(s) { expr(e.alternate, s, must) })
           when IndexAccessExpr
             s = expr(e.index, expr(e.object, states))
             LocktimeDomain.derived?(level(e.index)) ? LocktimeDomain.or_all(s, G2) : s
@@ -900,13 +1096,31 @@ module RunarCompiler
           end
         end
 
-        # True iff +e+ calls a private helper anywhere.
-        def calls_helper?(e)
-          return e.any? { |x| calls_helper?(x) } if e.is_a?(Array)
-          return false unless e.is_a?(Struct)
-          return true if e.is_a?(CallExpr) && @privates.key?(LocktimeDomain.helper_call_name(e))
+        # F-0459: what +e+ is as one arm of a boolean value (see branch_states).
+        def arm_of(e)
+          arm = Arm.new(LocktimeDomain.bool_lit(e), false, false)
+          work = [e]
+          until work.empty?
+            x = work.pop
+            if x.is_a?(Array)
+              work.concat(x)
+              next
+            end
+            next unless x.is_a?(Struct)
 
-          e.to_h.each_value.any? { |v| calls_helper?(v) }
+            case x
+            when CallExpr
+              if @privates.key?(LocktimeDomain.helper_call_name(x)) then arm.active = arm.effect = true
+              elsif !x.callee.is_a?(Identifier) || !LocktimeDomain.never_fails?(x.callee.name) then arm.active = true
+              end
+            when BinaryExpr
+              arm.active = true if LocktimeDomain.op_may_fail?(x.op, LocktimeDomain.source_lit(x.right))
+            when IndexAccessExpr then arm.active = true unless x.index.is_a?(BigIntLiteral)
+            when IncrementExpr, DecrementExpr then arm.active = arm.effect = true
+            end
+            work.concat(x.to_a)
+          end
+          arm
         end
 
         def helper(m, arg_levels)
@@ -918,7 +1132,7 @@ module RunarCompiler
           return FRESH if @in_progress.include?(m.name)
 
           @in_progress.add(m.name)
-          ex = exits(m, params)
+          ex = exits(m, params, key)
           @in_progress.delete(m.name)
           @helper_exits[key] = ex
         end
