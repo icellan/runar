@@ -4558,9 +4558,9 @@ impl LoweringContext {
         then_ctx.array_elements = self.array_elements.clone();
         then_ctx.array_lengths = self.array_lengths.clone();
         then_ctx.inside_branch = true;
-        // F-0130: see `drop_rebind_predecessors`. Only an `if` that declares
-        // results trims its arms down to them; every other `if` keeps its
-        // existing paths. The else-arm takes the same value in `lower_if_mid`.
+        // F-0130: see `drop_rebind_predecessors`. An `if` that declares
+        // results trims its arms down to them; the other cases are below,
+        // where `declared_arm` is set. The else-arm takes the same value in `lower_if_mid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
         then_ctx.slots_read_by_position = self.slots_read_by_position;
         then_ctx.helper_outputs = self.helper_outputs;
@@ -4577,8 +4577,10 @@ impl LoweringContext {
         // An `if` WITHOUT results nested in such an arm gets the rule too,
         // against its own parent's counts: whatever its arms leave behind
         // flows straight into the enclosing arm's trim, results of the
-        // enclosing `if` included.
-        if (!results.is_empty() || self.declared_arm.is_some()) && !terminal_assert && !self.in_inlined_helper {
+        // enclosing `if` included. So does an `if` with an else-arm (issue
+        // #280): its arms must leave the same slots, and only the arm with the
+        // loop holds the extra copy.
+        if (!results.is_empty() || !else_bindings.is_empty() || self.declared_arm.is_some()) && !terminal_assert && !self.in_inlined_helper {
             then_ctx.declared_arm = Some(std::rc::Rc::new((self.sm.name_counts(), results.to_vec())));
         }
         LowerTask::If(Box::new(IfTask {

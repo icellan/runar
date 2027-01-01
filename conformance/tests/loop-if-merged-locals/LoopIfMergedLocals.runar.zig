@@ -41,4 +41,19 @@ pub const LoopIfMergedLocals = struct {
         }
         self.addOutput(1000, na, nb, self.c);
     }
+
+    pub fn oneArm(self: *LoopIfMergedLocals, x: i64, limit: i64) void {
+        var na: i64 = 0;
+        var nb: i64 = 0;
+        if (x < limit) {
+            var i: i64 = 0;
+            while (i < 2) : (i += 1) {
+                na = na + x;
+                nb = nb + na;
+            }
+        } else {
+            runar.assert(x > 0);
+        }
+        self.addOutput(1000, na, nb, self.c);
+    }
 };

@@ -545,7 +545,7 @@ private theorem checkStatefulBinding_ifVal_congr_abstract
                 ++ results.filter (fun n => (smBranch.depth? n).isSome)
         let stThnIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := thn.map (·.name) }
         let thnLU := Lower.extendLastUsesForHelpers progMethods p0 thn (Lower.computeLastUses thn)
-        let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+        let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
         checkStatefulBindings progMethods p1 uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared =
         checkStatefulBindings progMethods p2 uc γP budget 0 thnLU innerProt constInts true arrayElems stThnIn thn stateProt inInlinedHelper armDeclared)
     (hElsEq : ∀ dC,
@@ -561,7 +561,7 @@ private theorem checkStatefulBinding_ifVal_congr_abstract
                 ++ results.filter (fun n => (smBranch.depth? n).isSome)
         let stElsIn : SCheckState := { st with sm := smBranch, tags := tBranch, localBindings := els.map (·.name) }
         let elsLU := Lower.extendLastUsesForHelpers progMethods p0 els (Lower.computeLastUses els)
-        let armDeclared := mkArmDeclared inInlinedHelper smBranch results declaredArm
+        let armDeclared := mkArmDeclared inInlinedHelper smBranch results els declaredArm
         checkStatefulBindings progMethods p1 uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared =
         checkStatefulBindings progMethods p2 uc γP budget 0 elsLU innerProt constInts true arrayElems stElsIn els stateProt inInlinedHelper armDeclared) :
     checkStatefulBinding progMethods p1 uc γP budget idx lu outerProt constInts insideBranch arrayElems st ⟨bn, .ifVal cond thn els results, loc⟩ stateProt inInlinedHelper declaredArm =
@@ -619,7 +619,6 @@ private theorem checkStatefulBinding_loop_congr_abstract
     (hMut1 : Lower.mutablePropNames p1 = Lower.mutablePropNames p0)
     (hMut2 : Lower.mutablePropNames p2 = Lower.mutablePropNames p0)
     (hIters :
-        declaredArm.isSome = false →
         γP.any (·.1 == iterVar) = false →
         let baseOuterRefs := Lower.bodyOuterRefs body iterVar
         let helperOuterRefs := Lower.bodyHelperOuterRefs progMethods p0 body iterVar
@@ -640,41 +639,38 @@ private theorem checkStatefulBinding_loop_congr_abstract
         let loopStateProt :=
           if Lower.bindingsHaveGetStateScript body then Lower.mutablePropNames p0 else []
         checkStatefulLoopIters progMethods p1 uc γP budget finalLU nonFinalLU
-          loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper =
+          loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper declaredArm =
         checkStatefulLoopIters progMethods p2 uc γP budget finalLU nonFinalLU
-          loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper) :
+          loopLocal constInts body iterVar insideBranch arrayElems st count loopStateProt inInlinedHelper declaredArm) :
     checkStatefulBinding progMethods p1 uc γP budget idx lu outerProt constInts insideBranch arrayElems st ⟨bn, .loop count body iterVar start step, loc⟩ stateProt inInlinedHelper declaredArm =
     checkStatefulBinding progMethods p2 uc γP budget idx lu outerProt constInts insideBranch arrayElems st ⟨bn, .loop count body iterVar start step, loc⟩ stateProt inInlinedHelper declaredArm := by
   conv => lhs; unfold checkStatefulBinding
   conv => rhs; unfold checkStatefulBinding
   dsimp only
-  cases hDA : declaredArm.isSome with
+  cases hAny : γP.any (·.1 == iterVar) with
   | true => simp
   | false =>
-      cases hAny : γP.any (·.1 == iterVar) with
-      | true => simp
-      | false =>
-          simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte,
-            hHOR1, hHOR2, hLU1, hLU2, hMut1, hMut2]
-          have hI := hIters hDA hAny
-          dsimp only at hI
-          cases hH : Lower.bodyHelperOuterRefs progMethods p0 body iterVar with
-          | nil =>
-              simp only [hH] at hI ⊢
-              rw [list_filter_ext_pc (Lower.bodyOuterRefs body iterVar) _
-                (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx)))
-                (fun x => by cases hL : Lower.lastUsesLookup lu x <;> simp [hL])]
-              cases hU : (Lower.bodyOuterRefs body iterVar).filter (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx))) with
-              | nil => simp only [hU] at hI ⊢; rw [hI]
-              | cons _ _ => simp only [hU] at hI ⊢; rw [hI]
-          | cons hd tl =>
-              simp only [hH] at hI ⊢
-              rw [list_filter_ext_pc (Lower.bodyOuterRefs body iterVar ++ (hd :: tl).filter (fun r => !Lower.listContains (Lower.bodyOuterRefs body iterVar) r)) _
-                (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx)))
-                (fun x => by cases hL : Lower.lastUsesLookup lu x <;> simp [hL])]
-              cases hU : (Lower.bodyOuterRefs body iterVar ++ (hd :: tl).filter (fun r => !Lower.listContains (Lower.bodyOuterRefs body iterVar) r)).filter (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx))) with
-              | nil => simp only [hU] at hI ⊢; rw [hI]
-              | cons _ _ => simp only [hU] at hI ⊢; rw [hI]
+      simp only [Bool.false_eq_true, ↓reduceIte,
+        hHOR1, hHOR2, hLU1, hLU2, hMut1, hMut2]
+      have hI := hIters hAny
+      dsimp only at hI
+      cases hH : Lower.bodyHelperOuterRefs progMethods p0 body iterVar with
+      | nil =>
+          simp only [hH] at hI ⊢
+          rw [list_filter_ext_pc (Lower.bodyOuterRefs body iterVar) _
+            (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx)))
+            (fun x => by cases hL : Lower.lastUsesLookup lu x <;> simp [hL])]
+          cases hU : (Lower.bodyOuterRefs body iterVar).filter (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx))) with
+          | nil => simp only [hU] at hI ⊢; rw [hI]
+          | cons _ _ => simp only [hU] at hI ⊢; rw [hI]
+      | cons hd tl =>
+          simp only [hH] at hI ⊢
+          rw [list_filter_ext_pc (Lower.bodyOuterRefs body iterVar ++ (hd :: tl).filter (fun r => !Lower.listContains (Lower.bodyOuterRefs body iterVar) r)) _
+            (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx)))
+            (fun x => by cases hL : Lower.lastUsesLookup lu x <;> simp [hL])]
+          cases hU : (Lower.bodyOuterRefs body iterVar ++ (hd :: tl).filter (fun r => !Lower.listContains (Lower.bodyOuterRefs body iterVar) r)).filter (fun r => Lower.listContains outerProt r || (Lower.lastUsesLookup lu r).any (fun idx' => decide (idx' > idx))) with
+          | nil => simp only [hU] at hI ⊢; rw [hI]
+          | cons _ _ => simp only [hU] at hI ⊢; rw [hI]
 
 private theorem checkStatefulBinding_methodCall_congr_abstract
     (progMethods : List ANFMethod) (p1 p2 p0 : List ANFProperty)
@@ -924,21 +920,12 @@ private theorem checkStatefulBinding_methodCall_congr_abstract
                                     simp only [↓reduceIte]
                                     exact hFinishObj (st.sm.eraseIdx dObj) (st.tags.eraseIdx dObj) (by rw [hDObj]; simp [hTObj])
 
-private theorem checkNoForeignPHBindings_dropRebinds_none
-    (progMethods : List ANFMethod) (props : List ANFProperty)
-    (budget : Nat) (lu : List (String × Nat)) (outerProt : List String)
-    (constInts : List (String × Int)) (rawSlots : List String)
-    (insideBranch : Bool) (arrayElems : List (String × List String))
-    (stateProt : List String) (inInlinedHelper : Bool) :
-    ∀ (bs : List ANFBinding) (idx : Nat) (lb : List String) (sm : StackMap),
-      checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget idx lu outerProt lb constInts sm bs rawSlots insideBranch arrayElems stateProt inInlinedHelper none true =
-      checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget idx lu outerProt lb constInts sm bs rawSlots insideBranch arrayElems stateProt inInlinedHelper none false
-  | [], _, _, _ => by unfold checkNoForeignPHVal.checkNoForeignPHBindings; rfl
-  | ⟨bn, bv, loc⟩ :: rest, idx, lb, sm => by
-      unfold checkNoForeignPHVal.checkNoForeignPHBindings
-      simp only [Lower.dropRebindPredecessors, ↓reduceIte, Bool.false_eq_true]
-      congr 1
-      exact checkNoForeignPHBindings_dropRebinds_none progMethods props budget lu outerProt constInts rawSlots insideBranch arrayElems stateProt inInlinedHelper rest (idx + 1) _ _
+private theorem rebindDropS_next (dropRebinds : Bool) (declaredArm : Option Lower.DeclaredArm)
+    (bn : String) (st : SCheckState) :
+    (if dropRebinds then (Lower.dropRebindPredecessors declaredArm bn st.sm).2 else st.sm) =
+      (rebindDropS dropRebinds declaredArm bn st).sm ∧
+    st.localBindings = (rebindDropS dropRebinds declaredArm bn st).localBindings := by
+  cases dropRebinds <;> exact ⟨rfl, rfl⟩
 
 private theorem removeAtDepth_eq_eraseIdx : ∀ (sm : StackMap) (n : Nat),
     Lower.StackMap.removeAtDepth sm n = sm.eraseIdx n
@@ -1179,11 +1166,11 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
       refine nat_strong_ind fun sz ihV v hSz uc γP idx lu outerProt constInts insideBranch arrayElems st bn loc stateProt inInlinedHelper declaredArm hSp hC => ?_
       -- Helper: `checkStatefulBindings` congruence for any `bs` with `sizeOf bs < sz`.
       have hBs : ∀ bsSz, bsSz < sz → ∀ bs : List ANFBinding, sizeOf bs ≤ bsSz →
-          ∀ uc' γP' idx' lu' prot' ci' inB' ae' st' sp' inH' dA',
-            checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget idx' lu' prot' st'.localBindings ci' st'.sm bs [] inB' ae' sp' inH' dA' false = true →
-            checkStatefulBindings progMethods p1 uc' γP' budget idx' lu' prot' ci' inB' ae' st' bs sp' inH' dA' =
-            checkStatefulBindings progMethods p2 uc' γP' budget idx' lu' prot' ci' inB' ae' st' bs sp' inH' dA' := by
-        refine nat_strong_ind fun bsSz ihBs hBsLt bs hSzBs uc' γP' idx' lu' prot' ci' inB' ae' st' sp' inH' dA' hBC => ?_
+          ∀ uc' γP' idx' lu' prot' ci' inB' ae' st' sp' inH' dA' dr',
+            checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget idx' lu' prot' st'.localBindings ci' st'.sm bs [] inB' ae' sp' inH' dA' dr' = true →
+            checkStatefulBindings progMethods p1 uc' γP' budget idx' lu' prot' ci' inB' ae' st' bs sp' inH' dA' dr' =
+            checkStatefulBindings progMethods p2 uc' γP' budget idx' lu' prot' ci' inB' ae' st' bs sp' inH' dA' dr' := by
+        refine nat_strong_ind fun bsSz ihBs hBsLt bs hSzBs uc' γP' idx' lu' prot' ci' inB' ae' st' sp' inH' dA' dr' hBC => ?_
         cases bs with
         | nil => rw [checkStatefulBindings.eq_1, checkStatefulBindings.eq_1]
         | cons b rest =>
@@ -1203,9 +1190,9 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                 (if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ sp' else [])
                 inH' dA' with
             | none => rfl
-            | some st1 =>
+            | some st0 =>
                 dsimp only
-                have hSmCan := lowerStateful_sm_struct_binding progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc' γP' budget idx' lu' prot' ci' inB' ae' st' st1
+                have hSmCan := lowerStateful_sm_struct_binding progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc' γP' budget idx' lu' prot' ci' inB' ae' st' st0
                   ⟨bn', bv', loc'⟩ (stateProt := if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ sp' else [])
                   inH' dA' (fun h => by dsimp only [ANFBinding.value] at h; simp [h]) hCan
                 have hLowEq := (lowerBindingsP_bindReadonlyCtor_eq_subst progMethods props (canonicalCtorArgs props) budget).1
@@ -1215,13 +1202,17 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                 dsimp only at hSmCan hLowEq
                 have hSm0 : (Lower.lowerValueP progMethods props budget idx' lu' prot' st'.localBindings ci' st'.sm bn' bv' [] inB' ae'
                     (if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ sp' else [])
-                    inH' dA').2.1 = st1.sm := by
+                    inH' dA').2.1 = st0.sm := by
                   rw [← congrArg Prod.fst hLowEq.2]; exact hSmCan.1
                 have hLb0 : (Lower.lowerValueP progMethods props budget idx' lu' prot' st'.localBindings ci' st'.sm bn' bv' [] inB' ae'
                     (if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ sp' else [])
-                    inH' dA').2.2 = st1.localBindings := by
+                    inH' dA').2.2 = st0.localBindings := by
                   rw [← congrArg Prod.snd hLowEq.2]; exact hSmCan.2.1
                 rw [hSm0, hLb0] at hBC
+                have hNext := rebindDropS_next dr' dA' bn' st0
+                rw [hNext.1, hNext.2] at hBC
+                dsimp only [ANFBinding.name]
+                generalize rebindDropS dr' dA' bn' st0 = st1 at hBC ⊢
                 cases rest with
                 | nil => rw [checkStatefulBindings.eq_1, checkStatefulBindings.eq_1]
                 | cons b2 rest' =>
@@ -1229,9 +1220,9 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                       have h1 : sizeOf (ANFBinding.mk bn' bv' loc' :: b2 :: rest') = 1 + sizeOf (ANFBinding.mk bn' bv' loc') + sizeOf (b2 :: rest') := List.cons.sizeOf_spec _ _
                       omega
                     have hFallback :
-                        checkStatefulBindings progMethods (bindReadonlyCtorProps props ctorArgs) uc' γP' budget (idx' + 1) lu' prot' ci' inB' ae' st1 (b2 :: rest') sp' inH' dA' =
-                        checkStatefulBindings progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc' γP' budget (idx' + 1) lu' prot' ci' inB' ae' st1 (b2 :: rest') sp' inH' dA' :=
-                      ihBs (sizeOf (b2 :: rest')) hRestSz (by omega) (b2 :: rest') (Nat.le_refl _) uc' γP' (idx' + 1) lu' prot' ci' inB' ae' st1 sp' inH' dA' hBC.2
+                        checkStatefulBindings progMethods (bindReadonlyCtorProps props ctorArgs) uc' γP' budget (idx' + 1) lu' prot' ci' inB' ae' st1 (b2 :: rest') sp' inH' dA' dr' =
+                        checkStatefulBindings progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc' γP' budget (idx' + 1) lu' prot' ci' inB' ae' st1 (b2 :: rest') sp' inH' dA' dr' :=
+                      ihBs (sizeOf (b2 :: rest')) hRestSz (by omega) (b2 :: rest') (Nat.le_refl _) uc' γP' (idx' + 1) lu' prot' ci' inB' ae' _ sp' inH' dA' dr' hBC.2
                     cases bv' with
                     | loadConst c =>
                         cases c with
@@ -1250,10 +1241,10 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                                     have hIndep := lowerValueP_nonCF_indep_stateful progMethods props budget (idx' + 1) lu' prot'
                                       st1.localBindings ci' st1.sm mBn (.call mFunc mArgs) [] inB' ae' [] inH' dA' trivial
                                     dsimp only at hSmMk
-                                    rw [hIndep, hSmMk.1, hSmMk.2.1] at hBC2
+                                    rw [hIndep, hSmMk.1, hSmMk.2.1, (rebindDropS_next dr' dA' mBn st2).1, (rebindDropS_next dr' dA' mBn st2).2] at hBC2
                                     have hRest'Sz : sizeOf rest' < bsSz := by
                                       simp only [List.cons.sizeOf_spec] at hSzBs; omega
-                                    exact ihBs (sizeOf rest') hRest'Sz (by omega) rest' (Nat.le_refl _) uc' γP' (idx' + 2) lu' prot' ci' inB' ae' st2 sp' inH' dA' hBC2.2
+                                    exact ihBs (sizeOf rest') hRest'Sz (by omega) rest' (Nat.le_refl _) uc' γP' (idx' + 2) lu' prot' ci' inB' ae' _ sp' inH' dA' dr' hBC2.2
                             | _ => exact hFallback
                         | _ => exact hFallback
                     | _ => exact hFallback
@@ -1280,7 +1271,7 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               { st with sm := (Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1,
                         tags := (bringToTopSTags st.tags dC (!Lower.listContains outerProt cond && Lower.isLastUse lu cond idx)).drop 1,
                         localBindings := thn.map (·.name) }
-              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm)
+              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm)
             have hNoGss : Lower.valueHasGetStateScript (.ifVal cond thn els results) = false ∨ Lower.valueHasGetStateScript (.ifVal cond thn els results) = true := by
               cases Lower.valueHasGetStateScript (.ifVal cond thn els results) <;> simp
             have hCThn : checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget 0
@@ -1289,7 +1280,7 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                  else Lower.computeBranchProtected ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) lu idx outerProt
                       ++ results.filter (fun n => (((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1).depth? n).isSome))
                 (thn.map (·.name)) constInts ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) thn [] true arrayElems stateProt inInlinedHelper
-                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm) false = true := by
+                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm) false = true := by
               dsimp only [mkArmDeclared]
               cases results with
               | nil =>
@@ -1303,17 +1294,17 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               | cons r0 rs =>
                   cases hInH : inInlinedHelper with
                   | false =>
-                      simp only [hInH, Bool.false_eq_true, ↓reduceIte] at hC' ⊢
+                      simp only [hInH] at hC' ⊢
                       exact hC'.1
                   | true =>
                       cases declaredArm with
                       | none =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.1
                       | some da =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.1
-            exact hB hCThn
+            exact hB false hCThn
           · intro dC hD hTy hTag
             simp only [Bool.and_eq_true] at hC'
             have hElsSz : sizeOf els < sz := by simp [ANFValue.ifVal.sizeOf_spec] at hSz; omega
@@ -1326,14 +1317,14 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               { st with sm := (Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1,
                         tags := (bringToTopSTags st.tags dC (!Lower.listContains outerProt cond && Lower.isLastUse lu cond idx)).drop 1,
                         localBindings := els.map (·.name) }
-              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm)
+              stateProt inInlinedHelper (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm)
             have hCEls : checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget 0
                 (Lower.extendLastUsesForHelpers progMethods props els (Lower.computeLastUses els))
                 (if results.isEmpty then Lower.computeBranchProtected ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) lu idx outerProt
                  else Lower.computeBranchProtected ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) lu idx outerProt
                       ++ results.filter (fun n => (((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1).depth? n).isSome))
                 (els.map (·.name)) constInts ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) els [] true arrayElems stateProt inInlinedHelper
-                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results declaredArm) false = true := by
+                (mkArmDeclared inInlinedHelper ((Lower.loadRefLive st.sm cond idx lu outerProt).2.popN 1) results els declaredArm) false = true := by
               dsimp only [mkArmDeclared]
               cases results with
               | nil =>
@@ -1347,17 +1338,17 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               | cons r0 rs =>
                   cases hInH : inInlinedHelper with
                   | false =>
-                      simp only [hInH, Bool.false_eq_true, ↓reduceIte] at hC' ⊢
+                      simp only [hInH] at hC' ⊢
                       exact hC'.2
                   | true =>
                       cases declaredArm with
                       | none =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.2
                       | some da =>
-                          simp only [hInH, ↓reduceIte] at hC' ⊢
+                          simp only [hInH] at hC' ⊢
                           exact hC'.2
-            exact hB hCEls
+            exact hB false hCEls
       | loop count body iterVar start step =>
           have hC' := hC
           unfold checkNoForeignPHVal at hC'
@@ -1368,17 +1359,17 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
             (bindReadonlyCtorProps_extendLastUses progMethods props (canonicalCtorArgs props) body _)
             (bindReadonlyCtorProps_mutablePropNames props ctorArgs)
             (bindReadonlyCtorProps_mutablePropNames props (canonicalCtorArgs props))
-          intro hDA hAny
+          intro hAny
           have hBodySz : sizeOf body < sz := by simp [ANFValue.loop.sizeOf_spec] at hSz; omega
           -- Bridge `checkNoForeignPHVal.checkNoForeignPHLoop` → `checkStatefulLoopIters` by induction on `rem`.
           have hLoop : ∀ (rem : Nat) (stCur : SCheckState) (finalLU nonFinalLU : List (String × Nat))
               (loopLocal loopStateProt : List String),
               checkNoForeignPHVal.checkNoForeignPHLoop progMethods props budget finalLU nonFinalLU
-                loopLocal constInts body iterVar count stCur.sm rem [] insideBranch arrayElems start step loopStateProt inInlinedHelper none = true →
+                loopLocal constInts body iterVar count stCur.sm rem [] insideBranch arrayElems start step loopStateProt inInlinedHelper declaredArm = true →
               checkStatefulLoopIters progMethods p1 uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar insideBranch arrayElems stCur rem loopStateProt inInlinedHelper =
+                loopLocal constInts body iterVar insideBranch arrayElems stCur rem loopStateProt inInlinedHelper declaredArm =
               checkStatefulLoopIters progMethods p2 uc γP budget finalLU nonFinalLU
-                loopLocal constInts body iterVar insideBranch arrayElems stCur rem loopStateProt inInlinedHelper := by
+                loopLocal constInts body iterVar insideBranch arrayElems stCur rem loopStateProt inInlinedHelper declaredArm := by
             intro rem
             induction rem with
             | zero => intro _ _ _ _ _ _; rw [checkStatefulLoopIters.eq_1, checkStatefulLoopIters.eq_1]
@@ -1394,32 +1385,20 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                     tags := .param :: maskParamTags stCur.sm stCur.tags iterVar
                     γB := stCur.γB.filter (fun p => p.1 != iterVar)
                     localBindings := loopLocal }
-                have hCL1 : checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget 0 luIter [] loopLocal constInts (stCur.sm.push iterVar) body [] insideBranch arrayElems loopStateProt inInlinedHelper none false = true := by
-                  rw [← checkNoForeignPHBindings_dropRebinds_none]; exact hCL.1
                 have hBodyEq := hBs (sizeOf body) hBodySz body (Nat.le_refl _) uc ((iterVar, .tInt) :: γP)
-                  0 luIter [] constInts insideBranch arrayElems stIter loopStateProt inInlinedHelper none hCL1
+                  0 luIter [] constInts insideBranch arrayElems stIter loopStateProt inInlinedHelper declaredArm true hCL.1
                 rw [hBodyEq]
                 cases hAfter : checkStatefulBindings progMethods p2 uc ((iterVar, .tInt) :: γP) budget 0 luIter [] constInts
-                    insideBranch arrayElems stIter body loopStateProt inInlinedHelper none with
+                    insideBranch arrayElems stIter body loopStateProt inInlinedHelper declaredArm true with
                 | none => rfl
                 | some stAfter =>
                     have hSmAfter := lowerStateful_sm_struct_bindings progMethods p2 uc ((iterVar, .tInt) :: γP) budget
-                      0 luIter [] constInts insideBranch arrayElems stIter stAfter body loopStateProt inInlinedHelper none hAfter
+                      0 luIter [] constInts insideBranch arrayElems stIter stAfter body loopStateProt inInlinedHelper declaredArm true hAfter
                     have hLowAfter := (lowerBindingsP_bindReadonlyCtor_eq_subst progMethods props (canonicalCtorArgs props) budget).2
-                      0 luIter [] loopLocal constInts (stCur.sm.push iterVar) body [] insideBranch arrayElems loopStateProt inInlinedHelper none false hCL1
-                    have hDropNone : ∀ (xs : List ANFBinding) (i : Nat) (lb : List String) (s : StackMap),
-                        (Lower.lowerBindingsP progMethods props budget i luIter [] lb constInts s xs [] insideBranch arrayElems loopStateProt inInlinedHelper none true).2 =
-                        (Lower.lowerBindingsP progMethods props budget i luIter [] lb constInts s xs [] insideBranch arrayElems loopStateProt inInlinedHelper none false).2 := by
-                      intro xs; induction xs with
-                      | nil => intro _ _ _; unfold Lower.lowerBindingsP; rfl
-                      | cons x xr ihX =>
-                          intro i lb s; rcases x with ⟨xn, xv, xl⟩
-                          unfold Lower.lowerBindingsP
-                          simp only [Lower.dropRebindPredecessors, ↓reduceIte, Bool.false_eq_true]
-                          exact ihX (i + 1) _ _
+                      0 luIter [] loopLocal constInts (stCur.sm.push iterVar) body [] insideBranch arrayElems loopStateProt inInlinedHelper declaredArm true hCL.1
                     dsimp only at hSmAfter hLowAfter
-                    have hSm0 : (Lower.lowerBindingsP progMethods props budget 0 luIter [] loopLocal constInts (stCur.sm.push iterVar) body [] insideBranch arrayElems loopStateProt inInlinedHelper none true).2 = stAfter.sm := by
-                      rw [hDropNone, ← hLowAfter.2]; exact hSmAfter.1
+                    have hSm0 : (Lower.lowerBindingsP progMethods props budget 0 luIter [] loopLocal constInts (stCur.sm.push iterVar) body [] insideBranch arrayElems loopStateProt inInlinedHelper declaredArm true).2 = stAfter.sm := by
+                      rw [← hLowAfter.2]; exact hSmAfter.1
                     rw [hSm0] at hCL
                     dsimp only
                     apply ihRem
@@ -1432,8 +1411,6 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                         cases hDI : stAfter.sm.depth? iterVar with
                         | none => simp only [hDI] at hCL2 ⊢; exact hCL2
                         | some dI => simp only [hDI] at hCL2 ⊢; exact hCL2
-          have hDAEq : declaredArm = none := by cases declaredArm <;> simp at hDA ⊢
-          subst hDAEq
           have hC'' := hC'
           cases hH : Lower.bodyHelperOuterRefs progMethods props body iterVar with
           | nil =>
@@ -1648,11 +1625,11 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
             uc γP budget idx lu outerProt constInts insideBranch arrayElems st bn _ loc stateProt inInlinedHelper declaredArm trivial
     -- Top-level `bs` induction for fixed `budget` (identical to `hBs`, unbounded `sizeOf bs`).
     have hBsTop : ∀ bsSz, ∀ bs : List ANFBinding, sizeOf bs ≤ bsSz →
-        ∀ uc γP idx lu outerProt constInts insideBranch arrayElems st stateProt inInlinedHelper declaredArm,
-          checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget idx lu outerProt st.localBindings constInts st.sm bs [] insideBranch arrayElems stateProt inInlinedHelper declaredArm false = true →
-          checkStatefulBindings progMethods p1 uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm =
-          checkStatefulBindings progMethods p2 uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm := by
-      refine nat_strong_ind fun bsSz ihBs bs hSzBs uc γP idx lu outerProt constInts insideBranch arrayElems st stateProt inInlinedHelper declaredArm hBC => ?_
+        ∀ uc γP idx lu outerProt constInts insideBranch arrayElems st stateProt inInlinedHelper declaredArm dropRebinds,
+          checkNoForeignPHVal.checkNoForeignPHBindings progMethods props budget idx lu outerProt st.localBindings constInts st.sm bs [] insideBranch arrayElems stateProt inInlinedHelper declaredArm dropRebinds = true →
+          checkStatefulBindings progMethods p1 uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm dropRebinds =
+          checkStatefulBindings progMethods p2 uc γP budget idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm dropRebinds := by
+      refine nat_strong_ind fun bsSz ihBs bs hSzBs uc γP idx lu outerProt constInts insideBranch arrayElems st stateProt inInlinedHelper declaredArm dropRebinds hBC => ?_
       cases bs with
       | nil => rw [checkStatefulBindings.eq_1, checkStatefulBindings.eq_1]
       | cons b rest =>
@@ -1671,9 +1648,9 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               (if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
               inInlinedHelper declaredArm with
           | none => rfl
-          | some st1 =>
+          | some st0 =>
               dsimp only
-              have hSmCan := lowerStateful_sm_struct_binding progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc γP budget idx lu outerProt constInts insideBranch arrayElems st st1
+              have hSmCan := lowerStateful_sm_struct_binding progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc γP budget idx lu outerProt constInts insideBranch arrayElems st st0
                 ⟨bn', bv', loc'⟩ (stateProt := if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
                 inInlinedHelper declaredArm (fun h => by dsimp only [ANFBinding.value] at h; simp [h]) hCan
               have hLowEq := (lowerBindingsP_bindReadonlyCtor_eq_subst progMethods props (canonicalCtorArgs props) budget).1
@@ -1683,13 +1660,17 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
               dsimp only at hSmCan hLowEq
               have hSm0 : (Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings constInts st.sm bn' bv' [] insideBranch arrayElems
                   (if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
-                  inInlinedHelper declaredArm).2.1 = st1.sm := by
+                  inInlinedHelper declaredArm).2.1 = st0.sm := by
                 rw [← congrArg Prod.fst hLowEq.2]; exact hSmCan.1
               have hLb0 : (Lower.lowerValueP progMethods props budget idx lu outerProt st.localBindings constInts st.sm bn' bv' [] insideBranch arrayElems
                   (if Lower.valueHasGetStateScript bv' then Lower.stateReadsInBindings progMethods props progMethods.length rest ++ stateProt else [])
-                  inInlinedHelper declaredArm).2.2 = st1.localBindings := by
+                  inInlinedHelper declaredArm).2.2 = st0.localBindings := by
                 rw [← congrArg Prod.snd hLowEq.2]; exact hSmCan.2.1
               rw [hSm0, hLb0] at hBC
+              have hNext := rebindDropS_next dropRebinds declaredArm bn' st0
+              rw [hNext.1, hNext.2] at hBC
+              dsimp only [ANFBinding.name]
+              generalize rebindDropS dropRebinds declaredArm bn' st0 = st1 at hBC ⊢
               cases rest with
               | nil => rw [checkStatefulBindings.eq_1, checkStatefulBindings.eq_1]
               | cons b2 rest' =>
@@ -1697,9 +1678,9 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                     have h1 : sizeOf (ANFBinding.mk bn' bv' loc' :: b2 :: rest') = 1 + sizeOf (ANFBinding.mk bn' bv' loc') + sizeOf (b2 :: rest') := List.cons.sizeOf_spec _ _
                     omega
                   have hFallback :
-                      checkStatefulBindings progMethods (bindReadonlyCtorProps props ctorArgs) uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st1 (b2 :: rest') stateProt inInlinedHelper declaredArm =
-                      checkStatefulBindings progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st1 (b2 :: rest') stateProt inInlinedHelper declaredArm :=
-                    ihBs (sizeOf (b2 :: rest')) hRestSz (b2 :: rest') (Nat.le_refl _) uc γP (idx + 1) lu outerProt constInts insideBranch arrayElems st1 stateProt inInlinedHelper declaredArm hBC.2
+                      checkStatefulBindings progMethods (bindReadonlyCtorProps props ctorArgs) uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st1 (b2 :: rest') stateProt inInlinedHelper declaredArm dropRebinds =
+                      checkStatefulBindings progMethods (bindReadonlyCtorProps props (canonicalCtorArgs props)) uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st1 (b2 :: rest') stateProt inInlinedHelper declaredArm dropRebinds :=
+                    ihBs (sizeOf (b2 :: rest')) hRestSz (b2 :: rest') (Nat.le_refl _) uc γP (idx + 1) lu outerProt constInts insideBranch arrayElems _ stateProt inInlinedHelper declaredArm dropRebinds hBC.2
                   cases bv' with
                   | loadConst c =>
                       cases c with
@@ -1718,10 +1699,10 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
                                   have hIndep := lowerValueP_nonCF_indep_stateful progMethods props budget (idx + 1) lu outerProt
                                     st1.localBindings constInts st1.sm mBn (.call mFunc mArgs) [] insideBranch arrayElems [] inInlinedHelper declaredArm trivial
                                   dsimp only at hSmMk
-                                  rw [hIndep, hSmMk.1, hSmMk.2.1] at hBC2
+                                  rw [hIndep, hSmMk.1, hSmMk.2.1, (rebindDropS_next dropRebinds declaredArm mBn st2).1, (rebindDropS_next dropRebinds declaredArm mBn st2).2] at hBC2
                                   have hRest'Sz : sizeOf rest' < bsSz := by
                                     simp only [List.cons.sizeOf_spec] at hSzBs; omega
-                                  exact ihBs (sizeOf rest') hRest'Sz rest' (Nat.le_refl _) uc γP (idx + 2) lu outerProt constInts insideBranch arrayElems st2 stateProt inInlinedHelper declaredArm hBC2.2
+                                  exact ihBs (sizeOf rest') hRest'Sz rest' (Nat.le_refl _) uc γP (idx + 2) lu outerProt constInts insideBranch arrayElems _ stateProt inInlinedHelper declaredArm dropRebinds hBC2.2
                           | _ => exact hFallback
                       | _ => exact hFallback
                   | _ => exact hFallback
@@ -1729,7 +1710,7 @@ theorem checkStatefulBindings_congr_bindReadonlyCtor
             rcases b with ⟨bn, bv, bl⟩
             exact hVal (sizeOf bv) bv (Nat.le_refl _) uc γP idx lu outerProt constInts insideBranch arrayElems st bn bl stateProt inInlinedHelper declaredArm hSp hC,
            fun uc γP idx lu outerProt constInts insideBranch arrayElems st bs stateProt inInlinedHelper declaredArm hBC =>
-            hBsTop (sizeOf bs) bs (Nat.le_refl _) uc γP idx lu outerProt constInts insideBranch arrayElems st stateProt inInlinedHelper declaredArm hBC⟩
+            hBsTop (sizeOf bs) bs (Nat.le_refl _) uc γP idx lu outerProt constInts insideBranch arrayElems st stateProt inInlinedHelper declaredArm false hBC⟩
   intro budget
   exact nat_strong_ind
     (P := fun b =>
@@ -2596,7 +2577,7 @@ theorem checkParametricStatefulMethodLowSFuel_sound
                                                                                                                           have ⟨_, preBsS', hPreS', hSimPre⟩ :=
                                                                                                                             sim_statefulBindings p.methods pBound usesCode codePart Γ0
                                                                                                                               hNodupBound Lower.defaultInlineBudget 0 lu [] bodyConstInts
-                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] false none hInv0 hPreNone0 hPreChk
+                                                                                                                              false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs [] false none false hInv0 hPreNone0 hPreChk
                                                                                                                           have hPreSEq : preBsS' = substitutePlaceholdersTree normArgs preBsS0 :=
                                                                                                                             Option.some.inj (hPreS'.symm.trans hPreSBound)
                                                                                                                           rw [hPreSEq] at hSimPre
@@ -2670,7 +2651,7 @@ theorem checkParametricStatefulMethodLowSFuel_sound
                                                                                                                               have ⟨_, postBsS', hPostS', hSimPost⟩ :=
                                                                                                                                 sim_statefulBindings p.methods pBound usesCode codePart Γ0
                                                                                                                                   hNodupBound Lower.defaultInlineBudget idxPost lu [] bodyConstInts
-                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] false none hInv2 hPreNone2 hPostChk
+                                                                                                                                  false bodyArrayElems st2 st3 anf2 stk2 sp.postBs [] false none false hInv2 hPreNone2 hPostChk
                                                                                                                               have hPostSEq : postBsS' = substitutePlaceholdersTree normArgs postBsS0 :=
                                                                                                                                 Option.some.inj (hPostS'.symm.trans hPostSBound)
                                                                                                                               rw [hPostSEq] at hSimPost

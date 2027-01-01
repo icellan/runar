@@ -40,4 +40,18 @@ contract LoopIfMergedLocals is StatefulSmartContract {
         }
         this.addOutput(1000, na, nb, this.c);
     }
+
+    function oneArm(bigint x, bigint limit) public {
+        bigint na = 0;
+        bigint nb = 0;
+        if (x < limit) {
+            for (bigint i = 0; i < 2; i++) {
+                na = na + x;
+                nb = nb + na;
+            }
+        } else {
+            require(x > 0);
+        }
+        this.addOutput(1000, na, nb, this.c);
+    }
 }

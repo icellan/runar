@@ -37,4 +37,20 @@ module LoopIfMergedLocals {
         };
         contract.addOutput(1000, na, nb, contract.c);
     }
+
+    public fun oneArm(contract: &mut LoopIfMergedLocals, x: bigint, limit: bigint) {
+        let na: bigint = 0;
+        let nb: bigint = 0;
+        if (x < limit) {
+            let i: bigint = 0;
+            while (i < 2) {
+                na = na + x;
+                nb = nb + na;
+                i = i + 1;
+            };
+        } else {
+            assert!(x > 0, 0);
+        };
+        contract.addOutput(1000, na, nb, contract.c);
+    }
 }

@@ -284,12 +284,12 @@
         {
           "kind": "conformance-fixture",
           "path": "conformance/tests/loop-if-merged-locals",
-          "note": "Cross-tier Stack-IR + hex goldens for the shape: `guarded` (K=2 merged locals in an `if` without an `else` inside a bounded loop) and `afterIf` (the K=1 arity read after the `if`, which did not compile before). All 7 compilers emit byte-identical output from all 9 source formats, in both fold modes."
+          "note": "Cross-tier Stack-IR + hex goldens for the shape: `guarded` (K=2 merged locals in an `if` without an `else` inside a bounded loop) `afterIf` (the K=1 arity read after the `if`, which did not compile before), and `oneArm` (the loop in one arm of an `if`/`else` that declares no results, refused before issue #280). All 7 compilers emit byte-identical output from all 9 source formats, in both fold modes."
         },
         {
           "kind": "real-crypto-witness",
           "path": "conformance/witnesses/real-crypto/loop-if-merged-locals.json",
-          "note": "The independent state pin, which is the only thing that can see this defect class: a verdict-only oracle ACCEPTS the pre-fix script. Five accepts on real secp256k1 + a real BIP-143 continuation preimage, each pinning expectedState for every property - guarded at limit 2/1/0 (14/21/9, 7/7/9, 0/0/9) and afterIf at limit 2/1 (10/15/9, 5/10/9) - plus a tampered-continuation reject. All values hand-derived from the source before the script existed. The limit=0 case is the one the pre-fix else arm filled with EMPTY pushes instead of preserving 0/0."
+          "note": "The independent state pin, which is the only thing that can see this defect class: a verdict-only oracle ACCEPTS the pre-fix script. Seven accepts on real secp256k1 + a real BIP-143 continuation preimage, each pinning expectedState for every property - guarded at limit 2/1/0 (14/21/9, 7/7/9, 0/0/9) afterIf at limit 2/1 (10/15/9, 5/10/9), and oneArm in both arms (14/21/9, 0/0/9) - plus a failed-assert reject and two tampered-continuation rejects. All values hand-derived from the source before the script existed. The limit=0 case is the one the pre-fix else arm filled with EMPTY pushes instead of preserving 0/0."
         
         }
       ]

@@ -3830,10 +3830,12 @@ module RunarCompiler::Codegen
       # trims its arms down to them, so its arms get the rule. An +if+ WITHOUT
       # results nested in such an arm gets it too, against its own parent's
       # counts: whatever its arms leave behind flows straight into the
-      # enclosing arm's trim, results of the enclosing +if+ included. Every
-      # other +if+ keeps its existing paths.
+      # enclosing arm's trim, results of the enclosing +if+ included. So does
+      # an +if+ with an else-arm (issue #280): its arms must leave the same
+      # slots, and only the arm with the loop holds the extra copy. Every other
+      # +if+ keeps its existing paths.
       declared_arm =
-        if (!results.empty? || !@declared_arm.nil?) && !terminal_assert && !@in_inlined_helper
+        if (!results.empty? || !else_bindings.empty? || !@declared_arm.nil?) && !terminal_assert && !@in_inlined_helper
           [arm_parent_counts, results]
         end
       then_ctx.declared_arm = declared_arm
