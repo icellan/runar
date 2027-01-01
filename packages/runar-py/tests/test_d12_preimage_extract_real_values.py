@@ -32,6 +32,7 @@ class Probe extends StatefulSmartContract {
   op: ByteString;
   constructor(lt: bigint, sq: bigint, op: ByteString) { super(lt, sq, op); this.lt = lt; this.sq = sq; this.op = op; }
   public probe() {
+    assert(extractLocktime(this.txPreimage) < 500000000n);
     this.lt = extractLocktime(this.txPreimage);
     this.sq = extractSequence(this.txPreimage);
     this.op = extractOutpoint(this.txPreimage);
