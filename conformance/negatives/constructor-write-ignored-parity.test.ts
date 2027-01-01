@@ -452,9 +452,9 @@ const REVIEW_ROWS: Row[] = [
   want(ts('LoopBoundWritesArgument', 'for (let i = 0n; i < c--; i++) { let t = i; } this.c = c;', 'c', FED), LOOP_BOUND),
   want(ts('LoopBoundWritesProperty', 'for (let i = 0n; i < this.c++; i++) { let t = i; }', 'c'), LOOP_BOUND),
   want(ts('LoopStartWritesProperty', 'for (let i = this.c++; i < 2n; i++) { let t = i; }', 'c'), ctorSentence('c'), { zig: LOOP_START }),
-  // A method named without calling it.
-  want(rb('RbBareHelper', 'setup\n  end\n\n  def setup\n    @c = 5'), "Undefined variable 'setup'"),
-  want(ts('BareHelper', 'setup;', 'c', { members: '  private setup(): void { this.c = 5n; }' }), "Undefined variable 'setup'"),
+  // A method named without calling it (F-0717 refuses the statement first).
+  want(rb('RbBareHelper', 'setup\n  end\n\n  def setup\n    @c = 5'), 'expression value has no effect; assert it or remove it'),
+  want(ts('BareHelper', 'setup;', 'c', { members: '  private setup(): void { this.c = 5n; }' }), 'expression value has no effect; assert it or remove it'),
   // The local `c` hides the property only after its declaration.
   sol('SolWriteBeforeLocal', 'c = 5; int c = 1; c = 2;'),
   sol('SolThisAfterLocal', 'int c = 1; this.c = 2;'),

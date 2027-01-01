@@ -17,7 +17,8 @@ import { buildSourceTiers, judge, compileHex } from './tier-harness.js';
 //     body, a return value, a call argument (built-in and private method), a
 //     unary or binary operand, parentheses and an array index is refused once,
 //     with N-342's sentence at the enclosing statement;
-//   - the same program with `let` compiles, to one hex in all seven tiers;
+//   - the same program with `let` compiles, to one hex in all seven tiers, except
+//     `s++ + 1n;`, which every tier refuses as a value without effect (F-0717);
 //   - an inner `let` that shadows an outer const stays incrementable.
 // What it does NOT prove: positions every tier already refuses for another
 // reason (ternary arms, a loop header's start and bound, FixedArray locals);
@@ -101,12 +102,34 @@ const PROGRAMS: [string, (kw: string) => string, number][] = [
   ['return value', RETURN, 11],
 ];
 
+/** Its `let` form is refused too, by F-0717's sentence at the same statement. */
+const NO_EFFECT_CASE = 'operand of an expression statement';
+const NO_EFFECT = 'expression value has no effect; assert it or remove it';
+
 const SENTENCE = "Cannot assign to 's' because it is a constant.";
 const all = (v: string) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
 
 function hexes(path: string): Record<string, string> {
   const got: Record<string, string> = {};
   for (const tier of TIERS) got[tier.id] = compileHex(tier, path);
+  return got;
+}
+
+/** 'refused' for each tier that says `sentence` once, at `line`. */
+function refusals(path: string, sentence: string, line: number): Record<string, string> {
+  const got: Record<string, string> = {};
+  for (const tier of TIERS) {
+    const r = judge(tier, path);
+    if (r.verdict !== 'rejected') {
+      got[tier.id] = 'ACCEPTED';
+      continue;
+    }
+    const hits = r.diag.split('\n').filter((l) => l.includes(sentence));
+    got[tier.id] =
+      hits.length === 1 && hits[0]!.includes(`P.runar.ts:${line}:`)
+        ? 'refused'
+        : `refused with wrong diagnostic: ${r.diag.slice(-300)}`;
+  }
   return got;
 }
 
@@ -117,24 +140,15 @@ describe('F-0319: ++ / -- on a const local inside an expression is refused by ev
 
   for (const [name, program, line] of PROGRAMS) {
     it(name, () => {
-      const controls = hexes(write(program('let')));
-      expect(controls).toEqual(all(controls.ts!));
-
-      const bad = write(program('const'));
-      const got: Record<string, string> = {};
-      for (const tier of TIERS) {
-        const r = judge(tier, bad);
-        if (r.verdict !== 'rejected') {
-          got[tier.id] = 'ACCEPTED';
-          continue;
-        }
-        const hits = r.diag.split('\n').filter((l) => l.includes(SENTENCE));
-        got[tier.id] =
-          hits.length === 1 && hits[0]!.includes(`P.runar.ts:${line}:`)
-            ? 'refused'
-            : `refused with wrong diagnostic: ${r.diag.slice(-300)}`;
+      const control = write(program('let'));
+      if (name === NO_EFFECT_CASE) {
+        expect(refusals(control, NO_EFFECT, line)).toEqual(all('refused'));
+      } else {
+        const controls = hexes(control);
+        expect(controls).toEqual(all(controls.ts!));
       }
-      expect(got).toEqual(all('refused'));
+
+      expect(refusals(write(program('const')), SENTENCE, line)).toEqual(all('refused'));
     }, 900_000);
   }
 

@@ -31,11 +31,11 @@ function put(ext: string, text: string): string {
 }
 const all = <T>(v: T) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
 
-function expectRefused(file: string): void {
+function expectRefused(file: string, want = '<this>'): void {
   const verdicts = Object.fromEntries(TIERS.map((t) => {
     const r = judge(t, file);
     if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
-    return [t.id, r.diag.includes('<this>') ? 'refused' : `refused without <this>: ${r.diag.slice(-300)}`];
+    return [t.id, r.diag.includes(want) ? 'refused' : `refused without ${want}: ${r.diag.slice(-300)}`];
   }));
   expect(verdicts).toEqual(all('refused'));
 }
@@ -103,7 +103,6 @@ const REFUSED: [string, string, string?][] = [
 /** Every tier compiles these, to one script. */
 const ACCEPTED: [string, string, string?][] = [
   ['unused local', 'const y = this;'],
-  ['expression statement', 'this;'],
   ['unused array element', 'const a = [this];'],
   ['unused ternary of this and this', 'const y = x > 0n ? this : this;'],
   ['unused helper that returns this', 'this.me();', '  private me() { return this; }'],
@@ -357,6 +356,10 @@ describe('a bare `this` used as a value (seven tiers)', () => {
       expectOneScript(put('ts', ts(body, helpers)));
     }, 900_000);
   }
+
+  it('.runar.ts refuses: expression statement (F-0717)', () => {
+    expectRefused(put('ts', ts('this;')), 'expression value has no effect; assert it or remove it');
+  }, 900_000);
 
   for (const s of SURFACES) {
     it(`.runar.${s.ext} refuses a property write and a helper argument`, () => {
