@@ -1329,12 +1329,12 @@
     },
     {
       "path": "conformance/tests/loop-if-merged-locals/expected-ir.json",
-      "sha256": "f03aaee189ec1880e1d8dabb2c018eae102874667b34a5994deb54a3c4ef963b",
+      "sha256": "693e3870171e2f0e79d7d4fa10ff8d31e24f20f89de67a0983a74ed1bc119edd",
       "verified-against": "second-implementation",
-      "reason": "F-038 / R34 (user decision 2026-10-04): expected-ir.json gains one top-level key parentClass (value = the contract's base class, checked against TS parse for all 85 fixtures); dispatcher verified the diff is exactly +1 line and no expected-script.hex moved; all 7 tiers agree (golden 85/85, --ir-parity 85, --ir-roundtrip 85) || PREVIOUS: NEW fixture golden for the multi-result branch `if` node: the ANF `if` DECLARES the ordered list of named slots its arms leave (`results`) and stack lowering adopts them by the declared order instead of inferring the count from a trailing __merge$ block and the layout from arm depths. CORRECTION (2026-08-17 review): the previous version of this entry said \"Regenerated … ANF-ONLY change, hex byte-identical … this fixture’s expected-script.hex is unchanged\". That text was copied from the branch-merged-locals entry and is FALSE here: this fixture did not exist at the merge-base origin/main e7221a7b — both its expected-ir.json and its expected-script.hex are new files, so nothing about it was \"unchanged\". The bytes are sound; the description was not. The 2011-byte script and this ANF are independently exercised by conformance/witnesses/real-crypto/loop-if-merged-locals.json (real Spend engine, hand-derived expectedState) and re-derived by all seven SDK tiers via conformance/sdk-output/tests/loop-if-merged-locals/ (re-run 2026-08-17, PASS on all seven). RE-RUN 2026-08-17: conformance/witnesses/real-crypto-execution.test.ts — 116/116 PASS. That oracle deploys the compiled script and replays accept + reject spends on @bsv/sdk’s real Spend engine against an expectedState derived from the source by hand, which is the oracle class that catches a wrong-but-accepted state continuation rather than only a verdict. RE-RUN 2026-08-17: conformance/runner with all seven tiers reporting available (TypeScript, Go, Rust, Python, Zig, Ruby, Java) — 71/71 fixtures PASS, so seven independently written compilers each reproduce these exact pinned bytes and each matches the checked-in golden.",
-      "reviewer": "siggi",
+      "reason": "Issue #280: the fixture gains the method oneArm (a loop in one arm of an if/else). The diff only adds lines; the two existing methods are unchanged. The TypeScript, Go, Rust, Python, Ruby and Java compilers emit this IR. The compiled contract is executed by conformance/witnesses/real-crypto/loop-if-merged-locals.json, which also pins this file's sha256.",
+      "reviewer": "gh:icellan",
       "review-status": "reviewed",
-      "date": "2026-10-04"
+      "date": "2027-01-01"
     },
     {
       "path": "conformance/tests/math-demo/expected-ir.json",
