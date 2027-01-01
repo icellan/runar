@@ -690,8 +690,10 @@ private theorem typecheckStatefulOverrideBuiltin_sound {cp : ByteArray}
         | cons _ _ => simp at hEval
         | nil =>
             cases a <;> cases b <;> try (simp at hEval)
-            unfold gcdStateful at hEval
-            injection hEval with h1; injection h1 with h2; subst h2; trivial
+            unfold gcdStateful at hEval; dsimp only at hEval
+            split at hEval
+            · injection hEval with h1; injection h1 with h2; subst h2; trivial
+            · cases hEval
   · have hNS : ("log2".startsWith "extract") = false := by decide +kernel
     unfold callBuiltinStateful? at hEval
     rw [hNS] at hEval; simp only [Bool.false_eq_true, ↓reduceIte] at hEval

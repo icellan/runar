@@ -100,7 +100,7 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `parametricCtor_statefulDispatch_splice_invalid_selector_rejects`, and all 11 Fold-ON
   `parametricCtor_foldOn_*` capstones
   (all `#audit_axioms`-gated with `native_decide in TCB: false`, 0 compiler axioms; achieves
-  **104/105 certification** (all but `bytestring-index`) = **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**,
+  **105/105 certification** (all in-scope fixtures incl. `bytestring-index`) = **54 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**,
   split as measured by `pipelineConformance` in Fold-OFF).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
@@ -113,11 +113,11 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `Stack/CompSim/{ConsensusHardening,CleanStackParsed,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins,CompileHexSafeComplete,ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean`):**
   Proves `SCRIPT_VERIFY_MINIMALDATA` + `SCRIPT_VERIFY_CLEANSTACK` for stateless,
   dispatch, stateful, stateful-dispatch (`OP_PUSH_TX` low-S), constant-arity
-  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**104/104 = 100%**
+  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**105/105 = 100%**
   of real conformance fixtures / **232/232 = 100%** of AST runs passing BOTH `cleanStack=true`
-  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **104/104**
-  certified; `pipelineConformance` splits the corpus into **53 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**, **104/104** `fullWrapper`,
-  and **104/104** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
+  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **105/105**
+  certified; `pipelineConformance` splits the corpus into **54 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**, **105/105** `fullWrapper`,
+  and **105/105** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
   tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
   (dropping `hNoPin`, proving R-095/N-051 truncated-`_codePart` rejection) with active W3 boolean /
@@ -140,10 +140,10 @@ inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
 replaced all 121 remaining legacy `native_decide` sample proofs with
 kernel-checked `decide` / `simp` proofs. All **105/105** in-scope conformance
 fixtures (106 total; only Go-only 9.45 MB `bn254-pairing` is deferred) are `VERIFIED`-modulo
-(53 `direct` + 51 `parametric-ctor` + 1 `VERIFIED-modulo-stateful-codegen-axioms`, `bytestring-index`)
+(54 `direct` + 51 `parametric-ctor`)
 by zero-axiom, zero-`native_decide` compositional simulation theorems
-in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
-`tests/PipelineGolden.lean` currently reports 94/106 byte-exact (22 live-regenerated
+in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and
+`tests/PipelineGolden.lean` reports **105/106 byte-exact** (22 live-regenerated
 crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
 hash-backend, and `Crypto/Spec` axioms were retired across Waves 4c–24 and
 removed from `AxiomAuditCmd.allowedSubstrings`.

@@ -937,9 +937,9 @@ private theorem emitStatefulMergeTail_nextTemp_ge (results armProps : List Strin
   mkRebinds_nextTemp_ge armProps 0 startTemp results
 
 mutual
-theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) :
+theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) (ra : List String) :
     ∀ (st : SStmt),
-      let ctx' := lowerSStmt propNames ctx st
+      let ctx' := lowerSStmt propNames ctx st ra
       ctx.nextTemp ≤ ctx'.nextTemp ∧
       ctx'.params = ctx.params ∧
       (∀ x ∈ ctx.locals, x ∈ ctx'.locals)
@@ -974,17 +974,20 @@ theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) :
       dsimp only at hC
       let ctx1 := (lowerSExpr ctx cond).2
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hT := lowerSStmts_shape propNames tInit thn
+      have hT := lowerSStmts_shape propNames tInit ra thn
       dsimp only at hT
-      let tCtx := lowerSStmts propNames tInit thn
+      let tCtx := lowerSStmts propNames tInit thn ra
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hE := lowerSStmts_shape propNames eInit els
+      have hE := lowerSStmts_shape propNames eInit ra els
       dsimp only at hE
-      let eCtx := lowerSStmts propNames eInit els
+      let eCtx := lowerSStmts propNames eInit els ra
       have hLeE : ctx.nextTemp ≤ eCtx.nextTemp := Nat.le_trans hC.1 (Nat.le_trans hT.1 hE.1)
       unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]
       split
-      · let rn := (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctx1.locals.contains ·) ++
+      · let dl := (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctx1.locals.contains ·)
+        let nl := (dedupStringsOrder dl (nestedAssignedNamesSStmts false thn ++ nestedAssignedNamesSStmts false els)).filter
+            (fun nm => ctx1.locals.contains nm && ra.contains nm)
+        let rn := (dl ++ nl) ++
             propNames.filter ((updatedPropsSStmts thn ++ updatedPropsSStmts els).contains ·)
         let ap := updatedPropsSStmts thn ++ updatedPropsSStmts els
         let tN := (emitStatefulMergeTail rn ap tCtx.nextTemp).2
@@ -1000,9 +1003,9 @@ theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) :
       dsimp only at hC
       let ctx1 := (lowerSExpr ctx cond).2
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hT := lowerSStmts_shape propNames tInit thn
+      have hT := lowerSStmts_shape propNames tInit ra thn
       dsimp only at hT
-      let tCtx0 := lowerSStmts propNames tInit thn
+      let tCtx0 := lowerSStmts propNames tInit thn ra
       let tCtx := if hasAnyOutputSStmts thn then tCtx0 else (tCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
       have hTT : ctx1.nextTemp ≤ tCtx.nextTemp := by
         have hTle : ctx1.nextTemp ≤ tCtx0.nextTemp := hT.1
@@ -1010,9 +1013,9 @@ theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) :
         · exact hTle
         · simp only; omega
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hE := lowerSStmts_shape propNames eInit els
+      have hE := lowerSStmts_shape propNames eInit ra els
       dsimp only at hE
-      let eCtx0 := lowerSStmts propNames eInit els
+      let eCtx0 := lowerSStmts propNames eInit els ra
       let eCtx := if hasAnyOutputSStmts els then eCtx0 else (eCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
       have hEE : tCtx.nextTemp ≤ eCtx.nextTemp := by
         have hEle : tCtx.nextTemp ≤ eCtx0.nextTemp := hE.1
@@ -1023,11 +1026,12 @@ theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) :
         by simp [lowerSStmt, LowerCtx.emitNamed, hC.2.1],
         fun x hx => .tail _ (by rw [hC.2.2.1]; exact hx)⟩
   | .forLoop iv start count step body => by
+      let bReads := sstmtsReads body ++ ra
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      have hB := lowerSStmts_shape propNames bInit body
+      have hB := lowerSStmts_shape propNames bInit bReads body
       dsimp only at hB
-      have hBle : ctx.nextTemp ≤ (lowerSStmts propNames bInit body).nextTemp := hB.1
-      exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; change ctx.nextTemp ≤ (lowerSStmts propNames bInit body).nextTemp + 1; omega,
+      have hBle : ctx.nextTemp ≤ (lowerSStmts propNames bInit body bReads).nextTemp := hB.1
+      exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; change ctx.nextTemp ≤ (lowerSStmts propNames bInit body bReads).nextTemp + 1; omega,
         rfl, fun _ hx => hx⟩
   | .deserializeState pre => by
       have h := lowerSExpr_shape ctx pre
@@ -1092,16 +1096,16 @@ theorem lowerSStmt_shape (propNames : List String) (ctx : LowerCtx) :
       · exact ⟨by simp only [LowerCtx.emitFresh]; omega, by simp [LowerCtx.emitFresh, h.2.1],
           fun x hx => by simpa [LowerCtx.emitFresh, h.2.2.1] using hx⟩
 
-theorem lowerSStmts_shape (propNames : List String) (ctx : LowerCtx) :
+theorem lowerSStmts_shape (propNames : List String) (ctx : LowerCtx) (ra : List String) :
     ∀ (ss : List SStmt),
-      let ctx' := lowerSStmts propNames ctx ss
+      let ctx' := lowerSStmts propNames ctx ss ra
       ctx.nextTemp ≤ ctx'.nextTemp ∧
       ctx'.params = ctx.params ∧
       (∀ x ∈ ctx.locals, x ∈ ctx'.locals)
   | [] => ⟨Nat.le_refl _, rfl, fun _ hx => hx⟩
   | st :: rest => by
-      have h1 := lowerSStmt_shape propNames ctx st
-      have h2 := lowerSStmts_shape propNames (lowerSStmt propNames ctx st) rest
+      have h1 := lowerSStmt_shape propNames ctx (sstmtsReads rest ++ ra) st
+      have h2 := lowerSStmts_shape propNames (lowerSStmt propNames ctx st (sstmtsReads rest ++ ra)) ra rest
       dsimp only at h1 h2 ⊢
       exact ⟨Nat.le_trans h1.1 h2.1, h2.2.1.trans h1.2.1, fun x hx => h2.2.2 x (h1.2.2 x hx)⟩
 end
@@ -1688,9 +1692,9 @@ end
 
 mutual
 private theorem lowerSStmt_noMethodCall (propNames : List String) (ctx : LowerCtx)
-    (hCtx : noMethodCallBindings ctx.bindings = true) :
+    (ra : List String) (hCtx : noMethodCallBindings ctx.bindings = true) :
     ∀ (st : SStmt), noMethodCallSStmt st = true →
-      noMethodCallBindings (lowerSStmt propNames ctx st).bindings = true
+      noMethodCallBindings (lowerSStmt propNames ctx st ra).bindings = true
   | .varDecl nm init, h => by
       have hI := lowerSExpr_noMethodCall { ctx with bindings := [] } rfl init h
       unfold lowerSStmt; dsimp only
@@ -1716,11 +1720,11 @@ private theorem lowerSStmt_noMethodCall (propNames : List String) (ctx : LowerCt
       have hC := lowerSExpr_noMethodCall ctx hCtx cond h.1.1
       let ctx1 := (lowerSExpr ctx cond).2
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hT := lowerSStmts_noMethodCall propNames tInit rfl thn h.1.2
-      let tCtx := lowerSStmts propNames tInit thn
+      have hT := lowerSStmts_noMethodCall propNames tInit ra rfl thn h.1.2
+      let tCtx := lowerSStmts propNames tInit thn ra
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hE := lowerSStmts_noMethodCall propNames eInit rfl els h.2
-      let eCtx := lowerSStmts propNames eInit els
+      have hE := lowerSStmts_noMethodCall propNames eInit ra rfl els h.2
+      let eCtx := lowerSStmts propNames eInit els ra
       unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]
       split
       · rw [noMethodCallBindings_append]
@@ -1740,8 +1744,8 @@ private theorem lowerSStmt_noMethodCall (propNames : List String) (ctx : LowerCt
       have hC := lowerSExpr_noMethodCall ctx hCtx cond h.1.1
       let ctx1 := (lowerSExpr ctx cond).2
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hT0 := lowerSStmts_noMethodCall propNames tInit rfl thn h.1.2
-      let tCtx0 := lowerSStmts propNames tInit thn
+      have hT0 := lowerSStmts_noMethodCall propNames tInit ra rfl thn h.1.2
+      let tCtx0 := lowerSStmts propNames tInit thn ra
       let tCtx := if hasAnyOutputSStmts thn then tCtx0 else (tCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
       have hT : noMethodCallBindings tCtx.bindings = true := by
         dsimp only [tCtx]
@@ -1751,8 +1755,8 @@ private theorem lowerSStmt_noMethodCall (propNames : List String) (ctx : LowerCt
             simp only [Bool.false_eq_true, ↓reduceIte, LowerCtx.emitFresh]
             rw [noMethodCallBindings_append, hT0]; rfl
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
-      have hE0 := lowerSStmts_noMethodCall propNames eInit rfl els h.2
-      let eCtx0 := lowerSStmts propNames eInit els
+      have hE0 := lowerSStmts_noMethodCall propNames eInit ra rfl els h.2
+      let eCtx0 := lowerSStmts propNames eInit els ra
       let eCtx := if hasAnyOutputSStmts els then eCtx0 else (eCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
       have hE : noMethodCallBindings eCtx.bindings = true := by
         dsimp only [eCtx]
@@ -1767,11 +1771,12 @@ private theorem lowerSStmt_noMethodCall (propNames : List String) (ctx : LowerCt
         noMethodCallBindings [⟨bn, .ifVal (lowerSExpr ctx cond).1 tCtx.bindings eCtx.bindings [], none⟩]) = true
       rw [hC]; simp [noMethodCallBindings, noMethodCallValue, hT, hE]
   | .forLoop iv start count step body, h => by
+      let bReads := sstmtsReads body ++ ra
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-      have hB := lowerSStmts_noMethodCall propNames bInit rfl body h
+      have hB := lowerSStmts_noMethodCall propNames bInit bReads rfl body h
       unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]
       rw [noMethodCallBindings_append, hCtx]
-      change (true && noMethodCallBindings [⟨_, .loop count (lowerSStmts propNames bInit body).bindings iv start step, none⟩]) = true
+      change (true && noMethodCallBindings [⟨_, .loop count (lowerSStmts propNames bInit body bReads).bindings iv start step, none⟩]) = true
       simp [noMethodCallBindings, noMethodCallValue, hB]
   | .deserializeState pre, h => by
       have h1 := lowerSExpr_noMethodCall ctx hCtx pre h
@@ -1803,14 +1808,14 @@ private theorem lowerSStmt_noMethodCall (propNames : List String) (ctx : LowerCt
       · simp [LowerCtx.emitFresh, noMethodCallBindings_append, h1, noMethodCallBindings, noMethodCallValue]
 
 private theorem lowerSStmts_noMethodCall (propNames : List String) (ctx : LowerCtx)
-    (hCtx : noMethodCallBindings ctx.bindings = true) :
+    (ra : List String) (hCtx : noMethodCallBindings ctx.bindings = true) :
     ∀ (ss : List SStmt), noMethodCallSStmts ss = true →
-      noMethodCallBindings (lowerSStmts propNames ctx ss).bindings = true
+      noMethodCallBindings (lowerSStmts propNames ctx ss ra).bindings = true
   | [], _ => hCtx
   | st :: rest, h => by
       simp only [noMethodCallSStmts, Bool.and_eq_true] at h
-      exact lowerSStmts_noMethodCall propNames (lowerSStmt propNames ctx st)
-        (lowerSStmt_noMethodCall propNames ctx hCtx st h.1) rest h.2
+      exact lowerSStmts_noMethodCall propNames (lowerSStmt propNames ctx st (sstmtsReads rest ++ ra)) ra
+        (lowerSStmt_noMethodCall propNames ctx (sstmtsReads rest ++ ra) hCtx st h.1) rest h.2
 end
 
 private theorem lookupMethod_map_lower (propNames : List String) (allMs : List SMethodAST) (nm : String) :
@@ -3606,8 +3611,88 @@ private theorem isValidIfOutputArm_single_contradiction {st : SStmt}
       simp only [isValidIfOutputArm, Bool.and_true, Bool.and_eq_true, Bool.not_eq_true'] at hValid
       simp [hasAnyOutputSStmts, hasStateOutputSStmts, hasDataOutputSStmts, hValid.1, hValid.2] at hHas
 
-private theorem lowerSStmt_exists_suffix (propNames : List String) (ctx : LowerCtx) :
-    ∀ (st : SStmt), ∃ suff, (lowerSStmt propNames ctx st).bindings = ctx.bindings ++ suff
+private theorem mem_dedupStringsOrder_subset :
+    ∀ (seen xs : List String) (x : String), x ∈ dedupStringsOrder seen xs → x ∈ xs
+  | _, [], _, h => by simp [dedupStringsOrder] at h
+  | seen, y :: ys, x, h => by
+      unfold dedupStringsOrder at h
+      split at h
+      · exact List.mem_cons_of_mem _ (mem_dedupStringsOrder_subset seen ys x h)
+      · rcases List.mem_cons.mp h with rfl | h'
+        · exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (mem_dedupStringsOrder_subset (y :: seen) ys x h')
+
+private theorem mem_dedupStringsOrder_of_mem :
+    ∀ (seen xs : List String) (x : String), x ∈ xs → x ∉ seen → x ∈ dedupStringsOrder seen xs
+  | _, [], _, h, _ => by cases h
+  | seen, y :: ys, x, h, hns => by
+      unfold dedupStringsOrder
+      by_cases hC : seen.contains y = true
+      · simp only [hC, ↓reduceIte]
+        rcases List.mem_cons.mp h with rfl | h'
+        · exact absurd (List.contains_iff_mem.mp hC) hns
+        · exact mem_dedupStringsOrder_of_mem seen ys x h' hns
+      · simp only [hC, Bool.false_eq_true, ↓reduceIte]
+        rcases List.mem_cons.mp h with rfl | h'
+        · exact List.mem_cons_self
+        · by_cases hxy : x = y
+          · subst hxy; exact List.mem_cons_self
+          · exact List.mem_cons_of_mem _ (mem_dedupStringsOrder_of_mem (y :: seen) ys x h' (by simp [hxy, hns]))
+
+private theorem mem_assignedNamesSStmts_of_direct :
+    ∀ (ss : List SStmt) (x : String), x ∈ directAssignedNamesSStmts ss → x ∈ assignedNamesSStmts ss
+  | [], _, h => by cases h
+  | .assign nm _ :: rest, x, h => by
+      rcases List.mem_cons.mp h with rfl | h'
+      · simp [assignedNamesSStmts, assignedNamesSStmt]
+      · simp [assignedNamesSStmts, mem_assignedNamesSStmts_of_direct rest x h']
+  | .varDecl _ _ :: rest, x, h | .updateProp _ _ :: rest, x, h | .assert _ :: rest, x, h
+  | .ifStmt _ _ _ :: rest, x, h | .ifOutput _ _ _ _ :: rest, x, h | .forLoop _ _ _ _ _ :: rest, x, h
+  | .deserializeState _ :: rest, x, h | .addOutput _ _ _ :: rest, x, h
+  | .addRawOutput _ _ _ :: rest, x, h | .addDataOutput _ _ _ :: rest, x, h
+  | .callMethod _ _ :: rest, x, h | .exprStmt _ :: rest, x, h | .returnStmt _ :: rest, x, h => by
+      simp [assignedNamesSStmts, mem_assignedNamesSStmts_of_direct rest x h]
+
+private theorem mem_assignedNamesSStmts_of_nested :
+    ∀ (inN : Bool) (ss : List SStmt) (x : String),
+      x ∈ nestedAssignedNamesSStmts inN ss → x ∈ assignedNamesSStmts ss
+  | _, [], _, h => by simp [nestedAssignedNamesSStmts] at h
+  | inN, .ifStmt _ thn els :: rest, x, h => by
+      simp only [nestedAssignedNamesSStmts, List.mem_append] at h
+      simp only [assignedNamesSStmts, assignedNamesSStmt, List.mem_append]
+      rcases h with (hT | hE) | hR
+      · exact Or.inl (Or.inl (mem_assignedNamesSStmts_of_nested true thn x hT))
+      · exact Or.inl (Or.inr (mem_assignedNamesSStmts_of_nested true els x hE))
+      · exact Or.inr (mem_assignedNamesSStmts_of_nested inN rest x hR)
+  | inN, .ifOutput _ thn els _ :: rest, x, h => by
+      simp only [nestedAssignedNamesSStmts, List.mem_append] at h
+      simp only [assignedNamesSStmts, assignedNamesSStmt, List.mem_append]
+      rcases h with (hT | hE) | hR
+      · exact Or.inl (Or.inl (mem_assignedNamesSStmts_of_nested true thn x hT))
+      · exact Or.inl (Or.inr (mem_assignedNamesSStmts_of_nested true els x hE))
+      · exact Or.inr (mem_assignedNamesSStmts_of_nested inN rest x hR)
+  | inN, .forLoop _ _ _ _ body :: rest, x, h => by
+      simp only [nestedAssignedNamesSStmts, List.mem_append] at h
+      simp only [assignedNamesSStmts, assignedNamesSStmt, List.mem_append]
+      rcases h with hB | hR
+      · exact Or.inl (mem_assignedNamesSStmts_of_nested false body x hB)
+      · exact Or.inr (mem_assignedNamesSStmts_of_nested inN rest x hR)
+  | inN, .assign nm _ :: rest, x, h => by
+      simp only [nestedAssignedNamesSStmts, List.mem_append] at h
+      simp only [assignedNamesSStmts, assignedNamesSStmt, List.mem_append]
+      rcases h with hA | hR
+      · cases inN <;> simp at hA; subst hA; exact Or.inl List.mem_cons_self
+      · exact Or.inr (mem_assignedNamesSStmts_of_nested inN rest x hR)
+  | inN, .varDecl _ _ :: rest, x, h | inN, .updateProp _ _ :: rest, x, h
+  | inN, .assert _ :: rest, x, h | inN, .deserializeState _ :: rest, x, h
+  | inN, .addOutput _ _ _ :: rest, x, h | inN, .addRawOutput _ _ _ :: rest, x, h
+  | inN, .addDataOutput _ _ _ :: rest, x, h | inN, .callMethod _ _ :: rest, x, h
+  | inN, .exprStmt _ :: rest, x, h | inN, .returnStmt _ :: rest, x, h => by
+      simp only [nestedAssignedNamesSStmts] at h
+      simp [assignedNamesSStmts, mem_assignedNamesSStmts_of_nested inN rest x h]
+
+private theorem lowerSStmt_exists_suffix (propNames : List String) (ctx : LowerCtx) (ra : List String) :
+    ∀ (st : SStmt), ∃ suff, (lowerSStmt propNames ctx st ra).bindings = ctx.bindings ++ suff
   | .varDecl nm init => by
       unfold lowerSStmt; dsimp only
       split
@@ -3661,12 +3746,12 @@ private theorem lowerSStmt_exists_suffix (propNames : List String) (ctx : LowerC
       · exact ⟨_, h.2.2.2.2⟩
       · simp only [LowerCtx.emitFresh, h.2.2.2.2, List.append_assoc]; exact ⟨_, rfl⟩
 
-private theorem lowerSStmts_exists_suffix (propNames : List String) :
-    ∀ (ss : List SStmt) (ctx : LowerCtx), ∃ suff, (lowerSStmts propNames ctx ss).bindings = ctx.bindings ++ suff
+private theorem lowerSStmts_exists_suffix (propNames : List String) (ra : List String) :
+    ∀ (ss : List SStmt) (ctx : LowerCtx), ∃ suff, (lowerSStmts propNames ctx ss ra).bindings = ctx.bindings ++ suff
   | [], ctx => ⟨[], by simp [lowerSStmts]⟩
   | st :: rest, ctx => by
-      obtain ⟨s1, h1⟩ := lowerSStmt_exists_suffix propNames ctx st
-      obtain ⟨s2, h2⟩ := lowerSStmts_exists_suffix propNames rest (lowerSStmt propNames ctx st)
+      obtain ⟨s1, h1⟩ := lowerSStmt_exists_suffix propNames ctx (sstmtsReads rest ++ ra) st
+      obtain ⟨s2, h2⟩ := lowerSStmts_exists_suffix propNames ra rest (lowerSStmt propNames ctx st (sstmtsReads rest ++ ra))
       exact ⟨s1 ++ s2, by simp only [lowerSStmts, h2, h1, List.append_assoc]⟩
 
 mutual
@@ -3681,11 +3766,12 @@ theorem evalSStmts_lowerSStmts_eq
     (hPropSafe : ∀ p ∈ props, isSafeUserName p.name = true)
     (hPropNePre : ∀ p ∈ props, p.name ≠ "txPreimage")
     (hCallee : allowCall = true → CalleeSound props uc cp sMethods aMethods) :
-    ∀ (ss : List SStmt) (allowReturn : Bool) (ctx : LowerCtx) (ast : SASTState) (anf : State),
+    ∀ (ss : List SStmt) (allowReturn : Bool) (ctx : LowerCtx) (ra : List String)
+      (ast : SASTState) (anf : State),
       SStateRefines props allowCall ctx.params ctx.locals ast anf →
       (∀ x ∈ ctx.locals, isSafeUserName x = true) →
       checkSStmtsWF (props.map (·.name)) sMethods allowReturn allowCall ctx.params ctx.locals ss = true →
-      let ctx' := lowerSStmts (props.map (·.name)) ctx ss
+      let ctx' := lowerSStmts (props.map (·.name)) ctx ss ra
       ∃ newBs,
         ctx'.bindings = ctx.bindings ++ newBs ∧
         match evalSStmts props uc cp sMethods ast ss with
@@ -3700,16 +3786,17 @@ theorem evalSStmts_lowerSStmts_eq
                 ∃ lb rv, ctx'.bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some rv) ∧
               (isValidIfOutputArm ss = true → hasAnyOutputSStmts ss = true →
                 ∃ v lb, v? = some v ∧ ctx'.bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v)
-  | [], _, ctx, ast, anf, hRef, _, _ => by
+  | [], _, ctx, ra, ast, anf, hRef, _, _ => by
       refine ⟨[], by simp [lowerSStmts], ?_⟩
       simp only [evalSStmts, evalBindingsPS]
       exact ⟨anf, rfl, hRef,
         fun h => by simp [endsWithReturnSStmts] at h,
         fun h => by simp [endsWithBindingSStmts] at h,
         fun _ h => by simp [hasAnyOutputSStmts, hasStateOutputSStmts, hasDataOutputSStmts] at h⟩
-  | st :: rest, allowReturn, ctx, ast, anf, hRef, hSafeLoc, hWF => by
+  | st :: rest, allowReturn, ctx, ra, ast, anf, hRef, hSafeLoc, hWF => by
       let propNames := props.map (·.name)
-      let ctx1 := lowerSStmt propNames ctx st
+      let raSt := sstmtsReads rest ++ ra
+      let ctx1 := lowerSStmt propNames ctx st raSt
       have hStepLift :
           ∀ (newBs1 : List ANFBinding) (hB1 : ctx1.bindings = ctx.bindings ++ newBs1)
             (hStep :
@@ -3728,24 +3815,27 @@ theorem evalSStmts_lowerSStmts_eq
                     (rest = [] → isValidIfOutputArm [st] = true → hasAnyOutputSStmts [st] = true →
                       ∃ v lb, v1? = some v ∧ ctx1.bindings.getLast? = some lb ∧ anf1.lookupBinding lb.name = some v)),
           ∃ newBs,
-            (lowerSStmts propNames ctx (st :: rest)).bindings = ctx.bindings ++ newBs ∧
+            (lowerSStmts propNames ctx (st :: rest) ra).bindings = ctx.bindings ++ newBs ∧
             match evalSStmts props uc cp sMethods ast (st :: rest) with
             | .error err => evalBindingsPS props uc cp aMethods anf newBs = .error err
             | .ok (v?, ast') =>
                 ∃ anf',
                   evalBindingsPS props uc cp aMethods anf newBs = .ok anf' ∧
-                  SStateRefines props allowCall (lowerSStmts propNames ctx (st :: rest)).params
-                    (lowerSStmts propNames ctx (st :: rest)).locals ast' anf' ∧
+                  SStateRefines props allowCall (lowerSStmts propNames ctx (st :: rest) ra).params
+                    (lowerSStmts propNames ctx (st :: rest) ra).locals ast' anf' ∧
                   (endsWithReturnSStmts (st :: rest) = true →
-                    ∃ v lb, v? = some v ∧ (lowerSStmts propNames ctx (st :: rest)).bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v) ∧
+                    ∃ v lb, v? = some v ∧ (lowerSStmts propNames ctx (st :: rest) ra).bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v) ∧
                   (endsWithBindingSStmts (st :: rest) = true →
-                    ∃ lb rv, (lowerSStmts propNames ctx (st :: rest)).bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some rv) ∧
+                    ∃ lb rv, (lowerSStmts propNames ctx (st :: rest) ra).bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some rv) ∧
                   (isValidIfOutputArm (st :: rest) = true → hasAnyOutputSStmts (st :: rest) = true →
-                    ∃ v lb, v? = some v ∧ (lowerSStmts propNames ctx (st :: rest)).bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v) := by
+                    ∃ v lb, v? = some v ∧ (lowerSStmts propNames ctx (st :: rest) ra).bindings.getLast? = some lb ∧ anf'.lookupBinding lb.name = some v) := by
         intro newBs1 hB1 hStep
         cases hRest : rest with
         | nil =>
-            refine ⟨newBs1, by simpa [lowerSStmts, ctx1] using hB1, ?_⟩
+            have hEqSingle : lowerSStmts propNames ctx [st] ra = ctx1 := by
+              simp [lowerSStmts, ctx1, raSt, hRest, sstmtsReads]
+            rw [hEqSingle]
+            refine ⟨newBs1, hB1, ?_⟩
             rw [evalSStmts_cons_eq]
             cases hEv : evalSStmt props uc cp sMethods ast st with
             | error err => rw [hEv] at hStep; exact hStep
@@ -3758,10 +3848,12 @@ theorem evalSStmts_lowerSStmts_eq
             cases hEv : evalSStmt props uc cp sMethods ast st with
             | error err =>
                 rw [hEv] at hStep
-                obtain ⟨s2, hS2⟩ := lowerSStmts_exists_suffix propNames (st2 :: rest') ctx1
+                obtain ⟨s2, hS2⟩ := lowerSStmts_exists_suffix propNames ra (st2 :: rest') ctx1
                 refine ⟨newBs1 ++ s2, ?_, ?_⟩
-                · rw [lowerSStmts]; change (lowerSStmts propNames ctx1 (st2 :: rest')).bindings = _
-                  rw [hS2, hB1, List.append_assoc]
+                · rw [lowerSStmts]; change (lowerSStmts propNames (lowerSStmt propNames ctx st (sstmtsReads (st2 :: rest') ++ ra)) (st2 :: rest') ra).bindings = _
+                  have hCtx1Eq : lowerSStmt propNames ctx st (sstmtsReads (st2 :: rest') ++ ra) = ctx1 := by
+                    simp [ctx1, raSt, hRest]
+                  rw [hCtx1Eq, hS2, hB1, List.append_assoc]
                 · simp [Bind.bind, Except.bind, evalBindingsPS_append, hStep]
             | ok p =>
                 rcases p with ⟨_, ast1⟩; rw [hEv] at hStep
@@ -3770,24 +3862,26 @@ theorem evalSStmts_lowerSStmts_eq
                   have h := hWF1 (by rw [hRest]; exact List.cons_ne_nil _ _)
                   rw [hRest] at h; exact h
                 have hIH := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-                  (st2 :: rest') allowReturn ctx1 ast1 anf1 hRef1 hSafe1 hWFRest
+                  (st2 :: rest') allowReturn ctx1 ra ast1 anf1 hRef1 hSafe1 hWFRest
                 dsimp only at hIH
                 obtain ⟨newBs2, hB2, hEv2⟩ := hIH
+                have hCtx1Eq : lowerSStmt propNames ctx st (sstmtsReads (st2 :: rest') ++ ra) = ctx1 := by
+                  simp [ctx1, raSt, hRest]
                 refine ⟨newBs1 ++ newBs2, ?_, ?_⟩
-                · rw [lowerSStmts]; change (lowerSStmts propNames ctx1 (st2 :: rest')).bindings = _
-                  rw [hB2, hB1, List.append_assoc]
+                · rw [lowerSStmts]; change (lowerSStmts propNames (lowerSStmt propNames ctx st (sstmtsReads (st2 :: rest') ++ ra)) (st2 :: rest') ra).bindings = _
+                  rw [hCtx1Eq, hB2, hB1, List.append_assoc]
                 simp only [Bind.bind, Except.bind, evalBindingsPS_append, hEv1]
                 cases hEvTail : evalSStmts props uc cp sMethods ast1 (st2 :: rest') with
                 | error err => rw [hEvTail] at hEv2; exact hEv2
                 | ok p2 =>
                     rcases p2 with ⟨v2?, ast2⟩; rw [hEvTail] at hEv2
                     obtain ⟨anf2, hAnf2, hRef2, hRet2, hBind2, hOut2⟩ := hEv2
-                    refine ⟨anf2, hAnf2, hRef2, ?_, ?_, ?_⟩
-                    · intro hR; exact hRet2 (by simpa [endsWithReturnSStmts] using hR)
-                    · intro hB; exact hBind2 (by simpa [endsWithBindingSStmts] using hB)
+                    refine ⟨anf2, hAnf2, by simpa [lowerSStmts, hCtx1Eq] using hRef2, ?_, ?_, ?_⟩
+                    · intro hR; simpa [lowerSStmts, hCtx1Eq] using hRet2 (by simpa [endsWithReturnSStmts] using hR)
+                    · intro hB; simpa [lowerSStmts, hCtx1Eq] using hBind2 (by simpa [endsWithBindingSStmts] using hB)
                     · intro hV hH
                       have ⟨hV2, hH2⟩ := isValidIfOutputArm_tail hV hH
-                      exact hOut2 hV2 hH2
+                      simpa [lowerSStmts, hCtx1Eq] using hOut2 hV2 hH2
       cases hSt : st with
       | varDecl nm init =>
           subst hSt
@@ -4091,47 +4185,54 @@ theorem evalSStmts_lowerSStmts_eq
           let ctxC := (lowerSExpr ctx cond).2
           have hCtxCP : ctxC.params = ctx.params := hNilC.2.2.1.trans hShC.2.1
           have hCtxCL : ctxC.locals = ctx.locals := hNilC.2.2.2.1.trans hShC.2.2.1
-          let reassigned := (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)
+          let directLocals := (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)
+          let nestedLocals := (dedupStringsOrder directLocals (nestedAssignedNamesSStmts false thn ++ nestedAssignedNamesSStmts false els)).filter (fun nm => ctxC.locals.contains nm && raSt.contains nm)
+          let reassigned := directLocals ++ nestedLocals
           let armProps := updatedPropsSStmts thn ++ updatedPropsSStmts els
           let propResults := propNames.filter (armProps.contains ·)
           let resultNames := reassigned ++ propResults
           let tInit : LowerCtx := { nextTemp := ctxC.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }
-          let tCtx := lowerSStmts propNames tInit thn
+          let tCtx := lowerSStmts propNames tInit thn raSt
           let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }
-          let eCtx := lowerSStmts propNames eInit els
+          let eCtx := lowerSStmts propNames eInit els raSt
           let declares := reassigned.length ≥ 2 || (resultNames.length ≥ 1 && !eCtx.bindings.isEmpty)
           let thnBs := if declares then tCtx.bindings ++ (emitStatefulMergeTail resultNames armProps tCtx.nextTemp).1 else tCtx.bindings
           let elsBs := if declares then eCtx.bindings ++ (emitStatefulMergeTail resultNames armProps (Nat.max eCtx.nextTemp (emitStatefulMergeTail resultNames armProps tCtx.nextTemp).2)).1 else eCtx.bindings
           let results := if declares then resultNames else []
           let finalTemp := if declares then (emitStatefulMergeTail resultNames armProps (Nat.max eCtx.nextTemp (emitStatefulMergeTail resultNames armProps tCtx.nextTemp).2)).2 else eCtx.nextTemp
           have hCtx1P : ctx1.params = ctx.params := by
-            unfold ctx1; rw [hSt]; unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]
-            by_cases hDec : ((dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)).length ≥ 2 ||
-                ((((dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)) ++
-                  propNames.filter ((updatedPropsSStmts thn ++ updatedPropsSStmts els).contains ·)).length ≥ 1 && !eCtx.bindings.isEmpty)
-            · simp only [ctxC, eCtx, eInit, tCtx, tInit] at hDec; simp [hCtxCP, ctxC]
-            · simp only [ctxC, eCtx, eInit, tCtx, tInit] at hDec; simp [hCtxCP, ctxC]
+            unfold ctx1; rw [hSt]; unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]; exact hCtxCP
           have hCtx1L : ctx1.locals = ctx.locals := by
-            unfold ctx1; rw [hSt]; unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]
-            by_cases hDec : ((dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)).length ≥ 2 ||
-                ((((dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)) ++
-                  propNames.filter ((updatedPropsSStmts thn ++ updatedPropsSStmts els).contains ·)).length ≥ 1 && !eCtx.bindings.isEmpty)
-            · simp only [ctxC, eCtx, eInit, tCtx, tInit] at hDec; simp [hCtxCL, ctxC]
-            · simp only [ctxC, eCtx, eInit, tCtx, tInit] at hDec; simp [hCtxCL, ctxC]
+            unfold ctx1; rw [hSt]; unfold lowerSStmt; dsimp only [LowerCtx.emitFresh]; exact hCtxCL
           have hB1 : ctx1.bindings = ctx.bindings ++ ((lowerSExpr ctx0 cond).2.bindings ++
               [⟨tempName finalTemp, .ifVal cRef thnBs elsBs results, none⟩]) := by
             unfold ctx1; rw [hSt]; unfold lowerSStmt
-            dsimp only [LowerCtx.emitFresh, cRef, ctxC, ctx0, reassigned, armProps, propResults, resultNames,
+            dsimp only [LowerCtx.emitFresh, cRef, ctxC, ctx0, directLocals, nestedLocals, reassigned, armProps, propResults, resultNames,
               tInit, tCtx, eInit, eCtx, declares, thnBs, elsBs, results, finalTemp]
             rw [hNilC.1, hNilC.2.2.2.2]
             split <;> simp [List.append_assoc]
           have hReasIn : ∀ r ∈ reassigned, r ∈ ctx.locals := fun r hr => by
-            have hF := (List.mem_filter.mp hr).2; rw [hCtxCL] at hF; exact List.contains_iff_mem.mp hF
+            simp only [reassigned, directLocals, nestedLocals, List.mem_append, List.mem_filter,
+              Bool.and_eq_true, List.contains_iff_mem] at hr
+            rw [← hCtxCL]
+            rcases hr with ⟨_, hL⟩ | ⟨_, hL, _⟩ <;> exact hL
           have hDisj' : ∀ r ∈ reassigned, armProps.contains r = false := by
             intro r hr
             rw [List.all_eq_true] at hDisj
-            have hr' : r ∈ (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctx.locals.contains ·) := by
-              simpa [reassigned, hCtxCL] using hr
+            have hInAss : r ∈ assignedNamesSStmts thn ++ assignedNamesSStmts els := by
+              simp only [reassigned, directLocals, nestedLocals, List.mem_append, List.mem_filter] at hr
+              rcases hr with ⟨hD, _⟩ | ⟨hN, _⟩
+              · have hD' := mem_dedupStringsOrder_subset _ _ _ hD
+                rcases List.mem_append.mp hD' with hT | hE
+                · exact List.mem_append_left _ (mem_assignedNamesSStmts_of_direct thn r hT)
+                · exact List.mem_append_right _ (mem_assignedNamesSStmts_of_direct els r hE)
+              · have hN' := mem_dedupStringsOrder_subset _ _ _ hN
+                rcases List.mem_append.mp hN' with hT | hE
+                · exact List.mem_append_left _ (mem_assignedNamesSStmts_of_nested false thn r hT)
+                · exact List.mem_append_right _ (mem_assignedNamesSStmts_of_nested false els r hE)
+            have hr' : r ∈ (dedupStringsOrder [] (assignedNamesSStmts thn ++ assignedNamesSStmts els)).filter (ctx.locals.contains ·) :=
+              List.mem_filter.mpr ⟨mem_dedupStringsOrder_of_mem [] _ r hInAss (by simp),
+                List.contains_iff_mem.mpr (hReasIn r hr)⟩
             have := hDisj r hr'
             simpa [armProps, Bool.not_eq_true'] using this
           have hResSafe : ∀ r ∈ resultNames, isSafeUserName r = true := by
@@ -4196,7 +4297,7 @@ theorem evalSStmts_lowerSStmts_eq
                         change checkSStmtsWF propNames sMethods false allowCall ctxC.params ctxC.locals thn = true
                         rw [hCtxCP, hCtxCL]; exact hWFT
                       have hIHT := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-                        thn false tInit ast anf1 hRef1 hSafe1 hWFT'
+                        thn false tInit raSt ast anf1 hRef1 hSafe1 hWFT'
                       dsimp only at hIHT
                       obtain ⟨tNew, hTB, hEvT⟩ := hIHT
                       have hTCtxBs : tCtx.bindings = tNew := by simpa [tCtx, tInit] using hTB
@@ -4215,9 +4316,9 @@ theorem evalSStmts_lowerSStmts_eq
                           rcases pT with ⟨_, astT⟩; rw [hAstT] at hEvT
                           obtain ⟨anfT, hAnfT, hRefT, _, _, _⟩ := hEvT
                           have hSubT : ∀ x ∈ ctx.locals, x ∈ tCtx.locals := fun x hx =>
-                            (lowerSStmts_shape propNames tInit thn).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
+                            (lowerSStmts_shape propNames tInit raSt thn).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
                           have hRefRestT : SStateRefines props allowCall ctx.params ctx.locals (astT.restoreScope ast) anfT := by
-                            have hPt : tCtx.params = ctx.params := (lowerSStmts_shape propNames tInit thn).2.1.trans hCtxCP
+                            have hPt : tCtx.params = ctx.params := (lowerSStmts_shape propNames tInit raSt thn).2.1.trans hCtxCP
                             exact sStateRefines_restoreScope hSubT hRef (by rw [← hPt]; exact hRefT)
                           have hMergeT : ∃ anfTM,
                               evalBindingsPS props uc cp aMethods anf1 thnBs = .ok anfTM ∧
@@ -4248,7 +4349,7 @@ theorem evalSStmts_lowerSStmts_eq
                         change checkSStmtsWF propNames sMethods false allowCall ctxC.params ctxC.locals els = true
                         rw [hCtxCP, hCtxCL]; exact hWFE
                       have hIHE := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-                        els false eInit ast anf1 hRef1 hSafe1 hWFE'
+                        els false eInit raSt ast anf1 hRef1 hSafe1 hWFE'
                       dsimp only at hIHE
                       obtain ⟨eNew, hEB, hEvE⟩ := hIHE
                       have hECtxBs : eCtx.bindings = eNew := by simpa [eCtx, eInit] using hEB
@@ -4267,9 +4368,9 @@ theorem evalSStmts_lowerSStmts_eq
                           rcases pE with ⟨_, astE⟩; rw [hAstE] at hEvE
                           obtain ⟨anfE, hAnfE, hRefE, _, _, _⟩ := hEvE
                           have hSubE : ∀ x ∈ ctx.locals, x ∈ eCtx.locals := fun x hx =>
-                            (lowerSStmts_shape propNames eInit els).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
+                            (lowerSStmts_shape propNames eInit raSt els).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
                           have hRefRestE : SStateRefines props allowCall ctx.params ctx.locals (astE.restoreScope ast) anfE := by
-                            have hPe : eCtx.params = ctx.params := (lowerSStmts_shape propNames eInit els).2.1.trans hCtxCP
+                            have hPe : eCtx.params = ctx.params := (lowerSStmts_shape propNames eInit raSt els).2.1.trans hCtxCP
                             exact sStateRefines_restoreScope hSubE hRef (by rw [← hPe]; exact hRefE)
                           have hMergeE : ∃ anfEM,
                               evalBindingsPS props uc cp aMethods anf1 elsBs = .ok anfEM ∧
@@ -4310,10 +4411,10 @@ theorem evalSStmts_lowerSStmts_eq
           have hCtxCP : ctxC.params = ctx.params := hNilC.2.2.1.trans hShC.2.1
           have hCtxCL : ctxC.locals = ctx.locals := hNilC.2.2.2.1.trans hShC.2.2.1
           let tInit : LowerCtx := { nextTemp := ctxC.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }
-          let tCtx0 := lowerSStmts propNames tInit thn
+          let tCtx0 := lowerSStmts propNames tInit thn raSt
           let tCtx := if hasAnyOutputSStmts thn then tCtx0 else (tCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
           let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }
-          let eCtx0 := lowerSStmts propNames eInit els
+          let eCtx0 := lowerSStmts propNames eInit els raSt
           let eCtx := if hasAnyOutputSStmts els then eCtx0 else (eCtx0.emitFresh (.loadConst (.bytes ByteArray.empty))).2
           have hCtx1P : ctx1.params = ctx.params := by
             unfold ctx1; rw [hSt]; simp [lowerSStmt, LowerCtx.emitNamed, hCtxCP, ctxC]
@@ -4351,7 +4452,7 @@ theorem evalSStmts_lowerSStmts_eq
                         change checkSStmtsWF propNames sMethods false allowCall ctxC.params ctxC.locals thn = true
                         rw [hCtxCP, hCtxCL]; exact hWFT
                       have hIHT := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-                        thn false tInit ast anf1 hRef1 hSafe1 hWFT'
+                        thn false tInit raSt ast anf1 hRef1 hSafe1 hWFT'
                       dsimp only at hIHT
                       obtain ⟨tNew, hTB, hEvT⟩ := hIHT
                       have hTCtxBs : tCtx0.bindings = tNew := by simpa [tCtx0, tInit] using hTB
@@ -4370,9 +4471,9 @@ theorem evalSStmts_lowerSStmts_eq
                           rcases pT with ⟨vT?, astT⟩; rw [hAstT] at hEvT
                           obtain ⟨anfT, hAnfT, hRefT, _, _, hOutT⟩ := hEvT
                           have hSubT : ∀ x ∈ ctx.locals, x ∈ tCtx0.locals := fun x hx =>
-                            (lowerSStmts_shape propNames tInit thn).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
+                            (lowerSStmts_shape propNames tInit raSt thn).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
                           have hRefRestT : SStateRefines props allowCall ctx.params ctx.locals (astT.restoreScope ast) anfT := by
-                            have hPt : tCtx0.params = ctx.params := (lowerSStmts_shape propNames tInit thn).2.1.trans hCtxCP
+                            have hPt : tCtx0.params = ctx.params := (lowerSStmts_shape propNames tInit raSt thn).2.1.trans hCtxCP
                             exact sStateRefines_restoreScope hSubT hRef (by rw [← hPt]; exact hRefT)
                           let outV := if hasAnyOutputSStmts thn then vT?.getD (.vBytes ByteArray.empty) else .vBytes ByteArray.empty
                           have hArm : ∃ anfT',
@@ -4408,7 +4509,7 @@ theorem evalSStmts_lowerSStmts_eq
                         change checkSStmtsWF propNames sMethods false allowCall ctxC.params ctxC.locals els = true
                         rw [hCtxCP, hCtxCL]; exact hWFE
                       have hIHE := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-                        els false eInit ast anf1 hRef1 hSafe1 hWFE'
+                        els false eInit raSt ast anf1 hRef1 hSafe1 hWFE'
                       dsimp only at hIHE
                       obtain ⟨eNew, hEB, hEvE⟩ := hIHE
                       have hECtxBs : eCtx0.bindings = eNew := by simpa [eCtx0, eInit] using hEB
@@ -4427,9 +4528,9 @@ theorem evalSStmts_lowerSStmts_eq
                           rcases pE with ⟨vE?, astE⟩; rw [hAstE] at hEvE
                           obtain ⟨anfE, hAnfE, hRefE, _, _, hOutE⟩ := hEvE
                           have hSubE : ∀ x ∈ ctx.locals, x ∈ eCtx0.locals := fun x hx =>
-                            (lowerSStmts_shape propNames eInit els).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
+                            (lowerSStmts_shape propNames eInit raSt els).2.2 x (by change x ∈ ctxC.locals; rw [hCtxCL]; exact hx)
                           have hRefRestE : SStateRefines props allowCall ctx.params ctx.locals (astE.restoreScope ast) anfE := by
-                            have hPe : eCtx0.params = ctx.params := (lowerSStmts_shape propNames eInit els).2.1.trans hCtxCP
+                            have hPe : eCtx0.params = ctx.params := (lowerSStmts_shape propNames eInit raSt els).2.1.trans hCtxCP
                             exact sStateRefines_restoreScope hSubE hRef (by rw [← hPe]; exact hRefE)
                           let outV := if hasAnyOutputSStmts els then vE?.getD (.vBytes ByteArray.empty) else .vBytes ByteArray.empty
                           have hArm : ∃ anfE',
@@ -4464,14 +4565,15 @@ theorem evalSStmts_lowerSStmts_eq
           rw [hSt] at hWF
           simp only [checkSStmtsWF, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne] at hWF
           obtain ⟨⟨⟨⟨⟨_, hIvNe⟩, hIvNotLoc⟩, _⟩, hWFBody⟩, hWFRest⟩ := hWF
+          let bReads := sstmtsReads body ++ raSt
           let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
-          let bCtx := lowerSStmts propNames bInit body
+          let bCtx := lowerSStmts propNames bInit body bReads
           have hCtx1P : ctx1.params = ctx.params := by simp [ctx1, hSt, lowerSStmt, LowerCtx.emitFresh]
           have hCtx1L : ctx1.locals = ctx.locals := by simp [ctx1, hSt, lowerSStmt, LowerCtx.emitFresh]
           have hB1 : ctx1.bindings = ctx.bindings ++ [⟨tempName bCtx.nextTemp, .loop count bCtx.bindings iv start step, none⟩] := by
-            simp [ctx1, hSt, lowerSStmt, LowerCtx.emitFresh, bInit, bCtx]
+            simp [ctx1, hSt, lowerSStmt, LowerCtx.emitFresh, bInit, bCtx, bReads]
           have hLoop := runSForLoop_lowerSLoop_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-            body count iv step bInit.nextTemp ctx.params ctx.locals start ast anf hIvNe hIvNotLoc hRef hSafeLoc hWFBody
+            body count iv step bInit.nextTemp ctx.params ctx.locals bReads start ast anf hIvNe hIvNotLoc hRef hSafeLoc hWFBody
           dsimp only at hLoop
           rw [← hSt]
           apply hStepLift _ hB1
@@ -5177,26 +5279,26 @@ theorem runSForLoop_lowerSLoop_eq
     (hPropNePre : ∀ p ∈ props, p.name ≠ "txPreimage")
     (hCallee : allowCall = true → CalleeSound props uc cp sMethods aMethods)
     (body : List SStmt) :
-    ∀ (k : Nat) (iv : String) (step : Int) (nextT : Nat) (params locals : List String)
+    ∀ (k : Nat) (iv : String) (step : Int) (nextT : Nat) (params locals bodyReads : List String)
       (cur : Int) (ast : SASTState) (anf : State),
       iv ≠ "txPreimage" →
       locals.contains iv = false →
       SStateRefines props allowCall params locals ast anf →
       (∀ x ∈ locals, isSafeUserName x = true) →
       checkSStmtsWF (props.map (·.name)) sMethods false allowCall (iv :: params) locals body = true →
-      let bCtx := lowerSStmts (props.map (·.name)) { nextTemp := nextT, params := iv :: params, locals, bindings := [] } body
+      let bCtx := lowerSStmts (props.map (·.name)) { nextTemp := nextT, params := iv :: params, locals, bindings := [] } body bodyReads
       match runSForLoop props uc cp sMethods iv body k ast cur step with
       | .error err => runLoopPS props uc cp aMethods iv bCtx.bindings k anf cur step = .error err
       | .ok ast' =>
           ∃ anf',
             runLoopPS props uc cp aMethods iv bCtx.bindings k anf cur step = .ok anf' ∧
             SStateRefines props allowCall params locals ast' anf'
-  | 0, _, _, _, _, _, _, ast, anf, _, _, hRef, _, _ => by
+  | 0, _, _, _, _, _, _, _, ast, anf, _, _, hRef, _, _ => by
       simp only [runSForLoop, runLoopPS]
       exact ⟨anf, rfl, hRef⟩
-  | k + 1, iv, step, nextT, params, locals, cur, ast, anf, hIvNe, hIvNotLoc, hRef, hSafeLoc, hWFBody => by
+  | k + 1, iv, step, nextT, params, locals, bodyReads, cur, ast, anf, hIvNe, hIvNotLoc, hRef, hSafeLoc, hWFBody => by
       let bInit : LowerCtx := { nextTemp := nextT, params := iv :: params, locals, bindings := [] }
-      let bCtx := lowerSStmts (props.map (·.name)) bInit body
+      let bCtx := lowerSStmts (props.map (·.name)) bInit body bodyReads
       let astW : SASTState := { ast with params := (iv, .vBigint cur) :: ast.params }
       let anfW : State := anf.enterLoopIter iv cur
       have hPreW : astW.lookupParam "txPreimage" = ast.lookupParam "txPreimage" := by
@@ -5215,7 +5317,7 @@ theorem runSForLoop_lowerSLoop_eq
             rw [State.shadowedIters_contains_enterLoopIter_ne anf iv x cur hne]
             exact hRef.shadowedNotLocal x hx }
       have hBody := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-        body false bInit astW anfW hRefW hSafeLoc hWFBody
+        body false bInit bodyReads astW anfW hRefW hSafeLoc hWFBody
       dsimp only at hBody
       obtain ⟨newBs, hBsEq, hEvBody⟩ := hBody
       have hBctxBs : bCtx.bindings = newBs := by simpa [bInit, bCtx] using hBsEq
@@ -5229,9 +5331,9 @@ theorem runSForLoop_lowerSLoop_eq
           rcases pB with ⟨_, astNext⟩
           rw [hEvB] at hEvBody
           obtain ⟨anfNext, hEvBN, hRefN, _, _, _⟩ := hEvBody
-          have hSubB : ∀ x ∈ locals, x ∈ bCtx.locals := (lowerSStmts_shape (props.map (·.name)) bInit body).2.2
+          have hSubB : ∀ x ∈ locals, x ∈ bCtx.locals := (lowerSStmts_shape (props.map (·.name)) bInit bodyReads body).2.2
           have hRefN' : SStateRefines props allowCall (iv :: params) bCtx.locals astNext anfNext := by
-            have hPb : bCtx.params = iv :: params := (lowerSStmts_shape (props.map (·.name)) bInit body).2.1
+            have hPb : bCtx.params = iv :: params := (lowerSStmts_shape (props.map (·.name)) bInit bodyReads body).2.1
             rw [← hPb]; exact hRefN
           have hRefRest := sStateRefines_restoreScope hSubB hRefW hRefN'
           let astStrip : SASTState := { astNext.restoreScope astW with params := (astNext.restoreScope astW).params.filter (·.fst != iv) }
@@ -5256,7 +5358,7 @@ theorem runSForLoop_lowerSLoop_eq
                 rw [State.shadowedIters_contains_exitLoopIter_ne anfNext iv x hne]
                 exact hRefRest.shadowedNotLocal x hx }
           have hRec := runSForLoop_lowerSLoop_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
-            body k iv step nextT params locals (cur + step) astStrip anfStrip hIvNe hIvNotLoc hRefStrip hSafeLoc hWFBody
+            body k iv step nextT params locals bodyReads (cur + step) astStrip anfStrip hIvNe hIvNotLoc hRefStrip hSafeLoc hWFBody
           dsimp only at hRec
           simp only [Bind.bind, Except.bind, anfW, hEvBN]
           rw [← hBctxBs]
@@ -5295,7 +5397,7 @@ private theorem calleeSound_lowerStatefulContract
   have hBodyEq : (lowerStatefulMethodOf c m).body = (lowerSStmts (c.properties.map (·.name)) initCtx m.body).bindings := by
     simp [lowerStatefulMethodOf, lowerStatefulMethodIn, effectiveStatefulParams, expandStatefulBodyWith, hPriv, initCtx]
   have hNoCallAnf : noMethodCallBindings (lowerStatefulMethodOf c m).body = true := by
-    rw [hBodyEq]; exact lowerSStmts_noMethodCall (c.properties.map (·.name)) initCtx rfl m.body hNoCall
+    rw [hBodyEq]; exact lowerSStmts_noMethodCall (c.properties.map (·.name)) initCtx [] rfl m.body hNoCall
   have hAnfEq : evalBindingsPSNoCall c.properties uc cp sAnf (lowerStatefulMethodOf c m).body =
       evalBindingsPS c.properties uc cp (lowerStatefulContract c).methods sAnf (lowerStatefulMethodOf c m).body :=
     evalBindingsPSNoCall_eq_evalBindingsPS c.properties uc cp (lowerStatefulContract c).methods sAnf _ hNoCallAnf
@@ -5310,7 +5412,7 @@ private theorem calleeSound_lowerStatefulContract
       txCtxEq := hTxEq
       shadowedNotLocal := fun _ h => nomatch h }
   have hSim := evalSStmts_lowerSStmts_eq c.properties uc cp c.methods (lowerStatefulContract c).methods false
-    hPropSafe hPropNePre (fun h => by cases h) m.body true initCtx sAst sAnf hRef0 (fun _ h => nomatch h) hMWF
+    hPropSafe hPropNePre (fun h => by cases h) m.body true initCtx [] sAst sAnf hRef0 (fun _ h => nomatch h) hMWF
   dsimp only at hSim
   obtain ⟨newBs, hBsEq, hEvSim⟩ := hSim
   have hBodyBs : (lowerStatefulMethodOf c m).body = newBs := by
@@ -5427,7 +5529,7 @@ theorem evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq
       txCtxEq := rfl
       shadowedNotLocal := fun _ h => nomatch h }
   have hSim := evalSStmts_lowerSStmts_eq c.properties uc cp c.methods (lowerStatefulContract c).methods true
-    hPropSafe hPropNePre (fun _ => hCallee) lifted false initCtx ast0 initialAnf hRef0 (fun _ h => nomatch h) hLiftedWF
+    hPropSafe hPropNePre (fun _ => hCallee) lifted false initCtx [] ast0 initialAnf hRef0 (fun _ h => nomatch h) hLiftedWF
   dsimp only at hSim
   obtain ⟨newBs, hBsEq, hEvSim⟩ := hSim
   have hMethodBody : (lowerStatefulMethodOf c m).body = newBs := by
