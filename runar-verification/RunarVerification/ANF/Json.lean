@@ -498,15 +498,27 @@ instance : FromJson ANFMethod where
     let bodyArr ← bodyJ.getArr?
     let body ← bodyArr.toList.mapM (FromJson.fromJson? (α := ANFBinding))
     let isPublic ← j.getObjValAs? Bool "isPublic"
-    return { name, params, body, isPublic }
+    let sigHashType ←
+      match j.getObjVal? "sigHashType" with
+      | .ok (.num n) =>
+          if n.exponent == 0 && n.mantissa >= 0 then pure (some n.mantissa.toNat)
+          else .error "ANFMethod.sigHashType must be a non-negative integer"
+      | .ok .null => pure none
+      | .error _ => pure none
+      | _ => .error "ANFMethod.sigHashType must be a non-negative integer"
+    return { name, params, body, isPublic, sigHashType }
 
 instance : ToJson ANFMethod where
-  toJson m := mkObj [
-    ("name", .str m.name),
-    ("params", .arr (m.params.map ToJson.toJson).toArray),
-    ("body", .arr (m.body.map ToJson.toJson).toArray),
-    ("isPublic", .bool m.isPublic)
-  ]
+  toJson m :=
+    let base := [
+      ("name", .str m.name),
+      ("params", .arr (m.params.map ToJson.toJson).toArray),
+      ("body", .arr (m.body.map ToJson.toJson).toArray),
+      ("isPublic", .bool m.isPublic)
+    ]
+    mkObj (match m.sigHashType with
+      | some sh => base ++ [("sigHashType", .num sh)]
+      | none => base)
 
 /-! ## ANFProgram -/
 

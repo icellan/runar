@@ -312,6 +312,12 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.readonlyCtorArgsValidB_sound
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.emptySigHashPreimage_not_readonlyCtorArgsValid
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.sigHashPreimage_1b_not_readonlyCtorArgsValid
+  let _ := @RunarVerification.Stack.CompSim.BsvConsensusSemantics.checkStrictSigAndPubKeyEnc_rejects_oversized_74B
+  let _ := @RunarVerification.Stack.CompSim.BsvConsensusSemantics.forBsvProfile_v1_consensus_relaxes_policy_flags
+  let _ := @RunarVerification.Stack.CompSim.BsvConsensusLifting.runBsvConsensusMultiSigStrict_topFirst_order_exact
+  let _ := @RunarVerification.Stack.CompSim.BsvConsensusLifting.parseCheckMultiSigFrameWithDummyTopFirst_rejects_5byte_count
+  let _ := @RunarVerification.Stack.CompSim.BsvConsensusLifting.runBsvConsensusBytesStrict_eq_runParsedBytes_of_aligned
+  let _ := @RunarVerification.Stack.CompSim.ConcreteSpendWitnesses.ecDecompressPubKey_uncompressed_65B_valid
   let _ := @RunarVerification.Stack.CompSim.BsvConsensusStatic.bsvConsensusBytesAligned_of_pathStatic_deployed
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_nonPushOnly_rejected
@@ -320,9 +326,15 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.wireStack_op1_push17_op0_normalization
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.p2pkh_any_wire_spend_implies_authorized
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.p2pkh_wire_spend_accepts_of_authorized_sig
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.compileSafe_compiledP2pkh_eq_p2pkhLock25
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.compiled_p2pkh_txBound_any_wire_spend_implies_authorized
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.compiled_p2pkh_txBound_wire_spend_accepts_of_authorized_sig
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.compileHexSafe_complete_stateless_strictBsv_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.txContextOfSpendingTx_hashOutputs_none
   let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.compileHexSafe_complete_stateful_txBound_exactOutput_single_lowS
-  let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.compileHexSafe_complete_stateful_txBound_outputs_none_commits_zero_lowS
+  let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.txContextOfSpendingTx_hashOutputs_none_independent_of_outputs
+  let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.sighashNone_terminal_wf_and_reachable
+  let _ := @RunarVerification.Stack.CompSim.MultiTxProtocolInvariants.ftLedgerStep_preserves_uniqueOutpoints
   let _ := @RunarVerification.Stack.CompSim.MultiTxProtocolInvariants.ftLedgerTrace_supply_conserved
   let _ := @RunarVerification.Stack.CompSim.FtMultiByteMerge.parseCompanionParentTxOutput0MultiByte_serializeSpendingTx
   let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkMinimalDataBytesTR_eq
@@ -793,13 +805,20 @@ private def optStrJson : Option String → String
   | none => "null"
 
 def VerifyResult.toJson (r : VerifyResult) : String :=
-  -- NOTE: Keep `certificate` strictly to its 5 schema keys (`artifact.schema.json` sets
-  -- `additionalProperties: false` on `LeanCertificate`). Emit Wave 45 hardening fields at
-  -- the top level of `VerifyResult`.
+  -- Wave 112 (Audit F10): Emit `hardeningTarget` and `verifierVersion` inside `certificate`
+  -- (both are allowed by `artifact.schema.json`'s `LeanCertificate` definition).
+  let hardTargetCertField :=
+    match r.hardening with
+    | some h =>
+        if h.hardeningTarget == "program" || h.hardeningTarget == "parametric-ctor-template" ||
+           h.hardeningTarget == "canonical-ctor-example" then
+          s!",\"hardeningTarget\":\"{jsonEscape h.hardeningTarget}\""
+        else ""
+    | none => ""
   let certJson :=
     match r.cert with
     | some c =>
-        s!"\{\"theorem\":\"{jsonEscape c.theoremName}\",\"deployment\":\"{c.deploymentMode}\",\"fold\":\"{c.foldMode}\",\"compilerAxioms\":0,\"nativeDecideInTCB\":false}"
+        s!"\{\"theorem\":\"{jsonEscape c.theoremName}\",\"deployment\":\"{c.deploymentMode}\",\"fold\":\"{c.foldMode}\",\"compilerAxioms\":0,\"nativeDecideInTCB\":false{hardTargetCertField},\"verifierVersion\":\"runarVerify-wave112\"}"
     | none => "null"
   let bmJson :=
     match r.byteMatch with
@@ -1728,6 +1747,11 @@ structure SpendVerifyResult where
   acceptedBsv : Bool
   acceptedConsensus : Bool := false
   acceptedPolicy : Bool := false
+  /-- Wave 110 (Audit F4 + F8): Explicit 3-way verdict distinguishing `"accepted"`,
+  `"rejected"`, and `"unsupported"` (e.g. `SIGHASH_CHRONICLE` 0x20 or unsupported opcode)
+  for BOTH independent consensus and policy executions. -/
+  consensusStatus : String := "rejected"
+  policyStatus : String := "rejected"
   acceptedClean : Bool
   txVersion : Int
   chronicle : Bool
@@ -1749,7 +1773,7 @@ def SpendVerifyResult.toJson (r : SpendVerifyResult) : String :=
   let errJson := match r.error with
     | some e => s!"\"{jsonEscape e}\""
     | none => "null"
-  s!"\{\"schemaVersion\":3,\"mode\":\"verify-spend\",\"scope\":\"selected-input-structural\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"txWellFormed\":{r.txWellFormed},\"acceptedBsv\":{r.acceptedBsv},\"acceptedConsensus\":{r.acceptedConsensus},\"acceptedPolicy\":{r.acceptedPolicy},\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"utxoChronicle\":{r.utxoChronicle},\"consensusOnly\":{r.consensusOnly},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigPushOnly\":{r.scriptSigPushOnly},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"totalInputSatoshis\":{r.totalInputSatoshis},\"totalOutputSatoshis\":{r.totalOutputSatoshis},\"feeSatoshis\":{r.feeSatoshis},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
+  s!"\{\"schemaVersion\":3,\"mode\":\"verify-spend\",\"scope\":\"selected-input-structural\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"txWellFormed\":{r.txWellFormed},\"acceptedBsv\":{r.acceptedBsv},\"acceptedConsensus\":{r.acceptedConsensus},\"acceptedPolicy\":{r.acceptedPolicy},\"consensusStatus\":\"{jsonEscape r.consensusStatus}\",\"policyStatus\":\"{jsonEscape r.policyStatus}\",\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"utxoChronicle\":{r.utxoChronicle},\"consensusOnly\":{r.consensusOnly},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigPushOnly\":{r.scriptSigPushOnly},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"totalInputSatoshis\":{r.totalInputSatoshis},\"totalOutputSatoshis\":{r.totalOutputSatoshis},\"feeSatoshis\":{r.feeSatoshis},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
 
 deriving instance Repr for RunarVerification.ANF.Eval.EvalError
 
@@ -1879,68 +1903,60 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
         let tx : CompSim.Bip143TxDerivation.SpendingTx :=
           { version := txVerU32, inputs := inputs, outputs := outputs, locktime := UInt32.ofNat locktime }
         let nonMall := CompSim.BindingVariantAllProof.enforceNonMalleability chronicle txVer
-        -- Wave 106 (F4 + F8): Use the unified `bitcoin-sv v1.2.3` profile (`requireStrictEnc = true`,
-        -- explicit `utxoChronicle` era, consensus vs policy separation for `SIGPUSHONLY` & `CLEANSTACK`).
-        let flags := CompSim.BsvConsensusSemantics.BsvExecFlags.forBsvProfile utxoChronicle chronicle consensusOnly txVer
         let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion chronicle txVer
         let sigPushOnly := CompSim.BsvConsensusSemantics.checkSigPushOnlyBytes unlockBytes
         let sigMin := CompSim.LargeScriptCheckers.checkMinimalDataBytesTR unlockBytes
-        if flags.requireSigPushOnly && !sigPushOnly then
-          return ({
-            name := nm, ok := false, txWellFormed := true, acceptedBsv := false,
-            acceptedConsensus := false, acceptedPolicy := false, acceptedClean := false,
-            txVersion := txVer, chronicle := chronicle, utxoChronicle := utxoChronicle,
-            consensusOnly := consensusOnly, enforceNonMalleability := nonMall,
-            scriptSigPushOnly := false, scriptSigMinimalData := sigMin,
-            inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
-            feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
-            error := some "unlockingScriptHex failed SCRIPT_VERIFY_SIGPUSHONLY (non-push opcode in scriptSig)"
-          } : SpendVerifyResult)
-        if flags.requireMinimalPush && !sigMin then
-          return ({
-            name := nm, ok := false, txWellFormed := true, acceptedBsv := false,
-            acceptedConsensus := false, acceptedPolicy := false, acceptedClean := false,
-            txVersion := txVer, chronicle := chronicle, utxoChronicle := utxoChronicle,
-            consensusOnly := consensusOnly, enforceNonMalleability := nonMall,
-            scriptSigPushOnly := sigPushOnly, scriptSigMinimalData := false,
-            inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
-            feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
-            error := some "unlockingScriptHex failed BIP-62 MINIMALDATA under nVersion <= 1"
-          } : SpendVerifyResult)
-        let env := CompSim.BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes verifier flags
-        let emptyState : Stack.Eval.StackState :=
-          { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
-        match CompSim.BsvConsensusLifting.runBsvConsensusBytesStrict env unlockBytes emptyState with
-        | .error e =>
-            return ({
-              name := nm, ok := false, txWellFormed := true, acceptedBsv := false,
-              acceptedConsensus := false, acceptedPolicy := false, acceptedClean := false,
-              txVersion := txVer, chronicle := chronicle, utxoChronicle := utxoChronicle,
-              consensusOnly := consensusOnly, enforceNonMalleability := nonMall,
-              scriptSigPushOnly := sigPushOnly, scriptSigMinimalData := sigMin,
-              inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
-              feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
-              error := some s!"unlocking script execution failed: {reprStr e}"
-            } : SpendVerifyResult)
-        | .ok afterUnlock =>
-            let lockRes := CompSim.BsvConsensusLifting.runBsvConsensusBytesStrict env lockBytes { afterUnlock with altstack := [] }
-            let consensusOk := CompSim.BsvConsensusSemantics.scriptAcceptsBsv false lockRes
-            let policyOk := CompSim.BsvConsensusSemantics.scriptAcceptsBsv nonMall lockRes && sigPushOnly
-            let bsvOk := if consensusOnly then consensusOk else CompSim.BsvConsensusSemantics.scriptAcceptsBsv flags.requireCleanStack lockRes
-            let cleanOk := CompSim.ConsensusHardening.scriptAcceptsClean lockRes
-            let err? := if bsvOk then none else match lockRes with
-              | .error e => some s!"locking script execution failed: {reprStr e}"
-              | .ok st => some s!"BSV CLEANSTACK / truthy check failed (stackHeight={st.stack.length}, altHeight={st.altstack.length})"
-            return ({
-              name := nm, ok := bsvOk, txWellFormed := true, acceptedBsv := bsvOk,
-              acceptedConsensus := consensusOk, acceptedPolicy := policyOk, acceptedClean := cleanOk,
-              txVersion := txVer, chronicle := chronicle, utxoChronicle := utxoChronicle,
-              consensusOnly := consensusOnly, enforceNonMalleability := nonMall,
-              scriptSigPushOnly := sigPushOnly, scriptSigMinimalData := sigMin,
-              inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
-              feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
-              error := err?
-            } : SpendVerifyResult)
+        -- Wave 110 (Audit F4 + F8): Evaluate the BLOCK CONSENSUS profile and MEMPOOL POLICY profile
+        -- INDEPENDENTLY from the original `unlockBytes` and `lockBytes`, using separate
+        -- `bsvConsensusEnvOfUnlockScript` (unlock) and `bsvConsensusEnvOfSpendingTx` (lock)
+        -- contexts, and explicitly distinguishing `"accepted"`, `"rejected"`, and `"unsupported"`!
+        let evalUnderProfile (consOnly : Bool) : Bool × String × Bool × Option String :=
+          let pFlags := CompSim.BsvConsensusSemantics.BsvExecFlags.forBsvProfile utxoChronicle chronicle consOnly txVer
+          if pFlags.requireSigPushOnly && !sigPushOnly then
+            (false, "rejected", false, some "unlockingScriptHex failed SCRIPT_VERIFY_SIGPUSHONLY (non-push opcode in scriptSig)")
+          else if pFlags.requireMinimalPush && !sigMin then
+            (false, "rejected", false, some "unlockingScriptHex failed BIP-62 MINIMALDATA under nVersion <= 1")
+          else
+            let unlockEnv := CompSim.BsvConsensusLifting.bsvConsensusEnvOfUnlockScript tx inputIdx unlockBytes lockBytes verifier pFlags
+            let lockEnv := CompSim.BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx lockBytes verifier pFlags
+            let emptyState : Stack.Eval.StackState :=
+              { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
+            match CompSim.BsvConsensusLifting.runBsvConsensusBytesStrict unlockEnv unlockBytes emptyState with
+            | .error (.unsupported msg) =>
+                (false, "unsupported", false, some s!"unsupported unlocking script feature: {msg}")
+            | .error e =>
+                (false, "rejected", false, some s!"unlocking script execution failed: {reprStr e}")
+            | .ok afterUnlock =>
+                let lockRes := CompSim.BsvConsensusLifting.runBsvConsensusBytesStrict lockEnv lockBytes { afterUnlock with altstack := [] }
+                match lockRes with
+                | .error (.unsupported msg) =>
+                    let isUnsup := msg.startsWith "SIGHASH_CHRONICLE" || msg.endsWith "disabled on pre-Chronicle UTXO" || msg.startsWith "parse error:"
+                    (false, if isUnsup then "unsupported" else "rejected", false, some s!"locking script execution failed: {msg}")
+                | .error e =>
+                    (false, "rejected", false, some s!"locking script execution failed: {reprStr e}")
+                | .ok st =>
+                    let okProf := CompSim.BsvConsensusSemantics.scriptAcceptsBsv pFlags.requireCleanStack (.ok st)
+                    let cleanProf := CompSim.ConsensusHardening.scriptAcceptsClean (.ok st)
+                    if okProf then (true, "accepted", cleanProf, none)
+                    else (false, "rejected", cleanProf,
+                      some s!"BSV CLEANSTACK / truthy check failed (stackHeight={st.stack.length}, altHeight={st.altstack.length})")
+        let (consensusOk, consensusStatus, consensusClean, consensusErr?) := evalUnderProfile true
+        let (policyOk, policyStatus, policyClean, policyErr?) := evalUnderProfile false
+        let bsvOk := if consensusOnly then consensusOk else policyOk
+        let cleanOk := if consensusOnly then consensusClean else policyClean
+        let err? := if consensusOnly then consensusErr? else policyErr?
+        return ({
+          name := nm, ok := bsvOk, txWellFormed := true, acceptedBsv := bsvOk,
+          acceptedConsensus := consensusOk, acceptedPolicy := policyOk,
+          consensusStatus := consensusStatus, policyStatus := policyStatus,
+          acceptedClean := cleanOk,
+          txVersion := txVer, chronicle := chronicle, utxoChronicle := utxoChronicle,
+          consensusOnly := consensusOnly, enforceNonMalleability := nonMall,
+          scriptSigPushOnly := sigPushOnly, scriptSigMinimalData := sigMin,
+          inputIndex := inputIdx, totalInputSatoshis := totalIn, totalOutputSatoshis := totalOut,
+          feeSatoshis := fee, lockingBytes := lockBytes.size, unlockingBytes := unlockBytes.size,
+          error := err?
+        } : SpendVerifyResult)
       match parseRes with
       | .ok res => res
       | .error msg => fail nm msg
@@ -1993,6 +2009,25 @@ private def runVerifySpendSelfChecks : Array String := Id.run do
   let txBadVer := "{\"name\":\"f6-ver-overflow\",\"version\":4294967297,\"chronicle\":true,\"inputs\":[{\"prevTxid\":\"" ++ txid ++ "\",\"prevVout\":0,\"prevSatoshis\":1000}],\"outputs\":[{\"satoshis\":900,\"lockingScriptHex\":\"51\"}],\"lockingScriptHex\":\"52935587\",\"unlockingScriptHex\":\"0103\"}"
   if (verifySpendJson txBadVer).ok then
     errs := errs.push "[verify-spend-f6] out-of-range version=4294967297 tx was unexpectedly accepted"
+  -- Wave 110 (Audit F4 + F8): Independent consensus vs policy profile regressions!
+  -- 1. v1 non-minimal push (`4c0103` = OP_PUSHDATA1 1 0x03): consensus=accepted, policy=rejected!
+  let rF8_1 := verifySpendJson (mkSpec "f8-v1-nonmin-push" 1 "4c0103" "5387")
+  if rF8_1.ok || !rF8_1.acceptedConsensus || rF8_1.acceptedPolicy || rF8_1.consensusStatus != "accepted" || rF8_1.policyStatus != "rejected" then
+    errs := errs.push s!"[verify-spend-f8] v1 non-minimal push expected consensus=accepted/policy=rejected, got cons={rF8_1.consensusStatus} pol={rF8_1.policyStatus}"
+  -- 2. v1 non-empty dummy in 0-of-0 multisig (`51` / `0000ae`): consensus=accepted, policy=rejected!
+  let rF8_2 := verifySpendJson (mkSpec "f8-v1-nulldummy" 1 "51" "0000ae")
+  if rF8_2.ok || !rF8_2.acceptedConsensus || rF8_2.acceptedPolicy then
+    errs := errs.push s!"[verify-spend-f8] v1 non-empty dummy expected consensus=accepted/policy=rejected, got cons={rF8_2.consensusStatus} pol={rF8_2.policyStatus}"
+  -- 3. v2 computed non-push scriptSig (`515193` / `5287`): BOTH consensus=accepted AND policy=accepted!
+  let rF8_3 := verifySpendJson (mkSpec "f8-v2-computed-ss" 2 "515193" "5287")
+  if !rF8_3.ok || !rF8_3.acceptedConsensus || !rF8_3.acceptedPolicy then
+    errs := errs.push s!"[verify-spend-f8] v2 computed scriptSig expected both accepted, got cons={rF8_3.consensusStatus} pol={rF8_3.policyStatus}"
+  -- 4. SIGHASH_CHRONICLE (`0x61` = 0x41 | 0x20): explicitly reported as status="unsupported"!
+  let pk33Hex := "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+  let chronSigHex := "300602010102010161"
+  let rF8_4 := verifySpendJson (mkSpec "f8-chronicle-sighash-unsup" 2 ("09" ++ chronSigHex) ("21" ++ pk33Hex ++ "ac"))
+  if rF8_4.ok || rF8_4.consensusStatus != "unsupported" || rF8_4.policyStatus != "unsupported" then
+    errs := errs.push s!"[verify-spend-f8] SIGHASH_CHRONICLE expected status=unsupported, got cons={rF8_4.consensusStatus} pol={rF8_4.policyStatus}"
   return errs
 
 /-- Built-in self-test for `--verify-deployed` (Waves 72B & 77B):
@@ -2236,6 +2271,7 @@ private def anfMethodsEq : List ANFMethod → List ANFMethod → Bool
   | [], [] => true
   | m1 :: r1, m2 :: r2 =>
       m1.name == m2.name && m1.params == m2.params && m1.isPublic == m2.isPublic &&
+      m1.sigHashType == m2.sigHashType &&
       anfBindingsEq m1.body m2.body && anfMethodsEq r1 r2
   | _, _ => false
 

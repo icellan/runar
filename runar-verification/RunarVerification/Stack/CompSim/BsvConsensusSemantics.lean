@@ -761,21 +761,29 @@ def BsvExecFlags.nVersion2 : BsvExecFlags :=
     requireStrictEnc := false, utxoChronicleEra := true,
     requireSigPushOnly := false, requireCleanStack := false }
 
-/-- Wave 106 (F4 + F8): Unified `bitcoin-sv v1.2.3` execution profile separating spent-UTXO
-Chronicle era (`utxoChronicle`), spending transaction Chronicle activation (`txChronicle`,
-`txVersion`), and consensus vs relay policy (`consensusOnly`), with `requireStrictEnc = true`. -/
+/-- Wave 106 + Wave 110 (F4 + F8): Unified `bitcoin-sv v1.2.3` execution profile separating
+spent-UTXO Chronicle era (`utxoChronicle`), spending transaction Chronicle activation (`txChronicle`,
+`txVersion`), and block consensus vs mempool policy (`consensusOnly`), with `requireStrictEnc = true`.
+Matches `bitcoin-sv v1.2.3` (`verify_script_flags.cpp:32-81` & `policy.h:178-243`, empirically
+verified against `bsvs --config sv`):
+- Block consensus (`consensusOnly = true`) for `nVersion <= 1`: enforces `NULLFAIL`, `SIGPUSHONLY`,
+  `STRICTENC`, `postGenesis`, while NOT enabling policy-only `MINIMALDATA`, `NULLDUMMY`, `CLEANSTACK`.
+- Mempool policy (`consensusOnly = false`) for `nVersion <= 1`: additionally enforces `MINIMALDATA`
+  (push + numeric), `NULLDUMMY`, and `CLEANSTACK`.
+- Chronicle `nVersion > 1`: relaxes `NULLFAIL`, `NULLDUMMY`, `MINIMALDATA`, `SIGPUSHONLY`, `CLEANSTACK`
+  under both block consensus and policy while retaining `STRICTENC` and `postGenesis`. -/
 def BsvExecFlags.forBsvProfile (utxoChronicle txChronicle consensusOnly : Bool) (txVersion : Int) :
     BsvExecFlags :=
   let nonMall := !(txChronicle && txVersion > 1)
   { requireNullFail := nonMall
-    requireNullDummy := nonMall
-    requireMinimalNum := nonMall
-    requireMinimalPush := nonMall
+    requireNullDummy := nonMall && !consensusOnly
+    requireMinimalNum := nonMall && !consensusOnly
+    requireMinimalPush := nonMall && !consensusOnly
     requireMinimalIf := false
     postGenesis := true
     requireStrictEnc := true
     utxoChronicleEra := utxoChronicle
-    requireSigPushOnly := nonMall || !consensusOnly
+    requireSigPushOnly := nonMall
     requireCleanStack := nonMall && !consensusOnly }
 
 /-- Permissive non-BIP-146 (`requireNullFail = false`) execution preset — distinct from BSV
@@ -1238,6 +1246,8 @@ def checkStrictSigAndPubKeyEnc (sig pk : ByteArray) : EvalResult Bool :=
       let base := sighashType &&& 0x1f
       if base != 0x01 && base != 0x02 && base != 0x03 then
         .error (.typeError "STRICTENC: invalid sighash base type")
+      else if sig.size < 9 || sig.size > 73 then
+        .error (.typeError "STRICTENC: DER signature length outside [9, 73] bytes")
       else if !isValidDerSigEncoding derSig then
         .error (.typeError "STRICTENC: invalid DER signature encoding")
       else
@@ -1313,8 +1323,33 @@ theorem txBoundCheckSigStrict_aborts_chronicle_sighash_bit
   have hC : ((sig.get! (sig.size - 1) &&& 0x20) != 0) = true := bne_iff_ne.mpr hChron
   simp [hPk, hNe, hF, hC]
 
+/-- Wave 110 (Audit F4): Structurally valid-looking 74-byte DER+sighash signature (`r=34B, s=33B`)
+is PROVABLY rejected by `checkStrictSigAndPubKeyEnc` (matching `bitcoin-sv v1.2.3` 73-byte cap
+in `IsValidSignatureEncoding`, `interpreter.cpp:192-200`). -/
+theorem checkStrictSigAndPubKeyEnc_rejects_oversized_74B :
+    let pk33 := ByteArray.mk (#[0x02] ++ Array.replicate 32 0x11)
+    let sig74 := ByteArray.mk (#[0x30, 0x47, 0x02, 0x22] ++ Array.replicate 34 0x01 ++
+                               #[0x02, 0x21] ++ Array.replicate 33 0x01 ++ #[0x41])
+    checkStrictSigAndPubKeyEnc sig74 pk33 =
+      .error (.typeError "STRICTENC: DER signature length outside [9, 73] bytes") := rfl
+
+/-- Wave 110 (Audit F8): Under `nVersion = 1` block consensus (`consensusOnly = true`),
+`forBsvProfile` disables policy-only `MINIMALDATA`, `NULLDUMMY`, and `CLEANSTACK` while
+retaining consensus `NULLFAIL`, `SIGPUSHONLY`, and `STRICTENC`. -/
+theorem forBsvProfile_v1_consensus_relaxes_policy_flags :
+    let fCons := BsvExecFlags.forBsvProfile true true true 1
+    let fPol  := BsvExecFlags.forBsvProfile true true false 1
+    fCons.requireMinimalPush = false ∧ fCons.requireMinimalNum = false ∧
+    fCons.requireNullDummy = false ∧ fCons.requireCleanStack = false ∧
+    fCons.requireNullFail = true ∧ fCons.requireSigPushOnly = true ∧ fCons.requireStrictEnc = true ∧
+    fPol.requireMinimalPush = true ∧ fPol.requireMinimalNum = true ∧
+    fPol.requireNullDummy = true ∧ fPol.requireCleanStack = true := by
+  decide +kernel
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
+#audit_axioms checkStrictSigAndPubKeyEnc_rejects_oversized_74B
+#audit_axioms forBsvProfile_v1_consensus_relaxes_policy_flags
 #audit_axioms txBoundCheckSigStrict_aborts_missing_forkId_even_chronicleV2
 #audit_axioms txBoundCheckSigStrict_aborts_bad_pubkey_even_empty_sig
 #audit_axioms txBoundCheckSigStrict_aborts_chronicle_sighash_bit
