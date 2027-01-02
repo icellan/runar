@@ -486,7 +486,9 @@ def parseCheckMultiSigFrame (s : StackState) :
   match s.pop? with
   | none => .error (.unsupported "OP_CHECKMULTISIG: empty stack")
   | some (nVal, s1) =>
-      match asNonNegativeNat? nVal with
+      -- Wave 106 (F8): Decode multisig key/sig counts via `asNonNegativeNatNum?` so minimal
+      -- byte-encoded counts ≥ 17 (e.g. `01 11` for 17) match `bitcoin-sv v1.2.3` `interpreter.cpp:1519-1536`.
+      match asNonNegativeNatNum? nVal with
       | none => .error (.typeError "OP_CHECKMULTISIG expects pubkey count")
       | some n =>
           match popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with
@@ -495,7 +497,7 @@ def parseCheckMultiSigFrame (s : StackState) :
               match s2.pop? with
               | none => .error (.unsupported "OP_CHECKMULTISIG: missing signature count")
               | some (mVal, s3) =>
-                  match asNonNegativeNat? mVal with
+                  match asNonNegativeNatNum? mVal with
                   | none => .error (.typeError "OP_CHECKMULTISIG expects signature count")
                   | some m =>
                       if m > n then

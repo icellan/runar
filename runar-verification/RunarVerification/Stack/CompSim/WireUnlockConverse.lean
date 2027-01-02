@@ -583,13 +583,607 @@ private def sample25BP2pkh : ByteArray :=
       | .error _ => false
   | .error _ => false
 
-/-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
+/-! ## Part 3 (Wave 108, Audit F3): Wire-Level Representation Normalization, Forward Spendability,
+and Arbitrary-Wire-Spend Authorization Converse Directly on `runBsvConsensusBytesStrict` -/
+
+/-- Wave 108 (Audit F3): Exact wire representation & normalization lemma on `runBsvConsensusBytesStrict`.
+Connects raw wire bytes (`OP_1` = `#[0x51]`, minimal push `17` = `#[0x01, 0x11]`, `OP_0` = `#[0x00]`)
+through `parseScriptWithOffsets` + `runBsvConsensusBytesStrict` directly to `asBool?`, `asNum?`,
+and `asBytesNum?`. -/
+theorem wireStack_op1_push17_op0_normalization (env : BsvConsensusEnv)
+    (hPG : env.flags.postGenesis = true) :
+    let empty : StackState := {}
+    (runBsvConsensusBytesStrict env (ByteArray.mk #[0x51]) empty =
+      .ok { empty with stack := [.vBigint 1] } ∧
+      asBool? (.vBigint 1) = some true ∧
+      asNum? (.vBigint 1) = some 1 ∧
+      asBytesNum? (.vBigint 1) = some (ByteArray.mk #[0x01])) ∧
+    (runBsvConsensusBytesStrict env (ByteArray.mk #[0x01, 0x11]) empty =
+      .ok { empty with stack := [.vBytes (ByteArray.mk #[0x11])] } ∧
+      asBool? (.vBytes (ByteArray.mk #[0x11])) = some true ∧
+      asNum? (.vBytes (ByteArray.mk #[0x11])) = some 17 ∧
+      asBytesNum? (.vBytes (ByteArray.mk #[0x11])) = some (ByteArray.mk #[0x11])) ∧
+    (runBsvConsensusBytesStrict env (ByteArray.mk #[0x00]) empty =
+      .ok { empty with stack := [.vBigint 0] } ∧
+      asBool? (.vBigint 0) = some false ∧
+      asNum? (.vBigint 0) = some 0 ∧
+      asBytesNum? (.vBigint 0) = some ByteArray.empty) := by
+  have hS1 : splitTopLevelOpReturn (ByteArray.mk #[0x51]) = (ByteArray.mk #[0x51], none) := by decide +kernel
+  have hP1 : parseScriptWithOffsets (ByteArray.mk #[0x51]) = .ok [.leaf (.push (.bigint 1)) 0 1 false false] := by
+    unfold parseScriptWithOffsets parseOpsSpanned
+    have hL : (ByteArray.mk #[0x51]).toList = [0x51] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    rw [hL]; simp [parseOpsSpannedFuel, parseStackOpSpannedFuel, Parse.parsePushVal?, isNonMinimalPushHead]
+  have hS17 : splitTopLevelOpReturn (ByteArray.mk #[0x01, 0x11]) = (ByteArray.mk #[0x01, 0x11], none) := by decide +kernel
+  have hP17 : parseScriptWithOffsets (ByteArray.mk #[0x01, 0x11]) = .ok [.leaf (.push (.bytes (ByteArray.mk #[0x11]))) 0 2 false false] := by
+    unfold parseScriptWithOffsets parseOpsSpanned
+    have hL : (ByteArray.mk #[0x01, 0x11]).toList = [0x01, 0x11] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    rw [hL]
+    simp [parseOpsSpannedFuel, parseStackOpSpannedFuel, Parse.parsePushVal?, Parse.takeBytes,
+      Parse.decodeLiteralPush, isNonMinimalPushHead, Bind.bind, Except.bind]
+  have hS0 : splitTopLevelOpReturn (ByteArray.mk #[0x00]) = (ByteArray.mk #[0x00], none) := by decide +kernel
+  have hP0 : parseScriptWithOffsets (ByteArray.mk #[0x00]) = .ok [.leaf (.push (.bigint 0)) 0 1 false false] := by
+    unfold parseScriptWithOffsets parseOpsSpanned
+    have hL : (ByteArray.mk #[0x00]).toList = [0x00] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    rw [hL]; simp [parseOpsSpannedFuel, parseStackOpSpannedFuel, Parse.parsePushVal?, isNonMinimalPushHead]
+  refine ⟨⟨?_, rfl, rfl, by decide +kernel⟩, ⟨?_, by decide +kernel, by decide +kernel, rfl⟩, ⟨?_, rfl, rfl, by decide +kernel⟩⟩
+  · unfold runBsvConsensusBytesStrict
+    rw [if_pos hPG, hS1]; dsimp only; rw [hP1]
+    simp [runBsvConsensusSpannedOpsStrictAux, isOpReturnOp, stepBsvConsensusNonIfStrict, stepNonIf, StackState.push]
+  · unfold runBsvConsensusBytesStrict
+    rw [if_pos hPG, hS17]; dsimp only; rw [hP17]
+    simp [runBsvConsensusSpannedOpsStrictAux, isOpReturnOp, stepBsvConsensusNonIfStrict, stepNonIf, StackState.push]
+  · unfold runBsvConsensusBytesStrict
+    rw [if_pos hPG, hS0]; dsimp only; rw [hP0]
+    simp [runBsvConsensusSpannedOpsStrictAux, isOpReturnOp, stepBsvConsensusNonIfStrict, stepNonIf, StackState.push]
+
+/-- Standard 25-byte mainnet P2PKH locking script (`76 a9 14 <20B pkh> 88 ac`). -/
+def p2pkhLock25 (pkh : ByteArray) : ByteArray :=
+  ByteArray.mk #[0x76, 0xa9, 0x14] ++ pkh ++ ByteArray.mk #[0x88, 0xac]
+
+/-- Direct minimal push encoding for wire payloads with `2 ≤ bs.size ≤ 75` (covering 33/65B
+public keys and 70–73B DER+sighash signatures). -/
+def emitDirectPush (bs : ByteArray) : ByteArray :=
+  ByteArray.mk #[UInt8.ofNat bs.size] ++ bs
+
+private theorem takeBytes_append_wuc : ∀ (n : Nat) (xs ys : List UInt8), xs.length = n →
+    Parse.takeBytes n (xs ++ ys) = .ok (xs, ys)
+  | 0, [], ys, _ => rfl
+  | 0, _ :: _, _, h => by simp at h
+  | k + 1, [], _, h => by simp at h
+  | k + 1, x :: xs, ys, h => by
+      simp only [List.length_cons, Nat.succ.injEq] at h
+      simp only [List.cons_append, Parse.takeBytes, takeBytes_append_wuc k xs ys h, Bind.bind, Except.bind]
+
+private theorem p2pkhLock25_toList_wuc (pkh : ByteArray) :
+    (p2pkhLock25 pkh).toList = [0x76, 0xa9, 0x14] ++ pkh.toList ++ [0x88, 0xac] := by
+  unfold p2pkhLock25
+  rw [RunarVerification.Script.Parse.ByteArray.toList_append,
+      RunarVerification.Script.Parse.ByteArray.toList_append]
+  simp [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+
+private theorem p2pkhLock25_cleanPrefix_wuc (pkh : ByteArray) (h20 : pkh.size = 20) :
+    codePrefixCleanForOpReturn (p2pkhLock25 pkh).toList 0 = true := by
+  rw [p2pkhLock25_toList_wuc]
+  have hLen : pkh.toList.length = 20 := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; exact h20
+  have hDrop : (pkh.toList ++ [0x88, 0xac]).drop 20 = [0x88, 0xac] := by
+    rw [List.drop_append_of_le_length (by omega), List.drop_eq_nil_of_le (by omega), List.nil_append]
+  have hStep3 : codePrefixCleanForOpReturn (20 :: (pkh.toList ++ [0x88, 0xac])) 0 = true := by
+    rw [codePrefixCleanForOpReturn.eq_def]
+    simp [hLen, hDrop, codePrefixCleanForOpReturn]
+  simp [codePrefixCleanForOpReturn, hStep3]
+
+private theorem p2pkhLock25_parseSpanned_wuc (pkh : ByteArray) (h20 : pkh.size = 20) :
+    parseScriptWithOffsets (p2pkhLock25 pkh) =
+      .ok [ .leaf .dup 0 1 false false
+          , .leaf (.opcode "OP_HASH160") 1 2 false false
+          , .leaf (.push (.bytes pkh)) 2 23 false false
+          , .leaf (.opcode "OP_EQUALVERIFY") 23 24 false false
+          , .leaf (.opcode "OP_CHECKSIG") 24 25 false false ] := by
+  unfold parseScriptWithOffsets parseOpsSpanned
+  rw [p2pkhLock25_toList_wuc]
+  have hLenL : pkh.toList.length = 20 := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; exact h20
+  have hTotLen : ([0x76, 0xa9, 0x14] ++ pkh.toList ++ [0x88, 0xac]).length = 25 := by
+    simp [List.length_append, hLenL]
+  rw [hTotLen]
+  have hTake := takeBytes_append_wuc 20 pkh.toList [0x88, 0xac] hLenL
+  have hBA : ByteArray.mk pkh.toList.toArray = pkh := by
+    apply ByteArray.ext
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+  have hOp169 : opcodeName? 169 = some "OP_HASH160" := by decide
+  have hOp136 : opcodeName? 136 = some "OP_EQUALVERIFY" := by decide
+  have hOp172 : opcodeName? 172 = some "OP_CHECKSIG" := by decide
+  simp [List.cons_append, List.nil_append,
+    parseOpsSpannedFuel, parseStackOpSpannedFuel, Parse.parsePushVal?, Parse.decodeLiteralPush,
+    Parse.parseStackOp1?, isNonMinimalPushHead, hTake, hBA, hLenL,
+    hOp169, hOp136, hOp172, Bind.bind, Except.bind]
+
+private theorem runBsvConsensusSpannedOpsStrictAux_leaf_nonCS
+    (env : BsvConsensusEnv) (op : StackOp) (a b : Nat) (rest : List SpannedOp) (s : StackState)
+    (hH : env.halted = false) (hNotRet : isOpReturnOp op = false) (hNotCS : op ≠ .opcode "OP_CODESEPARATOR") :
+    runBsvConsensusSpannedOpsStrictAux env (.leaf op a b false false :: rest) s =
+      match stepBsvConsensusNonIfStrict env op s with
+      | .error e => .error e
+      | .ok s1 => runBsvConsensusSpannedOpsStrictAux env rest s1 := by
+  rw [runBsvConsensusSpannedOpsStrictAux.eq_def]
+  simp only [hH, hNotRet, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+  cases stepBsvConsensusNonIfStrict env op s with
+  | error e => rfl
+  | ok s1 =>
+      cases op with
+      | opcode c =>
+          by_cases hc : c = "OP_CODESEPARATOR"
+          · subst hc; exact absurd rfl hNotCS
+          · simp
+      | _ => rfl
+
+private theorem byteArray_eq_of_toList_eq_wuc (a b : ByteArray) (h : a.toList = b.toList) : a = b := by
+  cases a with | mk da => cases b with | mk db =>
+  simp only [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList] at h
+  exact congrArg ByteArray.mk (Array.ext' h)
+
+/-- **Wave 108 Headline Converse (Audit F3 — Arbitrary-Wire-Spend Authorization Theorem):**
+For **ANY** 20-byte `pkh`, **ANY** `BsvConsensusEnv` (`postGenesis = true`, `requireStrictEnc = true`,
+`codeSepOffset = 0`), **ANY** `enforceCleanStack : Bool` (covering BOTH strict v1 `CLEANSTACK` AND
+relaxed Chronicle v2!), and **ANY** raw unlocking script `unlockBytes : ByteArray` (whether push-only
+OR an arbitrary computed stack!):
+
+If executing `unlockBytes` from an empty stack produces `afterUnlock` and executing `p2pkhLock25 pkh`
+from `{ afterUnlock with altstack := [] }` in `runBsvConsensusBytesStrict` is accepted by
+`scriptAcceptsBsv enforceCleanStack`, THEN there exist wire stack values `vPk, vSig`, normalized byte
+vectors `pk, sig`, residual stack `extraStack`, and sighash digest `sh` such that:
+1. `afterUnlock.stack = vPk :: vSig :: extraStack`,
+2. `asBytesNum? vPk = some pk ∧ asBytesNum? vSig = some sig`,
+3. `ANF.Eval.Crypto.hash160 pk = pkh`,
+4. `checkStrictSigAndPubKeyEnc sig pk = .ok true` (valid pubkey encoding, `FORKID` set, legal base
+   sighash type `{1,2,3}`, no `SIGHASH_CHRONICLE`, strict DER minimal integers),
+5. `env.computeSighash 0 (sig.get! (sig.size - 1)) = some sh ∧ env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh = true`, AND
+6. `enforceCleanStack = true → extraStack = []` (proving both strict v1 clean stack AND that
+   arbitrary residual `extraStack` under Chronicle v2 cannot bypass authorization)! -/
+theorem p2pkh_any_wire_spend_implies_authorized
+    (env : BsvConsensusEnv) (enforceCleanStack : Bool)
+    (pkh unlockBytes : ByteArray) (afterUnlock : StackState)
+    (h20 : pkh.size = 20)
+    (hPG : env.flags.postGenesis = true)
+    (hStrict : env.flags.requireStrictEnc = true)
+    (hCS0 : env.codeSepOffset = 0)
+    (_hUnlock : runBsvConsensusBytesStrict env unlockBytes {} = .ok afterUnlock)
+    (hAccept : scriptAcceptsBsv enforceCleanStack
+      (runBsvConsensusBytesStrict env (p2pkhLock25 pkh) { afterUnlock with altstack := [] }) = true) :
+    ∃ (vPk vSig : Value) (pk sig sh : ByteArray) (extraStack : List Value),
+      afterUnlock.stack = vPk :: vSig :: extraStack ∧
+      asBytesNum? vPk = some pk ∧
+      asBytesNum? vSig = some sig ∧
+      ANF.Eval.Crypto.hash160 pk = pkh ∧
+      checkStrictSigAndPubKeyEnc sig pk = .ok true ∧
+      env.computeSighash 0 (sig.get! (sig.size - 1)) = some sh ∧
+      env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh = true ∧
+      (enforceCleanStack = true → extraStack = []) := by
+  have hSplit := splitTopLevelOpReturn_clean_self (p2pkhLock25 pkh) (p2pkhLock25_cleanPrefix_wuc pkh h20)
+  have hParse := p2pkhLock25_parseSpanned_wuc pkh h20
+  unfold runBsvConsensusBytesStrict at hAccept
+  rw [if_pos hPG, hSplit] at hAccept
+  dsimp only at hAccept
+  rw [hParse] at hAccept
+  dsimp only at hAccept
+  let env0 : BsvConsensusEnv := { env with halted := false }
+  let s0 : StackState := { afterUnlock with altstack := [] }
+  have hE0H : env0.halted = false := rfl
+  rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 .dup 0 1 _ s0 hE0H rfl (fun h => by cases h)] at hAccept
+  cases hAfter : afterUnlock with
+  | mk stk0 alt0 outs0 props0 pre0 =>
+  subst hAfter
+  cases hStk0 : stk0 with
+  | nil =>
+      have hStep0 : stepBsvConsensusNonIfStrict env0 .dup s0 = .error (.unsupported "OP_DUP: empty stack") := by
+        simp [s0, hStk0, stepBsvConsensusNonIfStrict, stepNonIf, applyDup]
+      rw [hStep0] at hAccept; simp [scriptAcceptsBsv] at hAccept
+  | cons vPk rest1 =>
+      have hStep1 : stepBsvConsensusNonIfStrict env0 .dup s0 = .ok { s0 with stack := vPk :: vPk :: rest1 } := by
+        simp [s0, hStk0, stepBsvConsensusNonIfStrict, stepNonIf, applyDup, StackState.push]
+      rw [hStep1] at hAccept; dsimp only at hAccept
+      rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.opcode "OP_HASH160") 1 2 _ _ hE0H rfl
+        (fun h => by injection h with hc; exact absurd hc (by decide))] at hAccept
+      cases hPkB : asBytesNum? vPk with
+      | none =>
+          have hStep2Err : ∃ e, stepBsvConsensusNonIfStrict env0 (.opcode "OP_HASH160")
+              { s0 with stack := vPk :: vPk :: rest1 } = .error e := by
+            unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+            have hNum0 : numericOperandCount "OP_HASH160" = 0 := rfl
+            simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+            have hN1 : ("OP_HASH160" == "OP_2MUL" || "OP_HASH160" == "OP_2DIV") = false := by decide
+            have hN2 : ("OP_HASH160" == "OP_CHECKSIG") = false := by decide
+            have hN3 : ("OP_HASH160" == "OP_CHECKSIGVERIFY") = false := by decide
+            have hN4 : ("OP_HASH160" == "OP_CHECKMULTISIG") = false := by decide
+            have hN5 : ("OP_HASH160" == "OP_CHECKMULTISIGVERIFY") = false := by decide
+            have hN6 : ("OP_HASH160" == "OP_NUM2BIN") = false := by decide
+            simp only [hN1, hN2, hN3, hN4, hN5, hN6, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+            simp [runOpcode, liftBytesNumUnary, StackState.pop?, hPkB]
+          obtain ⟨e, hE2⟩ := hStep2Err
+          rw [hE2] at hAccept; simp [scriptAcceptsBsv] at hAccept
+      | some pk =>
+          have hStep2Ok : stepBsvConsensusNonIfStrict env0 (.opcode "OP_HASH160")
+              { s0 with stack := vPk :: vPk :: rest1 } =
+              .ok { s0 with stack := .vBytes (ANF.Eval.Crypto.hash160 pk) :: vPk :: rest1 } := by
+            unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+            have hNum0 : numericOperandCount "OP_HASH160" = 0 := rfl
+            simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+            have hN1 : ("OP_HASH160" == "OP_2MUL" || "OP_HASH160" == "OP_2DIV") = false := by decide
+            have hN2 : ("OP_HASH160" == "OP_CHECKSIG") = false := by decide
+            have hN3 : ("OP_HASH160" == "OP_CHECKSIGVERIFY") = false := by decide
+            have hN4 : ("OP_HASH160" == "OP_CHECKMULTISIG") = false := by decide
+            have hN5 : ("OP_HASH160" == "OP_CHECKMULTISIGVERIFY") = false := by decide
+            have hN6 : ("OP_HASH160" == "OP_NUM2BIN") = false := by decide
+            simp only [hN1, hN2, hN3, hN4, hN5, hN6, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+            simp [runOpcode, liftBytesNumUnary, StackState.pop?, StackState.push, hPkB]
+          rw [hStep2Ok] at hAccept; dsimp only at hAccept
+          rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.push (.bytes pkh)) 2 23 _ _ hE0H rfl (fun h => by cases h)] at hAccept
+          have hStep3 : stepBsvConsensusNonIfStrict env0 (.push (.bytes pkh))
+              { s0 with stack := .vBytes (ANF.Eval.Crypto.hash160 pk) :: vPk :: rest1 } =
+              .ok { s0 with stack := .vBytes pkh :: .vBytes (ANF.Eval.Crypto.hash160 pk) :: vPk :: rest1 } := by
+            simp [stepBsvConsensusNonIfStrict, stepNonIf, StackState.push]
+          rw [hStep3] at hAccept; dsimp only at hAccept
+          rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.opcode "OP_EQUALVERIFY") 23 24 _ _ hE0H rfl
+            (fun h => by injection h with hc; exact absurd hc (by decide))] at hAccept
+          have hStep4 : stepBsvConsensusNonIfStrict env0 (.opcode "OP_EQUALVERIFY")
+              { s0 with stack := .vBytes pkh :: .vBytes (ANF.Eval.Crypto.hash160 pk) :: vPk :: rest1 } =
+              if decide ((ANF.Eval.Crypto.hash160 pk).toList = pkh.toList) then
+                .ok { s0 with stack := vPk :: rest1 }
+              else .error .assertFailed := by
+            unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+            have hNum0 : numericOperandCount "OP_EQUALVERIFY" = 0 := rfl
+            simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+            have hN1 : ("OP_EQUALVERIFY" == "OP_2MUL" || "OP_EQUALVERIFY" == "OP_2DIV") = false := by decide
+            have hN2 : ("OP_EQUALVERIFY" == "OP_CHECKSIG") = false := by decide
+            have hN3 : ("OP_EQUALVERIFY" == "OP_CHECKSIGVERIFY") = false := by decide
+            have hN4 : ("OP_EQUALVERIFY" == "OP_CHECKMULTISIG") = false := by decide
+            have hN5 : ("OP_EQUALVERIFY" == "OP_CHECKMULTISIGVERIFY") = false := by decide
+            have hN6 : ("OP_EQUALVERIFY" == "OP_NUM2BIN") = false := by decide
+            simp only [hN1, hN2, hN3, hN4, hN5, hN6, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+            simp [runOpcode, popN, StackState.pop?, asBytes?]
+          rw [hStep4] at hAccept
+          by_cases hHashEq : decide ((ANF.Eval.Crypto.hash160 pk).toList = pkh.toList) = true
+          · rw [if_pos hHashEq] at hAccept; dsimp only at hAccept
+            have hHash : ANF.Eval.Crypto.hash160 pk = pkh :=
+              byteArray_eq_of_toList_eq_wuc _ _ (of_decide_eq_true hHashEq)
+            rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.opcode "OP_CHECKSIG") 24 25 [] _ hE0H rfl
+              (fun h => by injection h with hc; exact absurd hc (by decide))] at hAccept
+            cases hRest1 : rest1 with
+            | nil =>
+                rw [hRest1] at hAccept
+                have hErr : stepBsvConsensusNonIfStrict env0 (.opcode "OP_CHECKSIG") { s0 with stack := [vPk] } =
+                    .error (.unsupported "OP_CHECKSIG: stack underflow") := by
+                  unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+                  have hNum0 : numericOperandCount "OP_CHECKSIG" = 0 := rfl
+                  simp [hNum0, topNumericOperandsMinimal]
+                rw [hErr] at hAccept; simp [scriptAcceptsBsv] at hAccept
+            | cons vSig extraStack =>
+                rw [hRest1] at hAccept
+                have hStep5 : stepBsvConsensusNonIfStrict env0 (.opcode "OP_CHECKSIG")
+                    { s0 with stack := vPk :: vSig :: extraStack } =
+                    match asBytesNum? vSig with
+                    | some sig =>
+                        txBoundCheckSigStrict env.ecdsaVerify env.computeSighash 0 env.flags sig pk extraStack
+                          { s0 with stack := vPk :: vSig :: extraStack }
+                    | none => .error (.typeError "OP_CHECKSIG expects byte-encodable operands") := by
+                  unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+                  have hNum0 : numericOperandCount "OP_CHECKSIG" = 0 := rfl
+                  simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+                  have hN1 : ("OP_CHECKSIG" == "OP_2MUL" || "OP_CHECKSIG" == "OP_2DIV") = false := by decide
+                  simp only [hN1, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hPkB]
+                  cases asBytesNum? vSig with
+                  | none => rfl
+                  | some sig =>
+                      simp only [env0, hStrict, hCS0, ↓reduceIte]
+                      rfl
+                rw [hStep5] at hAccept
+                cases hSigB : asBytesNum? vSig with
+                | none => rw [hSigB] at hAccept; simp [scriptAcceptsBsv] at hAccept
+                | some sig =>
+                    rw [hSigB] at hAccept; dsimp only at hAccept
+                    unfold txBoundCheckSigStrict at hAccept
+                    cases hEnc : checkStrictSigAndPubKeyEnc sig pk with
+                    | error e => rw [hEnc] at hAccept; simp [scriptAcceptsBsv] at hAccept
+                    | ok encOk =>
+                        rw [hEnc] at hAccept
+                        cases encOk with
+                        | false =>
+                            simp only [runBsvConsensusSpannedOpsStrictAux, StackState.push, scriptAcceptsBsv, asBool?] at hAccept
+                            cases enforceCleanStack <;> cases extraStack <;> simp at hAccept
+                        | true =>
+                            dsimp only at hAccept
+                            cases hSH : env.computeSighash 0 (sig.get! (sig.size - 1)) with
+                            | none =>
+                                simp only [hSH, Bool.false_eq_true, ↓reduceIte] at hAccept
+                                by_cases hNF : env.flags.requireNullFail = true
+                                · simp only [hNF, ↓reduceIte, scriptAcceptsBsv] at hAccept
+                                  cases hAccept
+                                · simp only [hNF, runBsvConsensusSpannedOpsStrictAux, StackState.push, scriptAcceptsBsv, asBool?] at hAccept
+                                  cases enforceCleanStack <;> cases extraStack <;> simp at hAccept
+                            | some sh =>
+                                simp only [hSH] at hAccept
+                                cases hVfy : env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh with
+                                | false =>
+                                    simp only [hVfy, Bool.false_eq_true, ↓reduceIte] at hAccept
+                                    by_cases hNF : env.flags.requireNullFail = true
+                                    · simp only [hNF, ↓reduceIte, scriptAcceptsBsv] at hAccept
+                                      cases hAccept
+                                    · simp only [hNF, runBsvConsensusSpannedOpsStrictAux, StackState.push, scriptAcceptsBsv, asBool?] at hAccept
+                                      cases enforceCleanStack <;> cases extraStack <;> simp at hAccept
+                                | true =>
+                                    simp only [hVfy, ↓reduceIte, runBsvConsensusSpannedOpsStrictAux, StackState.push] at hAccept
+                                    have hCleanImp : enforceCleanStack = true → extraStack = [] := by
+                                      intro hCS
+                                      rw [hCS] at hAccept
+                                      cases extraStack with
+                                      | nil => rfl
+                                      | cons _ _ => simp [scriptAcceptsBsv] at hAccept
+                                    exact ⟨vPk, vSig, pk, sig, sh, extraStack, rfl, hPkB, hSigB, hHash, hEnc, hSH, hVfy, hCleanImp⟩
+          · rw [if_neg hHashEq] at hAccept; simp [scriptAcceptsBsv] at hAccept
+
+private theorem checkSigPushOnlyFuel_directPush (fuel : Nat) (bs : ByteArray) (tail : List UInt8)
+    (hLo : 2 ≤ bs.size) (hHi : bs.size ≤ 75)
+    (hTail : checkSigPushOnlyFuel fuel tail = true) :
+    checkSigPushOnlyFuel (fuel + 1) (UInt8.ofNat bs.size :: (bs.toList ++ tail)) = true := by
+  have hLen : bs.toList.length = bs.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hN : (UInt8.ofNat bs.size).toNat = bs.size := by
+    change bs.size % 256 = bs.size; omega
+  have hDrop : (bs.toList ++ tail).drop bs.size = tail := by
+    rw [List.drop_append_of_le_length (by omega), List.drop_eq_nil_of_le (by omega), List.nil_append]
+  have hNot0 : (bs.size == 0) = false := beq_false_of_ne (by omega)
+  have hNotLt : ¬((bs.toList ++ tail).length < bs.size) := by simp [List.length_append, hLen]
+  unfold checkSigPushOnlyFuel
+  simp only [hN, hNot0, Bool.false_eq_true, ↓reduceIte, hHi, hNotLt, hDrop, hTail]
+
+private theorem cleanPrefix_directPush (bs : ByteArray) (tail : List UInt8)
+    (hLo : 2 ≤ bs.size) (hHi : bs.size ≤ 75)
+    (hTail : codePrefixCleanForOpReturn tail 0 = true) :
+    codePrefixCleanForOpReturn (UInt8.ofNat bs.size :: (bs.toList ++ tail)) 0 = true := by
+  have hLen : bs.toList.length = bs.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hN : (UInt8.ofNat bs.size).toNat = bs.size := by
+    change bs.size % 256 = bs.size; omega
+  have hDrop : (bs.toList ++ tail).drop bs.size = tail := by
+    rw [List.drop_append_of_le_length (by omega), List.drop_eq_nil_of_le (by omega), List.nil_append]
+  have hDirect : (decide (1 ≤ bs.size) && decide (bs.size ≤ 75)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]; omega
+  have hGeLen : (bs.toList ++ tail).length ≥ bs.size := by simp [List.length_append, hLen]
+  rw [codePrefixCleanForOpReturn.eq_def]
+  simp only [hN, hDirect, ↓reduceIte, hGeLen, hDrop, hTail]
+
+private theorem isNonMinimalPushHead_directPush (bs : ByteArray) (tail : List UInt8)
+    (hLo : 2 ≤ bs.size) (hHi : bs.size ≤ 75) :
+    isNonMinimalPushHead (UInt8.ofNat bs.size :: (bs.toList ++ tail)) = false := by
+  have hN : (UInt8.ofNat bs.size).toNat = bs.size := by
+    change bs.size % 256 = bs.size; omega
+  have hNe1 : UInt8.ofNat bs.size ≠ 0x01 := by
+    intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change bs.size = 1 at this; omega
+  have hNe4c : UInt8.ofNat bs.size ≠ 0x4c := by
+    intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change bs.size = 76 at this; omega
+  have hNe4d : UInt8.ofNat bs.size ≠ 0x4d := by
+    intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change bs.size = 77 at this; omega
+  have hNe4e : UInt8.ofNat bs.size ≠ 0x4e := by
+    intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change bs.size = 78 at this; omega
+  unfold isNonMinimalPushHead
+  split
+  · rename_i b _ hEq; simp only [List.cons.injEq] at hEq; exact absurd hEq.1 hNe1
+  · rename_i n _ hEq; simp only [List.cons.injEq] at hEq; exact absurd hEq.1 hNe4c
+  · rename_i b0 b1 _ hEq; simp only [List.cons.injEq] at hEq; exact absurd hEq.1 hNe4d
+  · rename_i b0 b1 b2 b3 _ hEq; simp only [List.cons.injEq] at hEq; exact absurd hEq.1 hNe4e
+  · rfl
+
+private theorem parsePushVal?_directPush (bs : ByteArray) (tail : List UInt8)
+    (hLo : 2 ≤ bs.size) (hHi : bs.size ≤ 75) :
+    Parse.parsePushVal? (UInt8.ofNat bs.size :: (bs.toList ++ tail)) = some (.ok (.bytes bs, tail)) := by
+  have hLen : bs.toList.length = bs.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hN : (UInt8.ofNat bs.size).toNat = bs.size := by
+    change bs.size % 256 = bs.size; omega
+  have hTake := takeBytes_append_wuc bs.size bs.toList tail hLen
+  have hNot0 : ¬(bs.size = 0) := by omega
+  have hNot4f : ¬(bs.size = 0x4f) := by omega
+  have hNotSmall : ¬(0x51 ≤ bs.size ∧ bs.size ≤ 0x60) := by omega
+  have hBA : ByteArray.mk bs.toList.toArray = bs := by
+    apply ByteArray.ext
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+  unfold Parse.parsePushVal?
+  simp only [hN, hNot0, hNot4f, hNotSmall, ↓reduceIte,
+    show 1 ≤ bs.size ∧ bs.size ≤ 75 from ⟨by omega, hHi⟩, and_self, hTake, Bind.bind, Except.bind]
+  have hDec : Parse.decodeLiteralPush bs.toList = .bytes bs := by
+    cases hList : bs.toList with
+    | nil => rw [hList] at hLen; simp at hLen; omega
+    | cons b0 r0 =>
+        cases r0 with
+        | nil => rw [hList] at hLen; simp at hLen; omega
+        | cons b1 r1 =>
+            have hBA2 : ByteArray.mk (b0 :: b1 :: r1).toArray = bs := by rw [← hList, hBA]
+            simp [Parse.decodeLiteralPush, hBA2]
+  rw [hDec]
+
+/-- **Wave 108 Forward Wire Spendability Theorem (Audit F3):**
+For ANY 20-byte `pkh`, ANY compressed/uncompressed pubkey `pk` (`2 ≤ pk.size ≤ 75`), ANY strict DER
+signature + sighash byte `sig` (`2 ≤ sig.size ≤ 75`), and ANY `env` (`postGenesis = true`,
+`requireStrictEnc = true`, `codeSepOffset = 0`), serializing `unlockBytes := emitDirectPush sig ++ emitDirectPush pk`
+satisfies:
+1. `checkSigPushOnlyBytes unlockBytes = true` (`SIGPUSHONLY`),
+2. `runBsvConsensusBytesStrict env unlockBytes {} = .ok { stack := [.vBytes pk, .vBytes sig], altstack := [] }`, AND
+3. `scriptAcceptsBsv enforceCleanStack (runBsvConsensusBytesStrict env (p2pkhLock25 pkh) { stack := [.vBytes pk, .vBytes sig], altstack := [] }) = true`
+   under BOTH `enforceCleanStack = true` (strict v1) AND `enforceCleanStack = false` (Chronicle v2)! -/
+theorem p2pkh_wire_spend_accepts_of_authorized_sig
+    (env : BsvConsensusEnv) (enforceCleanStack : Bool)
+    (pkh pk sig sh : ByteArray)
+    (h20 : pkh.size = 20)
+    (hSigLo : 2 ≤ sig.size) (hSigHi : sig.size ≤ 75)
+    (hPkLo : 2 ≤ pk.size) (hPkHi : pk.size ≤ 75)
+    (hPG : env.flags.postGenesis = true)
+    (hStrict : env.flags.requireStrictEnc = true)
+    (hCS0 : env.codeSepOffset = 0)
+    (hHash : ANF.Eval.Crypto.hash160 pk = pkh)
+    (hEnc : checkStrictSigAndPubKeyEnc sig pk = .ok true)
+    (hSH : env.computeSighash 0 (sig.get! (sig.size - 1)) = some sh)
+    (hVfy : env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh = true) :
+    let unlockBytes := emitDirectPush sig ++ emitDirectPush pk
+    checkSigPushOnlyBytes unlockBytes = true ∧
+    runBsvConsensusBytesStrict env unlockBytes {} =
+      .ok { stack := [.vBytes pk, .vBytes sig], altstack := [] } ∧
+    scriptAcceptsBsv enforceCleanStack
+      (runBsvConsensusBytesStrict env (p2pkhLock25 pkh) { stack := [.vBytes pk, .vBytes sig], altstack := [] }) = true := by
+  have hUnlockList : (emitDirectPush sig ++ emitDirectPush pk).toList =
+      UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ []))) := by
+    unfold emitDirectPush
+    rw [RunarVerification.Script.Parse.ByteArray.toList_append,
+        RunarVerification.Script.Parse.ByteArray.toList_append,
+        RunarVerification.Script.Parse.ByteArray.toList_append]
+    simp [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+  have hSL : sig.toList.length = sig.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hPL : pk.toList.length = pk.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hPushOnly : checkSigPushOnlyBytes (emitDirectPush sig ++ emitDirectPush pk) = true := by
+    unfold checkSigPushOnlyBytes checkSigPushOnlyList
+    rw [hUnlockList]
+    have hLenU : (UInt8.ofNat sig.size :: (sig.toList ++ UInt8.ofNat pk.size :: (pk.toList ++ []))).length + 1 =
+        (sig.size + pk.size + 1) + 2 := by
+      simp [List.length_append, hSL, hPL]; omega
+    rw [hLenU]
+    exact checkSigPushOnlyFuel_directPush (sig.size + pk.size + 2) sig _ hSigLo hSigHi
+      (checkSigPushOnlyFuel_directPush (sig.size + pk.size + 1) pk [] hPkLo hPkHi rfl)
+  have hUnlockClean : codePrefixCleanForOpReturn (emitDirectPush sig ++ emitDirectPush pk).toList 0 = true := by
+    rw [hUnlockList]
+    exact cleanPrefix_directPush sig _ hSigLo hSigHi
+      (cleanPrefix_directPush pk [] hPkLo hPkHi (by simp [codePrefixCleanForOpReturn]))
+  have hUnlockSplit := splitTopLevelOpReturn_clean_self _ hUnlockClean
+  have hPkNotRP : UInt8.ofNat pk.size ≠ 0x7a ∧ UInt8.ofNat pk.size ≠ 0x79 := by
+    have hN : (UInt8.ofNat pk.size).toNat = pk.size := by change pk.size % 256 = pk.size; omega
+    constructor
+    · intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change pk.size = 122 at this; omega
+    · intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change pk.size = 121 at this; omega
+  have hUnlockParse : parseScriptWithOffsets (emitDirectPush sig ++ emitDirectPush pk) =
+      .ok [.leaf (.push (.bytes sig)) 0 (1 + sig.size) false false,
+           .leaf (.push (.bytes pk)) (1 + sig.size) (1 + sig.size + (pk.size + 1)) false false] := by
+    unfold parseScriptWithOffsets parseOpsSpanned
+    rw [hUnlockList]
+    have hTot : (UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ [])))).length =
+        (sig.size + pk.size) + 2 := by
+      simp [List.length_append, hSL, hPL]; omega
+    rw [hTot]
+    have hP1 := parsePushVal?_directPush sig (UInt8.ofNat pk.size :: (pk.toList ++ [])) hSigLo hSigHi
+    have hNM1 := isNonMinimalPushHead_directPush sig (UInt8.ofNat pk.size :: (pk.toList ++ [])) hSigLo hSigHi
+    have hP2 := parsePushVal?_directPush pk [] hPkLo hPkHi
+    have hNM2 := isNonMinimalPushHead_directPush pk [] hPkLo hPkHi
+    have hStep1' : parseStackOpSpannedFuel (sig.size + pk.size + 2) 0
+        (UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ [])))) =
+        .ok (.leaf (.push (.bytes sig)) 0 (1 + sig.size) false false,
+             1 + sig.size, UInt8.ofNat pk.size :: (pk.toList ++ [])) := by
+      rw [parseStackOpSpannedFuel.eq_def]
+      simp only [hP1, hNM1]
+      split
+      · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.1
+      · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.2
+      · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.1
+      · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.2
+      · have hLenDiff : 0 + ((UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ [])))).length -
+            (UInt8.ofNat pk.size :: (pk.toList ++ [])).length) = 1 + sig.size := by
+          simp only [List.length_cons, List.length_append, List.length_nil, hSL, hPL]; omega
+        rw [hLenDiff]
+    have hStep2' : parseStackOpSpannedFuel (sig.size + pk.size + 1) (1 + sig.size)
+        (UInt8.ofNat pk.size :: (pk.toList ++ [])) =
+        .ok (.leaf (.push (.bytes pk)) (1 + sig.size) (1 + sig.size + (pk.size + 1)) false false,
+             1 + sig.size + (pk.size + 1), []) := by
+      rw [parseStackOpSpannedFuel.eq_def]
+      simp only [hP2, hNM2, List.length_append, List.length_cons, List.length_nil, hPL, Nat.sub_zero, Nat.add_zero]
+    simp only [parseOpsSpannedFuel, Bool.false_eq_true, false_and, ↓reduceIte, hStep1', hStep2']
+  have hRunUnlock : runBsvConsensusBytesStrict env (emitDirectPush sig ++ emitDirectPush pk) {} =
+      .ok { stack := [.vBytes pk, .vBytes sig], altstack := [] } := by
+    unfold runBsvConsensusBytesStrict
+    rw [if_pos hPG, hUnlockSplit]; dsimp only; rw [hUnlockParse]
+    simp [runBsvConsensusSpannedOpsStrictAux, isOpReturnOp, stepBsvConsensusNonIfStrict, stepNonIf, StackState.push]
+  have hRunLock :
+      scriptAcceptsBsv enforceCleanStack
+        (runBsvConsensusBytesStrict env (p2pkhLock25 pkh)
+          { stack := [.vBytes pk, .vBytes sig], altstack := [] }) = true := by
+    have hSplit := splitTopLevelOpReturn_clean_self (p2pkhLock25 pkh) (p2pkhLock25_cleanPrefix_wuc pkh h20)
+    have hParse := p2pkhLock25_parseSpanned_wuc pkh h20
+    unfold runBsvConsensusBytesStrict
+    rw [if_pos hPG, hSplit]; dsimp only; rw [hParse]
+    dsimp only
+    let env0 : BsvConsensusEnv := { env with halted := false }
+    have hE0H : env0.halted = false := rfl
+    rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 .dup 0 1 _ _ hE0H rfl (fun h => by cases h)]
+    have hS1 : stepBsvConsensusNonIfStrict env0 .dup { stack := [.vBytes pk, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes pk, .vBytes pk, .vBytes sig], altstack := [] } := rfl
+    rw [hS1]; dsimp only
+    rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.opcode "OP_HASH160") 1 2 _ _ hE0H rfl
+      (fun h => by injection h with hc; exact absurd hc (by decide))]
+    have hS2 : stepBsvConsensusNonIfStrict env0 (.opcode "OP_HASH160")
+        { stack := [.vBytes pk, .vBytes pk, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes pkh, .vBytes pk, .vBytes sig], altstack := [] } := by
+      unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+      have hNum0 : numericOperandCount "OP_HASH160" = 0 := rfl
+      simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      have hN1 : ("OP_HASH160" == "OP_2MUL" || "OP_HASH160" == "OP_2DIV") = false := by decide
+      have hN2 : ("OP_HASH160" == "OP_CHECKSIG") = false := by decide
+      have hN3 : ("OP_HASH160" == "OP_CHECKSIGVERIFY") = false := by decide
+      have hN4 : ("OP_HASH160" == "OP_CHECKMULTISIG") = false := by decide
+      have hN5 : ("OP_HASH160" == "OP_CHECKMULTISIGVERIFY") = false := by decide
+      have hN6 : ("OP_HASH160" == "OP_NUM2BIN") = false := by decide
+      simp only [hN1, hN2, hN3, hN4, hN5, hN6, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      simp [runOpcode, liftBytesNumUnary, StackState.pop?, StackState.push, asBytesNum?, asBytes?, hHash]
+    rw [hS2]; dsimp only
+    rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.push (.bytes pkh)) 2 23 _ _ hE0H rfl (fun h => by cases h)]
+    have hS3 : stepBsvConsensusNonIfStrict env0 (.push (.bytes pkh))
+        { stack := [.vBytes pkh, .vBytes pk, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes pkh, .vBytes pkh, .vBytes pk, .vBytes sig], altstack := [] } := rfl
+    rw [hS3]; dsimp only
+    rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.opcode "OP_EQUALVERIFY") 23 24 _ _ hE0H rfl
+      (fun h => by injection h with hc; exact absurd hc (by decide))]
+    have hS4 : stepBsvConsensusNonIfStrict env0 (.opcode "OP_EQUALVERIFY")
+        { stack := [.vBytes pkh, .vBytes pkh, .vBytes pk, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBytes pk, .vBytes sig], altstack := [] } := by
+      unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+      have hNum0 : numericOperandCount "OP_EQUALVERIFY" = 0 := rfl
+      simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      have hN1 : ("OP_EQUALVERIFY" == "OP_2MUL" || "OP_EQUALVERIFY" == "OP_2DIV") = false := by decide
+      have hN2 : ("OP_EQUALVERIFY" == "OP_CHECKSIG") = false := by decide
+      have hN3 : ("OP_EQUALVERIFY" == "OP_CHECKSIGVERIFY") = false := by decide
+      have hN4 : ("OP_EQUALVERIFY" == "OP_CHECKMULTISIG") = false := by decide
+      have hN5 : ("OP_EQUALVERIFY" == "OP_CHECKMULTISIGVERIFY") = false := by decide
+      have hN6 : ("OP_EQUALVERIFY" == "OP_NUM2BIN") = false := by decide
+      simp only [hN1, hN2, hN3, hN4, hN5, hN6, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      simp [runOpcode, popN, StackState.pop?, asBytes?]
+    rw [hS4]; dsimp only
+    rw [runBsvConsensusSpannedOpsStrictAux_leaf_nonCS env0 (.opcode "OP_CHECKSIG") 24 25 [] _ hE0H rfl
+      (fun h => by injection h with hc; exact absurd hc (by decide))]
+    have hS5 : stepBsvConsensusNonIfStrict env0 (.opcode "OP_CHECKSIG")
+        { stack := [.vBytes pk, .vBytes sig], altstack := [] } =
+        .ok { stack := [.vBool true], altstack := [] } := by
+      unfold stepBsvConsensusNonIfStrict runBsvConsensusOpcodeStrict
+      have hNum0 : numericOperandCount "OP_CHECKSIG" = 0 := rfl
+      simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      have hN1 : ("OP_CHECKSIG" == "OP_2MUL" || "OP_CHECKSIG" == "OP_2DIV") = false := by decide
+      simp only [hN1, Bool.and_false, Bool.false_eq_true, ↓reduceIte, asBytesNum?, asBytes?, env0, hStrict, hCS0]
+      unfold txBoundCheckSigStrict
+      simp [hEnc, hSH, hVfy, StackState.push]
+    rw [hS5]; dsimp only
+    simp only [runBsvConsensusSpannedOpsStrictAux, scriptAcceptsBsv, asBool?]
+    cases enforceCleanStack <;> rfl
+  exact ⟨hPushOnly, hRunUnlock, hRunLock⟩
+
+/-! ## Part 4: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms splitHashOutputsEpilogue_lowerFinalAssert
 #audit_axioms lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
 #audit_axioms bsvWireSpend_nonPushOnly_rejected
 #audit_axioms bsvWireSpend_extraItems_rejected_of_pathStatic
 #audit_axioms bsvWireSpend_dispatch_invalidSelector_rejected
+#audit_axioms wireStack_op1_push17_op0_normalization
+#audit_axioms p2pkh_any_wire_spend_implies_authorized
+#audit_axioms p2pkh_wire_spend_accepts_of_authorized_sig
 
 end WireUnlockConverse
 end CompSim

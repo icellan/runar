@@ -247,8 +247,10 @@ theorem runOps_checkMultiSig_body (sigs pks : List ByteArray)
   simp only [List.length_reverse] at hPopSigs
   have hNatPks : Stack.Eval.asNonNegativeNat? (.vBigint (Int.ofNat pks.length)) = some pks.length := by
     simp [Stack.Eval.asNonNegativeNat?, Stack.Eval.asInt?]
-  have hNatSigs : Stack.Eval.asNonNegativeNat? (.vBigint (Int.ofNat sigs.length)) = some sigs.length := by
-    simp [Stack.Eval.asNonNegativeNat?, Stack.Eval.asInt?]
+  have hNatPksNum : Stack.Eval.asNonNegativeNatNum? (.vBigint (Int.ofNat pks.length)) = some pks.length := by
+    simp [Stack.Eval.asNonNegativeNatNum?, Stack.Eval.asNum?, Stack.Eval.asInt?]
+  have hNatSigsNum : Stack.Eval.asNonNegativeNatNum? (.vBigint (Int.ofNat sigs.length)) = some sigs.length := by
+    simp [Stack.Eval.asNonNegativeNatNum?, Stack.Eval.asNum?, Stack.Eval.asInt?]
   have hParse : Stack.Eval.parseCheckMultiSigFrame
       { stack := .vBigint (Int.ofNat pks.length) ::
           (pks.reverse.map Value.vBytes ++
@@ -260,7 +262,7 @@ theorem runOps_checkMultiSig_body (sigs pks : List ByteArray)
       else
         .ok (sigs, pks, { stack := rest, altstack := alt, outputs := out, props := pr, preimage := pre }) := by
     unfold Stack.Eval.parseCheckMultiSigFrame
-    simp only [StackState.pop?, hNatPks, hPopPks, hNatSigs]
+    simp only [StackState.pop?, hNatPksNum, hPopPks, hNatSigsNum]
     by_cases hGt : sigs.length > pks.length
     · simp only [hGt, ↓reduceIte]
     · simp only [hGt, ↓reduceIte, hPopSigs, List.reverse_reverse]

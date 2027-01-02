@@ -66,6 +66,7 @@ private theorem frontendTheoremExistenceChecks : True := by
   let _ := @RunarVerification.Frontend.ast_to_script_statefulDispatch_acceptAgrees_lowS
   let _ := @RunarVerification.Frontend.ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS
   let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_ecOpt_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.Frontend.FullPipelineCapstone.ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified.pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified.pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS
   let _ := @RunarVerification.Stack.CompSim.ParametricCtor.parametricCtor_cf_splice_acceptAgrees
@@ -90,14 +91,11 @@ private theorem frontendTheoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkCleanStackBytesTR_eq
   trivial
 
-/-- Wave 86: Explicit, narrow allowlist of contracts intentionally excluded from strict
-Pass-3 typecheck enforcement (`OversizeBigintShift` tests NEW-008 bigint bitwise shift
-over `~`/`<<` with non-minimal bigint operands). Every other contract MUST pass Pass 3. -/
-private def pass3IntentionalNegativeAllowlist : List String :=
-  ["OversizeBigintShift"]
-
-private def pass3AllowedToFail (contractName : String) : Bool :=
-  pass3IntentionalNegativeAllowlist.contains contractName
+/-- Wave 107 (Audit F10): Intentional Pass-3 negative-test exemption requires BOTH the explicit
+CLI flag `--allow-pass3-negative` AND exact fixture identity (`OversizeBigintShift`), so an
+arbitrary contract named `OversizeBigintShift` can never silently bypass strict Pass-3 checks. -/
+private def pass3AllowedToFail (allowPass3Negative : Bool) (contractName : String) : Bool :=
+  allowPass3Negative && contractName == "OversizeBigintShift"
 
 private def initPropsOf (c : ContractAST) : List (String × Value) :=
   c.properties.filterMap fun prop =>
@@ -297,7 +295,7 @@ private def matchParametricCtorAstTheorem (stateful fold isDispatch ecChanged : 
               else "parametricCtor_wotsTail_splice_acceptAgrees")
       else none
 
-private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedHex? : Option String) : IO UInt32 := do
+private def runAstJsonMode (jsonPath : String) (stateful fold allowPass3Negative : Bool) (expectedHex? : Option String) : IO UInt32 := do
   let raw ← IO.FS.readFile jsonPath
   if stateful then
     match SContractAST.fromJsonString raw with
@@ -360,13 +358,12 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
             let pass3Ok := Frontend.StatefulPass3MethodsVerify.typecheckSContractStrictM c
-            if !pass3Ok && !pass3AllowedToFail c.contractName then
+            if !pass3Ok && !pass3AllowedToFail allowPass3Negative c.contractName then
               IO.eprintln s!"FAIL [{c.contractName}]: stateful Pass-3 strict typecheck failed (pass3=false)"
               return 1
             let cleanOk :=
               if deployMode == "parametric-ctor" then
-                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome ||
-                checkStatefulProgramCleanStack (CompSim.bindCanonicalCtorProps target)
+                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome
               else
                 checkStatefulProgramCleanStack certTarget
             if !cleanOk then
@@ -383,7 +380,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                   | true,  false, false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
                   | true,  true,  false => "pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS"
                   | false, false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
-                  | false, true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
+                  | false, true,  true  => "ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS"
                   | true,  false, true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
                   | true,  true,  true  => "pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS"
             match expectedHex? with
@@ -457,13 +454,12 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
             let pass3Ok := Frontend.Pass3MethodsVerify.typecheckContractStrictM c
-            if !pass3Ok && !pass3AllowedToFail c.contractName then
+            if !pass3Ok && !pass3AllowedToFail allowPass3Negative c.contractName then
               IO.eprintln s!"FAIL [{c.contractName}]: stateless Pass-3 strict typecheck failed (pass3=false)"
               return 1
             let cleanOk :=
               (if deployMode == "parametric-ctor" then
-                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome ||
-                checkStatelessProgramCleanStack (CompSim.bindCanonicalCtorProps target)
+                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome
               else
                 checkStatelessProgramCleanStack certTarget) ||
               (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
@@ -499,27 +495,30 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                 IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true cleanStack={cleanOk} minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
 
-private def parseCliArgs : List String → Option String × Bool × Bool × Option String × Option String
-  | [] => (none, false, false, none, none)
+private def parseCliArgs : List String → Option String × Bool × Bool × Bool × Option String × Option String
+  | [] => (none, false, false, false, none, none)
   | "--ast-json" :: p :: rest =>
-      let (_, st, fl, hx, hxf) := parseCliArgs rest
-      (some p, st, fl, hx, hxf)
+      let (_, st, fl, neg, hx, hxf) := parseCliArgs rest
+      (some p, st, fl, neg, hx, hxf)
   | "--stateful" :: rest =>
-      let (p, _, fl, hx, hxf) := parseCliArgs rest
-      (p, true, fl, hx, hxf)
+      let (p, _, fl, neg, hx, hxf) := parseCliArgs rest
+      (p, true, fl, neg, hx, hxf)
   | "--fold" :: rest =>
-      let (p, st, _, hx, hxf) := parseCliArgs rest
-      (p, st, true, hx, hxf)
+      let (p, st, _, neg, hx, hxf) := parseCliArgs rest
+      (p, st, true, neg, hx, hxf)
+  | "--allow-pass3-negative" :: rest =>
+      let (p, st, fl, _, hx, hxf) := parseCliArgs rest
+      (p, st, fl, true, hx, hxf)
   | "--hex" :: h :: rest =>
-      let (p, st, fl, _, hxf) := parseCliArgs rest
-      (p, st, fl, some h, hxf)
+      let (p, st, fl, neg, _, hxf) := parseCliArgs rest
+      (p, st, fl, neg, some h, hxf)
   | "--hex-file" :: hf :: rest =>
-      let (p, st, fl, hx, _) := parseCliArgs rest
-      (p, st, fl, hx, some hf)
+      let (p, st, fl, neg, hx, _) := parseCliArgs rest
+      (p, st, fl, neg, hx, some hf)
   | _ :: rest => parseCliArgs rest
 
 def main (args : List String) : IO UInt32 := do
-  let (astJson?, stateful, fold, hex?, hexFile?) := parseCliArgs args
+  let (astJson?, stateful, fold, allowPass3Negative, hex?, hexFile?) := parseCliArgs args
   match astJson? with
   | some p =>
       let resolvedHex? ← match hexFile? with
@@ -527,7 +526,7 @@ def main (args : List String) : IO UInt32 := do
             let contents ← IO.FS.readFile hf
             pure (some contents.trimAscii.toString)
         | none => pure hex?
-      return ← runAstJsonMode p stateful fold resolvedHex?
+      return ← runAstJsonMode p stateful fold allowPass3Negative resolvedHex?
   | none => pure ()
 
   IO.println "=== Wave 9 + Wave 14 Frontend AST -> ANF -> [Fold] -> Script Verification Suite ==="

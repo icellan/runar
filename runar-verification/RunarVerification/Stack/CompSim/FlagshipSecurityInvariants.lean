@@ -250,8 +250,8 @@ theorem multisig2of3_compiled_cleanAccept_iff
     rw [parseScript_multisig2of3Bytes pk1 pk2 pk3 h1 h2 h3]
     dsimp only [multisig2of3Ops, initStk]
     simp only [runOps, stepNonIf, StackState.push, runOpcode, runCheckMultiSig,
-      asNonNegativeNat?, asInt?, runCheckMultiSigFull, parseCheckMultiSigFrame,
-      StackState.pop?]
+      asNonNegativeNat?, asNonNegativeNatNum?, asNum?, asInt?, runCheckMultiSigFull,
+      parseCheckMultiSigFrame, StackState.pop?]
     rfl
   refine ⟨hMin, hShape, ?_⟩
   rw [hRun]

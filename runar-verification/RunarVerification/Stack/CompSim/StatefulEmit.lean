@@ -104,13 +104,13 @@ private theorem parseCheckMultiSigFrame_preserves_preimage {s s' : StackState} {
   unfold parseCheckMultiSigFrame at h
   cases h1 : s.pop? with | none => simp [h1] at h | some p1 =>
   rcases p1 with ⟨nVal, s1⟩; simp only [h1] at h
-  cases h2 : asNonNegativeNat? nVal with | none => simp [h2] at h | some n =>
+  cases h2 : asNonNegativeNatNum? nVal with | none => simp [h2] at h | some n =>
   simp only [h2] at h
   cases h3 : popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with | error _ => simp [h3] at h | ok p2 =>
   rcases p2 with ⟨pksPop, s2⟩; simp only [h3] at h
   cases h4 : s2.pop? with | none => simp [h4] at h | some p3 =>
   rcases p3 with ⟨mVal, s3⟩; simp only [h4] at h
-  cases h5 : asNonNegativeNat? mVal with | none => simp [h5] at h | some m =>
+  cases h5 : asNonNegativeNatNum? mVal with | none => simp [h5] at h | some m =>
   simp only [h5] at h
   by_cases hGt : m > n
   · simp [hGt] at h

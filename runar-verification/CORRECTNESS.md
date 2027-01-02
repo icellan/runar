@@ -6,19 +6,6 @@ trust boundary and drift-checked axiom inventory live in
 [`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md); the Lean proofs themselves are the
 ultimate authority.
 
-> **Branch status, measured 2026-12-31: the Lean model lags this branch's script changes.**
-> `pipelineGolden` is **94/106 byte-exact** and fails its gate (`expectedByteExact` = 105).
-> `bn254-pairing` is deferred, and eleven other fixtures changed script on this branch
-> without a matching model change: `convergence-proof`,
-> `current-block-height-helper-ternary`, `ec-demo`, `ec-primitives`, `ec-unit`,
-> `function-patterns`, `math-demo`, `p256-encode-negate`, `p384-encode-negate`,
-> `schnorr-zkp`, `sha256-finalize`.
-> `runarVerify --self-test` fails fold-OFF on those eleven. Both it and `foldParity` also
-> fail `bytestring-index` certification in both fold modes. The stored crypto anchors of
-> `state-covenant` and `convergence-proof` are stale and need a live regeneration.
-> This note covers only the `pipelineGolden` count, the direct/parametric split and those
-> two anchors; it does not restate the other figures in this file.
-
 **Status:** **2 axioms** (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen
 axioms**; down from 125 → 38 → 2 in Wave 24), **0 `sorry`**, **0 `opaque`**,
 **0 `partial def` under `RunarVerification/`** (library proofs & compiler model;
@@ -27,17 +14,14 @@ standalone CLI/test drivers live under `tests/`), **0 `native_decide` repository
 **0 unproved `@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline
 twins migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
 enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
-all 161 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
-**102/102** in-scope conformance fixtures are directly `VERIFIED` (102/102 in Fold-OFF via
-`pipelineConformance`, and 102/102 in BOTH Fold-OFF and Fold-ON via `foldParity` and
-`runarVerify --self-test` using the kernel-proved `VerifierSoundness.checkStrictVerifyKind`
-dispatcher with **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`,
-**102/102** `pinAligned`). Live byte-exactness is currently **94/106** in
-`tests/PipelineGolden.lean` (see the branch status above; default mode live-compiles all
-22 crypto anchors); `runarVerify --self-test` also byte-compares
-(no 100 KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared; only Go-only
-`bn254-pairing` is deferred). Every headline theorem is machine-checked via
-`#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
+all tracked modules (enforced by the CI warning ratchet in `scripts/lean-verify.sh`).
+**105/105** in-scope conformance fixtures (106 total; only Go-only 9.45 MB `bn254-pairing`
+is deferred) are certified (`54` direct + `51` universal `parametric-ctor` + `0` `canonical-ctor`,
+both Fold-OFF and Fold-ON, with **105/105** `cleanStack`, `minimalData`, `fullWrapper`, and
+`pinAligned`). Live byte-exactness is **105/106** in `tests/PipelineGolden.lean` (all 22
+crypto anchors live-regenerated and verified; `runarVerify --self-test` live-compiles and
+byte-compares all 105/105 in-scope fixtures with no size cutoff). Every headline theorem is
+machine-checked via `#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
 
 ---
 

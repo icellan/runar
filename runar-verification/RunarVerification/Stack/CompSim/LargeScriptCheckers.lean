@@ -1057,12 +1057,7 @@ def checkPathStaticSpannedOpsAcc (requireMinNum requireMinPush : Bool) :
         | .error e => .error e
         | .ok sHere =>
             let stepped : Option (List PathSlot × List PathSlot) :=
-              if requireMinNum then checkPathStaticNonIf op stk alt
-              else
-                match checkPathStaticNonIf op stk alt with
-                | some res => some res
-                | none =>
-                    checkPathStaticNonIf op (stk.map fun (s : PathSlot) => if s == PathSlot.any then PathSlot.minNum else s) alt
+              checkPathStaticNonIfFor requireMinNum op stk alt
             match stepped with
             | none => .error s!"offset {startOff}: abstract step failed on {stackOpDiagName op} (stackHeight={stk.length})"
             | some (stk', alt') =>
@@ -1150,21 +1145,13 @@ private theorem checkPathStaticSpannedOpsAcc_eq (reqMin reqPush : Bool) :
                   · simp only [h3, ↓reduceIte]
                   · simp only [Bool.eq_false_iff.mpr h3, Bool.false_eq_true, ↓reduceIte]
                     have hStepCase : ∀ (sHere : List (String × Nat)),
-                        (match
-                          (if reqMin then checkPathStaticNonIf op stk alt
-                           else match checkPathStaticNonIf op stk alt with
-                             | some res => some res
-                             | none => checkPathStaticNonIf op (stk.map fun (s : PathSlot) => if s == PathSlot.any then PathSlot.minNum else s) alt) with
+                        (match checkPathStaticNonIfFor reqMin op stk alt with
                         | none => Except.error s!"offset {startOff}: abstract step failed on {stackOpDiagName op} (stackHeight={stk.length})"
                         | some (stk', alt') =>
                             checkPathStaticSpannedOpsAcc reqMin reqPush rest stk' alt' (stepCodeSepOff op endOff curOff)
                               (sHere.reverse ++ revSig)) =
                         (match
-                          (match
-                            (if reqMin then checkPathStaticNonIf op stk alt
-                             else match checkPathStaticNonIf op stk alt with
-                               | some res => some res
-                               | none => checkPathStaticNonIf op (stk.map fun (s : PathSlot) => if s == PathSlot.any then PathSlot.minNum else s) alt) with
+                          (match checkPathStaticNonIfFor reqMin op stk alt with
                           | none => Except.error s!"offset {startOff}: abstract step failed on {stackOpDiagName op} (stackHeight={stk.length})"
                           | some (stk', alt') =>
                               match checkPathStaticSpannedOps reqMin reqPush rest stk' alt' (stepCodeSepOff op endOff curOff) with
@@ -1173,10 +1160,7 @@ private theorem checkPathStaticSpannedOpsAcc_eq (reqMin reqPush : Bool) :
                         | .error e => .error e
                         | .ok r => .ok (r.stk, r.alt, r.codeSepOffset, r.sigOps.reverse ++ revSig)) := by
                       intro sHere
-                      cases (if reqMin then checkPathStaticNonIf op stk alt
-                        else match checkPathStaticNonIf op stk alt with
-                          | some res => some res
-                          | none => checkPathStaticNonIf op (stk.map fun (s : PathSlot) => if s == PathSlot.any then PathSlot.minNum else s) alt) with
+                      cases checkPathStaticNonIfFor reqMin op stk alt with
                       | none => rfl
                       | some pair =>
                           rcases pair with ⟨stk', alt'⟩

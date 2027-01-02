@@ -37,9 +37,11 @@ open RunarVerification.Script.Parse
 
 /-! ## 1. Decidable Low-S Flag Gate & Single-Method Corollary -/
 
-/-- Decidable check corresponding to `PushTxProof.validPushTxFlagByte`. -/
+/-- Wave 106 (F4): Decidable check restricting `OP_PUSH_TX` sighash flags to the exact 6 legal
+BSV BIP-143 sighash modes `{0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3}` (matching
+`packages/runar-compiler/src/ir/anf-required-fields.ts`; rejects undefined base type `0x40`!). -/
 def validPushTxFlagByteB (b : UInt8) : Bool :=
-  (b.toNat == 0 || 16 < b.toNat) && (b != 0x81)
+  b == 0x41 || b == 0x42 || b == 0x43 || b == 0xc1 || b == 0xc2 || b == 0xc3
 
 private theorem bindingVariant_eq_lowS_of_beq {bv : BindingVariant}
     (h : (bv == .lowS) = true) : bv = .lowS := by
@@ -50,8 +52,8 @@ private theorem bindingVariant_eq_lowS_of_beq {bv : BindingVariant}
 theorem validPushTxFlagByte_of_B {b : UInt8} (h : validPushTxFlagByteB b = true) :
     validPushTxFlagByte b := by
   unfold validPushTxFlagByteB at h
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, bne_iff_ne] at h
-  exact h
+  simp only [Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with ((((rfl | rfl) | rfl) | rfl) | rfl) | rfl <;> (unfold validPushTxFlagByte; decide)
 
 /-- Decidable check that a public method `m` is a valid low-S `OP_PUSH_TX` stateful
 method passing `checkStatefulMethodFullFuel` (arbitrary-depth chained private helpers). -/

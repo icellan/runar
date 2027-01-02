@@ -425,6 +425,67 @@ theorem ast_to_script_ecOpt_stateful_acceptAgrees_lowS
     (evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq c hWF m hMem hIsPub _ codePart initialAnf hPropsB)
     hBase
 
+/-- **Wave 107 Theorem 5b (Audit F10 — Fold-OFF Stateful Multi-Method Dispatch `lowS`, Pass 4 → Pass 4.5 → Pass 6):**
+Closes the fold-OFF / `ecChanged` stateful-dispatch gap so `FrontendVerify` never maps a
+fold-OFF EC-optimized stateful-dispatch contract to a `foldOn` theorem! -/
+theorem ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS
+    (c : SContractAST) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (c.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : State) (initialStack : StackState)
+    (hGL : Secp256k1GroupLaw)
+    (hScalar : ScalarInitialState initialAnf)
+    (hWF : checkSContractASTWF c = true)
+    (hEcSafe : checkEcOptSafeB (lowerStatefulContract c) = true)
+    (hVer : compSimStatefulDispatchVerifiedB (optimizeEcProgram (lowerStatefulContract c)) = true)
+    (hComp : Pipeline.compileSafe (optimizeEcProgram (lowerStatefulContract c)) = .ok bytes)
+    (hSplit : splitStatefulBody
+      (((optimizeEcProgram (lowerStatefulContract c)).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length _ hGL hEcSafe, lowerStatefulContract_public_filter_fp, List.length_map]
+        exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (optimizeEcProgram (lowerStatefulContract c))
+      (((optimizeEcProgram (lowerStatefulContract c)).methods.filter (·.isPublic))[sel]'(by
+        rw [optimizeEcProgram_public_length _ hGL hEcSafe, lowerStatefulContract_public_filter_fp, List.length_map]
+        exact hSel))
+      (methodUsesCodePart (optimizeEcProgram (lowerStatefulContract c)).methods
+        (optimizeEcProgram (lowerStatefulContract c)).properties
+        (((optimizeEcProgram (lowerStatefulContract c)).methods.filter (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length _ hGL hEcSafe, lowerStatefulContract_public_filter_fp, List.length_map]
+          exact hSel)))
+      codePart Γ0 initialAnf initialStack)
+    (hPropsB : ∀ p ∈ c.properties, (initialAnf.lookupProp p.name).isSome = true) :
+    acceptAgrees
+      (evalStatefulMethodAST c
+        (methodUsesCodePart (optimizeEcProgram (lowerStatefulContract c)).methods
+          (optimizeEcProgram (lowerStatefulContract c)).properties
+          (((optimizeEcProgram (lowerStatefulContract c)).methods.filter (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length _ hGL hEcSafe, lowerStatefulContract_public_filter_fp, List.length_map]
+            exact hSel)))
+        codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
+        initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelL : sel < ((lowerStatefulContract c).methods.filter (·.isPublic)).length := by
+    rw [lowerStatefulContract_public_filter_fp, List.length_map]; exact hSel
+  have hGetL : ((lowerStatefulContract c).methods.filter (·.isPublic))[sel]'hSelL =
+      lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel) := by
+    simp only [lowerStatefulContract_public_filter_fp, List.getElem_map]
+  have ⟨hMem, hIsPub⟩ := List.mem_filter.mp (List.getElem_mem hSel)
+  have hParamsM : (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)).params =
+      effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel) := by
+    simp only [lowerStatefulMethodOf, lowerStatefulMethodIn, hIsPub, ↓reduceIte]
+  have hBase := compileSafe_ecOpt_compSim_statefulDispatch_acceptAgrees_lowS
+    (lowerStatefulContract c) bytes sel hSelL Γ0 codePart sp
+    initialAnf initialStack hGL (noOpaque64State_of_scalarInitial hScalar) hEcSafe hVer hComp
+    hSplit (by rw [hGetL, hParamsM]; exact hΓ0) hOracle hEntry
+  rw [hGetL] at hBase
+  exact acceptAgrees_of_isSome_eq_full
+    (evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq c hWF _ hMem hIsPub _ codePart initialAnf hPropsB)
+    hBase
+
 /-! ## 5. Unbroken 7-Stage Production Pipeline Capstones (`Pass 3 → Pass 4 → Pass 4.25 → Pass 4.5 → Pass 5 → Pass 5.5 → Pass 6`) -/
 
 /-- **Wave 36 Headline Capstone 1 (Unbroken 7-Stage Single-Method + BIP-62 `CLEANSTACK` + `MINIMALDATA`):**
@@ -599,6 +660,7 @@ private def sampleEcOptAnf : ANFProgram :=
 #audit_axioms ast_to_script_ecOpt_dispatch_acceptAgrees
 #audit_axioms ast_to_script_foldOn_ecOpt_dispatch_acceptAgrees
 #audit_axioms ast_to_script_ecOpt_stateful_acceptAgrees_lowS
+#audit_axioms ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS
 #audit_axioms pass3_to_script_foldOn_ecOpt_cf_consensusHardened
 #audit_axioms pass3_to_script_foldOn_ecOpt_dispatch_acceptAgrees
 

@@ -360,6 +360,14 @@ export interface LeanCertificate {
   nativeDecideInTCB: boolean;
   /** Lowercase hex SHA-256 digest of the certified locking-script bytes. */
   scriptSha256?: string;
+  /** Wave 107 (Audit F10): Optional lowercase hex SHA-256 digest of canonical `artifact.abi` JSON. */
+  abiSha256?: string;
+  /** Wave 107 (Audit F10): Optional lowercase hex SHA-256 digest of exact deployed locking script bytes. */
+  deployedScriptSha256?: string;
+  /** Wave 107 (Audit F10): Optional hardening target reported by Lean verifier. */
+  hardeningTarget?: 'program' | 'parametric-ctor-template' | 'canonical-ctor-example';
+  /** Wave 107 (Audit F10): Optional compiler/verifier revision provenance identifier. */
+  verifierVersion?: string;
 }
 
 export interface RunarArtifact {

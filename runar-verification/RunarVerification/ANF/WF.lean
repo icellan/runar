@@ -435,8 +435,17 @@ private def hasStateContinuationInBody : Nat → List ANFBinding → Bool
         | _ => false
       here || hasStateContinuationInBody f rest
 
-/-- Check F-0128 `@sighash` field-usage rules for a given `sigHashType` mode. -/
+/-- Wave 106 (F4): The exact 6 legal BSV BIP-143 sighash modes matching
+`packages/runar-compiler/src/ir/anf-required-fields.ts` (`SIGHASH_TYPES`):
+`ALL|FORKID` (0x41), `NONE|FORKID` (0x42), `SINGLE|FORKID` (0x43),
+and their `ANYONECANPAY` variants (`0xc1`, `0xc2`, `0xc3`). -/
+def isValidSighashModeNat (mode : Nat) : Bool :=
+  mode == 0x41 || mode == 0x42 || mode == 0x43 ||
+  mode == 0xc1 || mode == 0xc2 || mode == 0xc3
+
+/-- Check F-0128 `@sighash` field-usage rules + Wave 106 (F4) legal 6-mode domain check. -/
 def sighashModeUsageOK (stateful : Bool) (scan : SighashScan) (needsContinuation : Bool) (mode : Nat) : Bool :=
+  let validMode := isValidSighashModeNat mode
   let base := mode &&& 0x1f
   let acp := (mode &&& 0x80) != 0
   let acpOk := !acp || (!scan.hasHashPrevouts && !scan.hasPrevoutScript)
@@ -453,7 +462,7 @@ def sighashModeUsageOK (stateful : Bool) (scan : SighashScan) (needsContinuation
         let committed := stOut + scan.dataOutputs
         mutateOnly || committed ≤ 1)
   let _ := stateful
-  acpOk && seqOk && noneOk && singleOk
+  validMode && acpOk && seqOk && noneOk && singleOk
 
 /-- F-0128: every `checkPreimage` with an explicit `sighashFlag` in a public method
 must respect the sighash field-usage rules. -/

@@ -2160,6 +2160,344 @@ theorem auctionLifecycle_close_at_zero_bids
       hEntry hAuctProp hDeadProp hCloseAccept
   ⟨hIn, hCx, hOp, hPot, hSigTx, hClose⟩
 
+/-! ## Part 2b (Wave 108, Audit F9): Ledger-Aware Disjointness & Multi-Input Merge with Fee Inputs
+
+Closes Audit F9's two FungibleToken protocol gaps:
+1. **`PoolUntouchedByTx`:** Explicitly guarantees that NO other input in `tx.inputs` spends any
+   untouched token UTXO in `pL`, `pM`, or `pR`.
+2. **Arbitrary extra fee inputs in `merge` (`tx.inputs = i0 :: i1 :: feeInputs`):** Generalizes
+   `ftMergeSpec_derives_slots_and_otherBalance` and `FtPoolStep.merge` from exactly 2 inputs
+   `[i0, i1]` to `i0 :: i1 :: feeInputs` (matching shipped `FungibleTokenExample.merge`'s
+   `len(allPrevouts) >= 72` guard!) and proves `ftLedgerTrace_supply_conserved`. -/
+
+/-- Wave 108 (F9): No transaction input outside `spent` spends any untouched token UTXO in `untouched`. -/
+def PoolUntouchedByTx (tx : SpendingTx) (spent : List Outpoint) (untouched : List FtUtxo) : Prop :=
+  ∀ inp ∈ tx.inputs, inp.outpoint ∉ spent → ∀ w ∈ untouched, inp.outpoint ≠ w.outpoint
+
+/-- Wave 108 (F9): Extraction of the first two 36-byte outpoints from `serializeAllPrevouts`
+even when arbitrary trailing fee inputs `feeInputs` are appended! -/
+theorem serializeAllPrevouts_extract_pair_with_fees
+    (i0 i1 : TxInput) (feeInputs : List TxInput)
+    (h0 : i0.prevTxid.size = 32) (h1 : i1.prevTxid.size = 32) :
+    (serializeAllPrevouts (i0 :: i1 :: feeInputs)).extract 0 36 = serializeOutpoint i0 ∧
+    (serializeAllPrevouts (i0 :: i1 :: feeInputs)).extract 36 72 = serializeOutpoint i1 := by
+  have hSz0 : (serializeOutpoint i0).size = 36 := by
+    unfold serializeOutpoint; rw [ByteArray.size_append, h0, encodeUInt32LE_size_mt]
+  have hSz1 : (serializeOutpoint i1).size = 36 := by
+    unfold serializeOutpoint; rw [ByteArray.size_append, h1, encodeUInt32LE_size_mt]
+  have hSer : serializeAllPrevouts (i0 :: i1 :: feeInputs) =
+      serializeOutpoint i0 ++ serializeOutpoint i1 ++ serializeAllPrevouts feeInputs := by
+    simp [serializeAllPrevouts, ByteArray.append_assoc]
+  constructor
+  · have hEq : serializeAllPrevouts (i0 :: i1 :: feeInputs) =
+        ByteArray.empty ++ serializeOutpoint i0 ++ (serializeOutpoint i1 ++ serializeAllPrevouts feeInputs) := by
+      rw [hSer]; simp [ByteArray.append_assoc]
+    rw [hEq]
+    have hA : (0 : Nat) = ByteArray.empty.size := rfl
+    have hB : (36 : Nat) = ByteArray.empty.size + (serializeOutpoint i0).size := by rw [hSz0]; rfl
+    rw [hA, hB]
+    exact byteArray_extract_mid_mt ByteArray.empty (serializeOutpoint i0) _
+  · rw [hSer]
+    have hA : (36 : Nat) = (serializeOutpoint i0).size := hSz0.symm
+    have hB : (72 : Nat) = (serializeOutpoint i0).size + (serializeOutpoint i1).size := by rw [hSz0, hSz1]
+    rw [hA, hB]
+    exact byteArray_extract_mid_mt (serializeOutpoint i0) (serializeOutpoint i1) (serializeAllPrevouts feeInputs)
+
+/-- **Wave 108 (Audit F9) Merge Derivation with Arbitrary Extra Fee Inputs (`tx.inputs = i0 :: i1 :: feeInputs`):**
+Generalizes `ftMergeSpec_derives_slots_and_otherBalance` to arbitrary fee-paying merge transactions
+with `feeInputs : List TxInput` (matching shipped `FungibleTokenExample.merge`'s `len(allPrevouts) >= 72`). -/
+theorem ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance
+    (tokenId codePart : ByteArray) (u1 u2 : FtUtxo)
+    (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
+    (i0 i1 inp : TxInput) (feeInputs : List TxInput) (ctx : TxContext)
+    (sig allPrevouts otherParentTx changePkh stMerged : ByteArray)
+    (otherBalance outputSatoshis changeAmount slot1 slot2 : Int)
+    (parentTx2 : SpendingTx) (out2 : TxOutput) (st2 : ByteArray)
+    (hInputs : tx.inputs = i0 :: i1 :: feeInputs)
+    (hInp : tx.inputs[inputIdx]? = some inp)
+    (hTx0 : i0.prevTxid.size = 32) (hTx1 : i1.prevTxid.size = 32)
+    (hDist : u1.outpoint ≠ u2.outpoint)
+    (hLink : (inp = i0 ∧ i0.outpoint = u1.outpoint ∧ i1.outpoint = u2.outpoint) ∨
+             (inp = i1 ∧ i0.outpoint = u2.outpoint ∧ i1.outpoint = u1.outpoint))
+    (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+    (hSpec : ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
+      tokenId codePart (TxContext.buildPreimage ctx) sig allPrevouts otherParentTx changePkh
+      otherBalance outputSatoshis changeAmount
+      (encodeTxAuthKey tx inputIdx scriptCode 0x41))
+    (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
+      (TxContext.buildPreimage ctx) =
+      .ok [("owner", .vBytes u1.owner), ("balance", .vBigint u1.balance), ("mergeBalance", .vBigint u1.mergeBalance)])
+    (hPrevCF : Hash256CollisionFreeAt allPrevouts (serializeAllPrevouts tx.inputs))
+    (hParentTxid : u2.outpoint.txid = txidOf parentTx2)
+    (hParentCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx2))
+    (hP2InGe1 : 1 ≤ parentTx2.inputs.length) (hP2InLe3 : parentTx2.inputs.length ≤ 3)
+    (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 65536)
+    (hP2OutTgt : parentTx2.outputs[u2.outpoint.vout.toNat]? = some out2)
+    (hP2OutLenLt : parentTx2.outputs.length < 2 ^ 64)
+    (hP2ScrsWF : ∀ o ∈ parentTx2.outputs.take (u2.outpoint.vout.toNat + 1),
+      253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536)
+    (hP2Scr : out2.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
+    (hP2Ser : ANF.Eval.serializeAddOutputValsChecked [.vBytes u2.owner, .vBigint u2.balance, .vBigint u2.mergeBalance]
+      ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok st2)
+    (hU2Bal0 : 0 ≤ u2.balance) (hU2BalLt : u2.balance < (2 ^ 63 : Nat))
+    (hU2Mrg0 : 0 ≤ u2.mergeBalance) (hU2MrgLt : u2.mergeBalance < (2 ^ 63 : Nat))
+    (hOut0 : tx.outputs[0]? = some {
+      satoshis := UInt64.ofNat outputSatoshis.toNat
+      lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stMerged })
+    (hOutDec : ANF.Eval.splitFixedStateFields
+      ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) stMerged =
+      .ok [("owner", .vBytes u1.owner), ("balance", .vBigint slot1), ("mergeBalance", .vBigint slot2)])
+    (hOutLt : outputSatoshis < (2 ^ 63 : Nat))
+    (hChgNonNeg : 0 ≤ changeAmount) (hChgLt : changeAmount < (2 ^ 63 : Nat)) (hPkh20 : changePkh.size = 20)
+    (hCodeLt : codePart.size + 50 < 2 ^ 63)
+    (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
+    (hOutCF : ∀ a, Hash256CollisionFreeAt a (serializeOutputs tx.outputs)) :
+    u2.outpoint.vout.toNat ≤ 1 ∧
+    otherBalance = u2.balance + u2.mergeBalance ∧
+    ((slot1 = u1.balance + u1.mergeBalance ∧ slot2 = u2.balance + u2.mergeBalance) ∨
+     (slot1 = u2.balance + u2.mergeBalance ∧ slot2 = u1.balance + u1.mergeBalance)) := by
+  have hInpTxid : inp.prevTxid.size = 32 := by
+    rcases hLink with ⟨rfl, _, _⟩ | ⟨rfl, _, _⟩ <;> assumption
+  have hU2Tx32 : u2.outpoint.txid.size = 32 := by
+    rcases hLink with ⟨_, _, h1⟩ | ⟨_, h0, _⟩
+    · rw [← h1]; exact hTx1
+    · rw [← h0]; exact hTx0
+  have hValid := validTxContext_of_spendingTx hash256_size_32_unconditional tx inputIdx scriptCode 0x41 inp ctx hInp hInpTxid hCtx
+  have hPrevHash := txContextOfSpendingTx_hashPrevouts_all tx inputIdx scriptCode inp ctx hInp hCtx
+  have hExtPrev := extractHashPrevouts_buildPreimage ctx hValid
+  have hOutHash := txContextOfSpendingTx_hashOutputs_all tx inputIdx scriptCode inp ctx hInp hCtx
+  have hExtOut := extractOutputHash_buildPreimage ctx hValid
+  have hExtOp := extractOutpoint_buildPreimage ctx hValid
+  have hCtxOp : ctx.outpoint = serializeOutpoint inp := by
+    unfold txContextOfSpendingTx at hCtx; rw [hInp] at hCtx
+    exact congrArg TxContext.outpoint (Option.some.inj hCtx).symm
+  obtain ⟨_, _, _, hSatsGe, _, _, hHP, _, oldOwner, oldBal, oldMerge, spSlot1, spSlot2, stSpec, outSpec, chgBytes,
+    hDec, _, _, hVoutLe1, hOtherHash, hCompSpec, hSlotBranch, _, hSerSpec, hCsoSpec, hChgSpec, hHashOut⟩ := hSpec
+  rw [hMatchIn] at hDec
+  simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq, Value.vBytes.injEq,
+    Value.vBigint.injEq, and_true, true_and] at hDec
+  obtain ⟨hOwEq, hBalEq, hMrgEq⟩ := hDec
+  subst hOwEq; subst hBalEq; subst hMrgEq
+  rw [hExtPrev, hPrevHash] at hHP
+  have hAllEq : allPrevouts = serializeAllPrevouts tx.inputs := hPrevCF hHP
+  rw [hAllEq, hInputs] at hVoutLe1 hOtherHash hCompSpec hSlotBranch
+  obtain ⟨hEx0, hEx1⟩ := serializeAllPrevouts_extract_pair_with_fees i0 i1 feeInputs hTx0 hTx1
+  have hCompOp : (if (TxContext.buildPreimage ctx).extract 68 104 = (serializeAllPrevouts (i0 :: i1 :: feeInputs)).extract 0 36
+                  then (serializeAllPrevouts (i0 :: i1 :: feeInputs)).extract 36 72
+                  else (serializeAllPrevouts (i0 :: i1 :: feeInputs)).extract 0 36) = serializeOutpointStruct u2.outpoint := by
+    rw [hExtOp, hCtxOp, hEx0, hEx1]
+    rcases hLink with ⟨rfl, h0, h1⟩ | ⟨rfl, h0, h1⟩
+    · rw [if_pos rfl, serializeOutpoint_eq_struct, h1]
+    · have hNe : serializeOutpoint inp ≠ serializeOutpoint i0 := by
+        intro hEq
+        have hOpEq := serializeOutpoint_inj hTx1 hTx0 hEq
+        rw [h1, h0] at hOpEq; exact hDist hOpEq
+      rw [if_neg hNe, serializeOutpoint_eq_struct, h0]
+  have hCompOpExt := serializeOutpointStruct_extracts u2.outpoint hU2Tx32
+  have hVoutNatLe1 : u2.outpoint.vout.toNat ≤ 1 := by
+    rw [hCompOp, hCompOpExt.2, decodeMinimalLE_encodeUInt32LE_append_zero] at hVoutLe1
+    simp only [Int.ofNat_eq_natCast] at hVoutLe1; omega
+  rw [hCompOp, hCompOpExt.1, hParentTxid] at hOtherHash
+  rw [hCompOp, hCompOpExt.2, decodeMinimalLE_encodeUInt32LE_append_zero] at hCompSpec
+  have hCompSpec' : CompanionParentOutputSpec (TxContext.buildPreimage ctx) otherParentTx u2.outpoint.vout.toNat otherBalance := hCompSpec
+  have hOtherBalEq : otherBalance = u2.balance + u2.mergeBalance :=
+    companionParentOutput_derives_otherBalance tokenId codePart (TxContext.buildPreimage ctx) otherParentTx
+      u2.owner st2 u2.outpoint.vout.toNat otherBalance u2.balance u2.mergeBalance parentTx2 out2
+      hVoutNatLe1 hCompSpec' hOtherHash hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+      hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+  rw [hExtOut, hOutHash] at hHashOut
+  have hStSpecSizeAndDec := ftState_size_and_roundtrip_mt tokenId u1.owner stSpec spSlot1 spSlot2 hSerSpec
+  have hScrLt : (codePart ++ ByteArray.mk #[0x6a] ++ stSpec).size < 2 ^ 63 := by
+    simp only [ByteArray.size_append, hStSpecSizeAndDec.1]; change codePart.size + 1 + 49 < 2 ^ 63; omega
+  have hOutEq := computeStateOutputChecked_eq_serializeOutput codePart stSpec outSpec outputSatoshis
+    (by omega) hOutLt hScrLt hCsoSpec
+  have hBytesEq := hOutCF (outSpec ++ chgBytes) hHashOut
+  have hOut0Spec : tx.outputs[0]? = some {
+      satoshis := UInt64.ofNat outputSatoshis.toNat
+      lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stSpec } := by
+    by_cases hPos : changeAmount > 0
+    · have hChgOk : buildChangeOutputChecked changePkh changeAmount = .ok chgBytes := by
+        rcases hChgSpec with ⟨h0, _⟩ | ⟨_, hOk⟩
+        · omega
+        · exact hOk
+      have hChgEq := buildChangeOutputChecked_eq_serializeOutput changePkh chgBytes changeAmount hPkh20 (by omega) hChgLt hChgOk
+      have hSer2 : outSpec ++ chgBytes = serializeOutputs
+          [{ satoshis := UInt64.ofNat outputSatoshis.toNat, lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stSpec },
+           { satoshis := UInt64.ofNat changeAmount.toNat,
+             lockingScript := ByteArray.mk #[0x76, 0xa9, 0x14] ++ changePkh ++ ByteArray.mk #[0x88, 0xac] }] := by
+        rw [hOutEq, hChgEq]; simp only [serializeOutputs, byteArray_append_empty_mt]; rfl
+      rw [hSer2] at hBytesEq
+      have hP2pkhSz : (ByteArray.mk #[0x76, 0xa9, 0x14] ++ changePkh ++ ByteArray.mk #[0x88, 0xac]).size = 25 := by
+        simp only [ByteArray.size_append, hPkh20]; rfl
+      have hTxOuts := (serializeOutputs_inj _ tx.outputs (fun o ho => by
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ho
+        rcases ho with rfl | rfl
+        · dsimp only; omega
+        · dsimp only; rw [hP2pkhSz]; decide) hTxOutLt hBytesEq).symm
+      rw [hTxOuts]; rfl
+    · have hChgE : chgBytes = ByteArray.empty := by
+        rcases hChgSpec with ⟨_, hE⟩ | ⟨hGt, _⟩
+        · exact hE
+        · omega
+      have hSer1 : outSpec ++ chgBytes = serializeOutputs
+          [{ satoshis := UInt64.ofNat outputSatoshis.toNat, lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stSpec }] := by
+        rw [hChgE, byteArray_append_empty_mt, hOutEq]; simp only [serializeOutputs, byteArray_append_empty_mt]
+      rw [hSer1] at hBytesEq
+      have hTxOuts := (serializeOutputs_inj _ tx.outputs (fun o ho => by
+        simp only [List.mem_singleton] at ho; subst ho; dsimp only; omega) hTxOutLt hBytesEq).symm
+      rw [hTxOuts]; rfl
+  rw [hOut0] at hOut0Spec
+  have hScrEq : codePart ++ ByteArray.mk #[0x6a] ++ stMerged = codePart ++ ByteArray.mk #[0x6a] ++ stSpec :=
+    congrArg TxOutput.lockingScript (Option.some.inj hOut0Spec)
+  have hStEq : stMerged = stSpec :=
+    (byteArray_append_eq_of_size_eq_mt (rfl : (codePart ++ ByteArray.mk #[0x6a]).size = (codePart ++ ByteArray.mk #[0x6a]).size) hScrEq).2
+  subst hStEq
+  rw [hStSpecSizeAndDec.2] at hOutDec
+  simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq,
+    Value.vBigint.injEq, and_true, true_and] at hOutDec
+  obtain ⟨hS1Eq, hS2Eq⟩ := hOutDec
+  subst hS1Eq; subst hS2Eq
+  rw [hOtherBalEq] at hSlotBranch
+  refine ⟨hVoutNatLe1, hOtherBalEq, ?_⟩
+  rcases hSlotBranch with ⟨_, h1, h2⟩ | ⟨_, _, h1, h2⟩
+  · exact Or.inl ⟨h1, h2⟩
+  · exact Or.inr ⟨h1, h2⟩
+
+/-- **Wave 108 Ledger-Aware `FtLedgerStep` (Audit F9):**
+Strengthens `FtPoolStep` with:
+1. Explicit `PoolUntouchedByTx` disjointness on EVERY step (proving no other transaction input
+   spends any untouched pool UTXO in `pL`, `pM`, or `pR`), AND
+2. `mergeWithFees` supporting arbitrary extra fee inputs `tx.inputs = i0 :: i1 :: feeInputs`! -/
+inductive FtLedgerStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtxo → Prop where
+  | poolStep
+      {p1 p2 : List FtUtxo} (tx : SpendingTx) (spent : List Outpoint) (untouched : List FtUtxo)
+      (hDisj : PoolUntouchedByTx tx spent untouched)
+      (hStep : FtPoolStep tokenId codePart p1 p2) :
+      FtLedgerStep tokenId codePart p1 p2
+  | mergeWithFees
+      (pL pM pR : List FtUtxo) (u1 u2 : FtUtxo)
+      (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
+      (i0 i1 inp : TxInput) (feeInputs : List TxInput) (ctx : TxContext)
+      (sig allPrevouts otherParentTx changePkh stMerged : ByteArray)
+      (otherBalance outputSatoshis changeAmount slot1 slot2 : Int)
+      (parentTx2 : SpendingTx) (out2 : TxOutput) (st2 : ByteArray)
+      (hInputs : tx.inputs = i0 :: i1 :: feeInputs)
+      (hDisj : PoolUntouchedByTx tx [u1.outpoint, u2.outpoint] (pL ++ pM ++ pR))
+      (hInp : tx.inputs[inputIdx]? = some inp)
+      (hTx0 : i0.prevTxid.size = 32) (hTx1 : i1.prevTxid.size = 32)
+      (hDist : u1.outpoint ≠ u2.outpoint)
+      (hLink : (inp = i0 ∧ i0.outpoint = u1.outpoint ∧ i1.outpoint = u2.outpoint) ∨
+               (inp = i1 ∧ i0.outpoint = u2.outpoint ∧ i1.outpoint = u1.outpoint))
+      (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+      (hSpec : ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
+        tokenId codePart (TxContext.buildPreimage ctx) sig allPrevouts otherParentTx changePkh
+        otherBalance outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
+      (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
+        (TxContext.buildPreimage ctx) =
+        .ok [("owner", .vBytes u1.owner), ("balance", .vBigint u1.balance), ("mergeBalance", .vBigint u1.mergeBalance)])
+      (hPrevCF : Hash256CollisionFreeAt allPrevouts (serializeAllPrevouts tx.inputs))
+      (hParentTxid : u2.outpoint.txid = txidOf parentTx2)
+      (hParentCF : Hash256CollisionFreeAt otherParentTx (serializeSpendingTx parentTx2))
+      (hP2InGe1 : 1 ≤ parentTx2.inputs.length) (hP2InLe3 : parentTx2.inputs.length ≤ 3)
+      (hP2InWF : ∀ pi ∈ parentTx2.inputs, pi.prevTxid.size = 32 ∧ pi.scriptSig.size < 65536)
+      (hP2OutTgt : parentTx2.outputs[u2.outpoint.vout.toNat]? = some out2)
+      (hP2OutLenLt : parentTx2.outputs.length < 2 ^ 64)
+      (hP2ScrsWF : ∀ o ∈ parentTx2.outputs.take (u2.outpoint.vout.toNat + 1),
+        253 ≤ o.lockingScript.size ∧ o.lockingScript.size < 65536)
+      (hP2Scr : out2.lockingScript = codePart ++ ByteArray.mk #[0x6a] ++ st2)
+      (hP2Ser : ANF.Eval.serializeAddOutputValsChecked [.vBytes u2.owner, .vBigint u2.balance, .vBigint u2.mergeBalance]
+        ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) ByteArray.empty = .ok st2)
+      (hU2Bal0 : 0 ≤ u2.balance) (hU2BalLt : u2.balance < (2 ^ 63 : Nat))
+      (hU2Mrg0 : 0 ≤ u2.mergeBalance) (hU2MrgLt : u2.mergeBalance < (2 ^ 63 : Nat))
+      (hOut0 : tx.outputs[0]? = some {
+        satoshis := UInt64.ofNat outputSatoshis.toNat
+        lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stMerged })
+      (hOutDec : ANF.Eval.splitFixedStateFields
+        ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) stMerged =
+        .ok [("owner", .vBytes u1.owner), ("balance", .vBigint slot1), ("mergeBalance", .vBigint slot2)])
+      (hOutLt : outputSatoshis < (2 ^ 63 : Nat))
+      (hChgNonNeg : 0 ≤ changeAmount) (hChgLt : changeAmount < (2 ^ 63 : Nat)) (hPkh20 : changePkh.size = 20)
+      (hCodeLt : codePart.size + 50 < 2 ^ 63)
+      (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
+      (hOutCF : ∀ a, Hash256CollisionFreeAt a (serializeOutputs tx.outputs)) :
+      FtLedgerStep tokenId codePart
+        (pL ++ [u1] ++ pM ++ [u2] ++ pR)
+        (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := u1.owner,
+                  balance := slot1, mergeBalance := slot2, satoshis := outputSatoshis }] ++ pM ++ pR)
+
+theorem ftLedgerStep_supply_conserved {tokenId codePart : ByteArray} {p1 p2 : List FtUtxo}
+    (hStep : FtLedgerStep tokenId codePart p1 p2) :
+    poolTotalSupply p2 = poolTotalSupply p1 := by
+  cases hStep with
+  | poolStep _ _ _ _ hs => exact ftPoolStep_supply_conserved hs
+  | mergeWithFees pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp feeInputs ctx
+      sig allPrevouts otherParentTx changePkh stMerged
+      otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
+      hInputs _ hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+      hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+      hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+      hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF =>
+      have ⟨_, _, hSlots⟩ := ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance tokenId codePart u1 u2
+        tx inputIdx scriptCode i0 i1 inp feeInputs ctx sig allPrevouts otherParentTx changePkh stMerged
+        otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
+        hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+        hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+        hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+        hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
+      simp only [poolTotalSupply_append, poolTotalSupply_singleton, FtUtxo.total]
+      rcases hSlots with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> omega
+
+theorem ftLedgerStep_preserves_nonNeg {tokenId codePart : ByteArray} {p1 p2 : List FtUtxo}
+    (hStep : FtLedgerStep tokenId codePart p1 p2) (hNN : PoolAllNonNeg p1) :
+    PoolAllNonNeg p2 := by
+  cases hStep with
+  | poolStep _ _ _ _ hs => exact ftPoolStep_preserves_nonNeg hs hNN
+  | mergeWithFees pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp feeInputs ctx
+      sig allPrevouts otherParentTx changePkh stMerged
+      otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
+      hInputs _ hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+      hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+      hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+      hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF =>
+      have ⟨_, _, hSlots⟩ := ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance tokenId codePart u1 u2
+        tx inputIdx scriptCode i0 i1 inp feeInputs ctx sig allPrevouts otherParentTx changePkh stMerged
+        otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
+        hInputs hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+        hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
+        hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
+        hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
+      intro x hx
+      have ⟨hu1B, hu1M⟩ := hNN u1 (by simp)
+      have ⟨hu2B, hu2M⟩ := hNN u2 (by simp)
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with ((hL | rfl) | hM) | hR
+      · exact hNN x (by simp [hL])
+      · dsimp only; rcases hSlots with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact ⟨by omega, by omega⟩
+      · exact hNN x (by simp [hM])
+      · exact hNN x (by simp [hR])
+
+/-- Arbitrary `k`-step ledger-aware chain of `FungibleToken` transactions with explicit
+disjointness (`PoolUntouchedByTx`) and arbitrary fee-paying merge inputs. -/
+inductive FtLedgerTrace (tokenId codePart : ByteArray) : Nat → List FtUtxo → List FtUtxo → Prop where
+  | refl (pool : List FtUtxo) : FtLedgerTrace tokenId codePart 0 pool pool
+  | step {k : Nat} {p0 p1 p2 : List FtUtxo}
+      (hTrace : FtLedgerTrace tokenId codePart k p0 p1)
+      (hStep : FtLedgerStep tokenId codePart p1 p2) :
+      FtLedgerTrace tokenId codePart (k + 1) p0 p2
+
+/-- **Wave 108 Headline Theorem (Audit F9 — Ledger-Aware `k`-Step `FungibleToken` Conservation with Fee Inputs):** -/
+theorem ftLedgerTrace_supply_conserved
+    {tokenId codePart : ByteArray} {k : Nat} {pool0 poolK : List FtUtxo}
+    (hTrace : FtLedgerTrace tokenId codePart k pool0 poolK) :
+    poolTotalSupply poolK = poolTotalSupply pool0 ∧
+    (PoolAllNonNeg pool0 → PoolAllNonNeg poolK) := by
+  induction hTrace with
+  | refl pool => exact ⟨rfl, fun h => h⟩
+  | step _ hStep ih =>
+      exact ⟨(ftLedgerStep_supply_conserved hStep).trans ih.1,
+             fun hNN => ftLedgerStep_preserves_nonNeg hStep (ih.2 hNN)⟩
+
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms decodeMinimalLE_append_zero_eq_leNat
@@ -2181,6 +2519,12 @@ theorem auctionLifecycle_close_at_zero_bids
 #audit_axioms auctionBidTrace_strictly_increasing
 #audit_axioms auctionLifecycle_close_after_k_bids
 #audit_axioms auctionLifecycle_close_at_zero_bids
+-- Wave 108 (Audit F9) zero-axiom audits:
+#audit_axioms serializeAllPrevouts_extract_pair_with_fees
+#audit_axioms ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance
+#audit_axioms ftLedgerStep_supply_conserved
+#audit_axioms ftLedgerStep_preserves_nonNeg
+#audit_axioms ftLedgerTrace_supply_conserved
 
 end MultiTxProtocolInvariants
 end CompSim

@@ -473,8 +473,8 @@ private theorem parseCheckMultiSigFrame_shape
       have hR := hRel.1; rw [hS] at hR
       have hVN : vN = .vBigint (Int.ofNat n) := hR.1
       subst hVN
-      have hNonNegN : asNonNegativeNat? (.vBigint (Int.ofNat n)) = some n := by
-        simp [asNonNegativeNat?, asInt?]
+      have hNonNegN : asNonNegativeNatNum? (.vBigint (Int.ofNat n)) = some n := by
+        simp [asNonNegativeNatNum?, asNum?, asInt?]
       simp only [parseCheckMultiSigFrame, StackState.pop?, hS, hNonNegN] at hOk
       cases hPks : popBytesN "OP_CHECKMULTISIG pubkeys" n { s with stack := rest1 } with
       | error _ => rw [hPks] at hOk; cases hOk
@@ -491,8 +491,8 @@ private theorem parseCheckMultiSigFrame_shape
               have hR2 := hRel2.1; rw [hS2] at hR2
               have hVM : vM = .vBigint (Int.ofNat m) := hR2.1
               subst hVM
-              have hNonNegM : asNonNegativeNat? (.vBigint (Int.ofNat m)) = some m := by
-                simp [asNonNegativeNat?, asInt?]
+              have hNonNegM : asNonNegativeNatNum? (.vBigint (Int.ofNat m)) = some m := by
+                simp [asNonNegativeNatNum?, asNum?, asInt?]
               simp only [hS2, hNonNegM] at hOk
               split at hOk
               · cases hOk

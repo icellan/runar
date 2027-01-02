@@ -3754,17 +3754,28 @@ theorem sdkEncodePushDataState_size_pos (bs : ByteArray) :
           have : (ByteArray.mk #[0x4e, UInt8.ofNat (bs.size % 256), UInt8.ofNat (bs.size / 256 % 256),
             UInt8.ofNat (bs.size / 65536 % 256), UInt8.ofNat (bs.size / 16777216 % 256)]).size = 5 := rfl; omega
 
+/-- Wave 105 (F7): Unified numeric state-field predicate matching `ANF.Eval.statePropIsNumeric`,
+`Stack.Lower.propTypeFixedSize` (8 bytes), and `packages/runar-sdk/src/state.ts` (`encodeStateValue`).
+Mutable `RabinSig` and `RabinPubKey` are fixed 8-byte LE sign-magnitude integers, NOT varlen bytes. -/
+def isNumericStateType (ty : String) : Bool :=
+  ty == "bigint" || ty == "int" || ty == "RabinSig" || ty == "RabinPubKey"
+
+def isBoolStateType (ty : String) : Bool :=
+  ty == "boolean" || ty == "bool"
+
 /-- Encode a single typed scalar state value mirroring `encodeStateValue` in
-`packages/runar-sdk/src/state.ts`. Rejects unflattened `.array` values. -/
+`packages/runar-sdk/src/state.ts`. Rejects unflattened `.array` values.
+Wave 105 (F7): `RabinSig` and `RabinPubKey` use fixed 8-byte `sdkEncodeNum2Bin8` matching
+`ANF/Eval/Stateful.lean`, `Stack/Lower.lean`, and `packages/runar-sdk/src/state.ts`. -/
 def sdkEncodeStateVal (ty : String) (v : SdkStateVal) : Option ByteArray :=
   match v with
-  | .int n => if ty == "bigint" then sdkEncodeNum2Bin8 n else none
-  | .bool b => if ty == "boolean" then some (ByteArray.mk #[if b then 0x01 else 0x00]) else none
+  | .int n => if isNumericStateType ty then sdkEncodeNum2Bin8 n else none
+  | .bool b => if isBoolStateType ty then some (ByteArray.mk #[if b then 0x01 else 0x00]) else none
   | .bytes bs =>
       match sdkRawStateWidth? ty with
       | some w => if bs.size == w then some bs else none
       | none =>
-          if ty == "bigint" || ty == "boolean" then none
+          if isNumericStateType ty || isBoolStateType ty then none
           else some (sdkEncodePushDataState bs)
   | .array _ => none
 
@@ -3972,11 +3983,495 @@ theorem sdkGetLockingScript_withDerivedState_splits_codePart_and_state
       injection hEq with hT; subst hT
       exact sdkSerializeState_size_pos fields lookupVal stateTail hFieldsNe hState)
 
--- Wave 85 & Wave 89 concrete `#guard` parity checks against `packages/runar-sdk/src/state.ts`:
+-- Wave 105 (F7 + F2): Unified State Codec Round-Trip Proofs (incl. RabinSig / RabinPubKey)
+-- and Baked `_codePart` Length-Pin Inscription Guard.
+
+/-- Decode an 8-byte LE sign-magnitude integer (inverse of `sdkEncodeNum2Bin8`). -/
+def sdkDecodeNum2Bin8? (bs : ByteArray) (off : Nat) : Option (Int × Nat) :=
+  if off + 8 ≤ bs.size then
+    let b0 := (bs.get! off).toNat
+    let b1 := (bs.get! (off + 1)).toNat
+    let b2 := (bs.get! (off + 2)).toNat
+    let b3 := (bs.get! (off + 3)).toNat
+    let b4 := (bs.get! (off + 4)).toNat
+    let b5 := (bs.get! (off + 5)).toNat
+    let b6 := (bs.get! (off + 6)).toNat
+    let b7 := (bs.get! (off + 7)).toNat
+    let neg := b7 ≥ 128
+    let b7mag := if neg then b7 - 128 else b7
+    let mag : Nat :=
+      b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 +
+      b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656 +
+      b7mag * 72057594037927936
+    let v : Int := if neg then -Int.ofNat mag else Int.ofNat mag
+    some (v, off + 8)
+  else none
+
+/-- Decode a variable-length pushdata-framed state value (inverse of `sdkEncodePushDataState`). -/
+def sdkDecodePushDataState? (bs : ByteArray) (off : Nat) : Option (ByteArray × Nat) :=
+  if off < bs.size then
+    let b := (bs.get! off).toNat
+    if b == 0 then some (ByteArray.empty, off + 1)
+    else if 1 ≤ b && b ≤ 75 then
+      if off + 1 + b ≤ bs.size then some (bs.extract (off + 1) (off + 1 + b), off + 1 + b)
+      else none
+    else if b == 0x4c then
+      if off + 2 ≤ bs.size then
+        let sz := (bs.get! (off + 1)).toNat
+        if off + 2 + sz ≤ bs.size then some (bs.extract (off + 2) (off + 2 + sz), off + 2 + sz)
+        else none
+      else none
+    else if b == 0x4d then
+      if off + 3 ≤ bs.size then
+        let sz := (bs.get! (off + 1)).toNat + 256 * (bs.get! (off + 2)).toNat
+        if off + 3 + sz ≤ bs.size then some (bs.extract (off + 3) (off + 3 + sz), off + 3 + sz)
+        else none
+      else none
+    else if b == 0x4e then
+      if off + 5 ≤ bs.size then
+        let sz := (bs.get! (off + 1)).toNat + 256 * (bs.get! (off + 2)).toNat +
+                  65536 * (bs.get! (off + 3)).toNat + 16777216 * (bs.get! (off + 4)).toNat
+        if off + 5 + sz ≤ bs.size then some (bs.extract (off + 5) (off + 5 + sz), off + 5 + sz)
+        else none
+      else none
+    else none
+  else none
+
+/-- Decode a single scalar state field at `off` in `bs` using the unified ANF/SDK type layout
+(`bigint`/`int`/`RabinSig`/`RabinPubKey` = 8B LE sign-magnitude; `boolean`/`bool` = 1B;
+fixed-width byte types = raw `w`B; variable-length bytes = pushdata-framed). -/
+def sdkDecodeStateVal? (ty : String) (bs : ByteArray) (off : Nat) : Option (SdkStateVal × Nat) :=
+  if isNumericStateType ty then
+    (sdkDecodeNum2Bin8? bs off).map fun (n, next) => (.int n, next)
+  else if isBoolStateType ty then
+    if off + 1 ≤ bs.size then
+      let b := bs.get! off
+      if b == 0x00 then some (.bool false, off + 1)
+      else if b == 0x01 then some (.bool true, off + 1)
+      else none
+    else none
+  else
+    match sdkRawStateWidth? ty with
+    | some w =>
+        if off + w ≤ bs.size then some (.bytes (bs.extract off (off + w)), off + w)
+        else none
+    | none =>
+        (sdkDecodePushDataState? bs off).map fun (raw, next) => (.bytes raw, next)
+
+private theorem ba_get!_eq_getElem (bs : ByteArray) (i : Nat) (hi : i < bs.size) :
+    bs.get! i = bs[i] := by
+  change bs.data[i]! = bs.data[i]
+  exact getElem!_pos bs.data i hi
+
+private theorem ba_get_append_left (a b : ByteArray) (k : Nat) (hk : k < a.size) :
+    (a ++ b).get! k = a.get! k := by
+  have hLt : k < (a ++ b).size := by rw [ByteArray.size_append]; omega
+  rw [ba_get!_eq_getElem (a ++ b) k hLt, ba_get!_eq_getElem a k hk]
+  exact ByteArray.getElem_append_left hk
+
+private theorem nat_or_128_eq_add (a : Nat) (h : a < 128) : a ||| 128 = a + 128 := by
+  have hAll : ∀ x : Fin 128, x.val ||| 128 = x.val + 128 := by decide
+  exact hAll ⟨a, h⟩
+
+private theorem ba_get_append_mid (pre mid suf : ByteArray) (k : Nat) (hk : k < mid.size) :
+    (pre ++ mid ++ suf).get! (pre.size + k) = mid.get! k := by
+  have hLt1 : pre.size + k < (pre ++ mid).size := by rw [ByteArray.size_append]; omega
+  have hLt2 : pre.size + k < (pre ++ mid ++ suf).size := by rw [ByteArray.size_append]; omega
+  rw [ba_get!_eq_getElem (pre ++ mid ++ suf) (pre.size + k) hLt2,
+      ba_get!_eq_getElem mid k hk]
+  rw [ByteArray.getElem_append_left hLt1]
+  rw [ByteArray.getElem_append_right (Nat.le_add_right pre.size k)]
+  simp [Nat.add_sub_cancel_left]
+
+private theorem ba_extract_append_mid (pre mid suf : ByteArray) :
+    (pre ++ mid ++ suf).extract pre.size (pre.size + mid.size) = mid := by
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((pre ++ mid ++ suf).extract pre.size (pre.size + mid.size)).size = mid.size
+    rw [ByteArray.size_extract, ByteArray.size_append, ByteArray.size_append]; omega
+  · intro i hi1 hi2
+    have hIMid : i < mid.size := hi2
+    have hEx : ((pre ++ mid ++ suf).extract pre.size (pre.size + mid.size))[i]'hi1 =
+        (pre ++ mid ++ suf)[pre.size + i]'(by rw [ByteArray.size_append, ByteArray.size_append]; omega) :=
+      ByteArray.getElem_extract (b := pre ++ mid ++ suf) (start := pre.size) (stop := pre.size + mid.size) (i := i) hi1
+    have hMid := ba_get_append_mid pre mid suf i hIMid
+    rw [ba_get!_eq_getElem _ _ (by rw [ByteArray.size_append, ByteArray.size_append]; omega),
+        ba_get!_eq_getElem _ _ hIMid] at hMid
+    exact hEx.trans hMid
+
+theorem sdkDecodeNum2Bin8?_sdkEncodeNum2Bin8 (n : Int) (enc pre suf : ByteArray)
+    (hEnc : sdkEncodeNum2Bin8 n = some enc) :
+    sdkDecodeNum2Bin8? (pre ++ enc ++ suf) pre.size = some (n, pre.size + enc.size) := by
+  unfold sdkEncodeNum2Bin8 at hEnc
+  dsimp only at hEnc
+  split at hEnc
+  · cases hEnc
+  · rename_i hInRange
+    injection hEnc with hEq
+    subst hEq
+    have hAbsLt : n.natAbs < 9223372036854775808 := by
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hInRange
+      omega
+    let bs8 : ByteArray := ByteArray.mk #[
+        UInt8.ofNat (n.natAbs % 256),
+        UInt8.ofNat (n.natAbs / 256 % 256),
+        UInt8.ofNat (n.natAbs / 65536 % 256),
+        UInt8.ofNat (n.natAbs / 16777216 % 256),
+        UInt8.ofNat (n.natAbs / 4294967296 % 256),
+        UInt8.ofNat (n.natAbs / 1099511627776 % 256),
+        UInt8.ofNat (n.natAbs / 281474976710656 % 256),
+        if n < 0 then UInt8.ofNat (n.natAbs / 72057594037927936 % 256) ||| 128
+        else UInt8.ofNat (n.natAbs / 72057594037927936 % 256)]
+    change sdkDecodeNum2Bin8? (pre ++ bs8 ++ suf) pre.size = some (n, pre.size + bs8.size)
+    have hSz : bs8.size = 8 := rfl
+    unfold sdkDecodeNum2Bin8?
+    have hLe : pre.size + 8 ≤ (pre ++ bs8 ++ suf).size := by
+      simp only [ByteArray.size_append, hSz]; omega
+    simp only [hLe, ↓reduceIte, hSz]
+    have hG0 := ba_get_append_mid pre bs8 suf 0 (by rw [hSz]; omega)
+    have hG1 := ba_get_append_mid pre bs8 suf 1 (by rw [hSz]; omega)
+    have hG2 := ba_get_append_mid pre bs8 suf 2 (by rw [hSz]; omega)
+    have hG3 := ba_get_append_mid pre bs8 suf 3 (by rw [hSz]; omega)
+    have hG4 := ba_get_append_mid pre bs8 suf 4 (by rw [hSz]; omega)
+    have hG5 := ba_get_append_mid pre bs8 suf 5 (by rw [hSz]; omega)
+    have hG6 := ba_get_append_mid pre bs8 suf 6 (by rw [hSz]; omega)
+    have hG7 := ba_get_append_mid pre bs8 suf 7 (by rw [hSz]; omega)
+    simp only [Nat.add_zero] at hG0
+    rw [hG0, hG1, hG2, hG3, hG4, hG5, hG6, hG7]
+    have hB0 : bs8.get! 0 = UInt8.ofNat (n.natAbs % 256) := rfl
+    have hB1 : bs8.get! 1 = UInt8.ofNat (n.natAbs / 256 % 256) := rfl
+    have hB2 : bs8.get! 2 = UInt8.ofNat (n.natAbs / 65536 % 256) := rfl
+    have hB3 : bs8.get! 3 = UInt8.ofNat (n.natAbs / 16777216 % 256) := rfl
+    have hB4 : bs8.get! 4 = UInt8.ofNat (n.natAbs / 4294967296 % 256) := rfl
+    have hB5 : bs8.get! 5 = UInt8.ofNat (n.natAbs / 1099511627776 % 256) := rfl
+    have hB6 : bs8.get! 6 = UInt8.ofNat (n.natAbs / 281474976710656 % 256) := rfl
+    have hB7 : bs8.get! 7 =
+        (if n < 0 then UInt8.ofNat (n.natAbs / 72057594037927936 % 256) ||| 128
+         else UInt8.ofNat (n.natAbs / 72057594037927936 % 256)) := rfl
+    rw [hB0, hB1, hB2, hB3, hB4, hB5, hB6, hB7]
+    have hTopLt : n.natAbs / 72057594037927936 < 128 := by omega
+    have hTopMod : n.natAbs / 72057594037927936 % 256 = n.natAbs / 72057594037927936 :=
+      Nat.mod_eq_of_lt (by omega)
+    have hByte0 : (UInt8.ofNat (n.natAbs % 256)).toNat = n.natAbs % 256 := by simp
+    have hByte1 : (UInt8.ofNat (n.natAbs / 256 % 256)).toNat = n.natAbs / 256 % 256 := by simp
+    have hByte2 : (UInt8.ofNat (n.natAbs / 65536 % 256)).toNat = n.natAbs / 65536 % 256 := by simp
+    have hByte3 : (UInt8.ofNat (n.natAbs / 16777216 % 256)).toNat = n.natAbs / 16777216 % 256 := by simp
+    have hByte4 : (UInt8.ofNat (n.natAbs / 4294967296 % 256)).toNat = n.natAbs / 4294967296 % 256 := by simp
+    have hByte5 : (UInt8.ofNat (n.natAbs / 1099511627776 % 256)).toNat = n.natAbs / 1099511627776 % 256 := by simp
+    have hByte6 : (UInt8.ofNat (n.natAbs / 281474976710656 % 256)).toNat = n.natAbs / 281474976710656 % 256 := by simp
+    have hRecon :
+        n.natAbs % 256 + n.natAbs / 256 % 256 * 256 + n.natAbs / 65536 % 256 * 65536 +
+        n.natAbs / 16777216 % 256 * 16777216 + n.natAbs / 4294967296 % 256 * 4294967296 +
+        n.natAbs / 1099511627776 % 256 * 1099511627776 +
+        n.natAbs / 281474976710656 % 256 * 281474976710656 +
+        n.natAbs / 72057594037927936 * 72057594037927936 = n.natAbs := by omega
+    by_cases hNeg : n < 0
+    · simp only [hNeg, ↓reduceIte]
+      have hOr : (UInt8.ofNat (n.natAbs / 72057594037927936 % 256) ||| 128).toNat =
+          n.natAbs / 72057594037927936 + 128 := by
+        rw [hTopMod, UInt8.toNat_or]
+        have hA : (UInt8.ofNat (n.natAbs / 72057594037927936)).toNat = n.natAbs / 72057594037927936 := by
+          simp; omega
+        rw [hA]
+        exact nat_or_128_eq_add _ hTopLt
+      simp only [hByte0, hByte1, hByte2, hByte3, hByte4, hByte5, hByte6, hOr]
+      have hGe128 : n.natAbs / 72057594037927936 + 128 ≥ 128 := by omega
+      simp only [hGe128, ↓reduceIte, Nat.add_sub_cancel]
+      rw [hRecon]
+      simp only [Option.some.injEq, Prod.mk.injEq, and_true]
+      cases n with
+      | ofNat k => exact absurd hNeg (Int.not_lt.mpr (Int.natCast_nonneg k))
+      | negSucc k => rfl
+    · simp only [hNeg, ↓reduceIte]
+      have hByte7 : (UInt8.ofNat (n.natAbs / 72057594037927936 % 256)).toNat =
+          n.natAbs / 72057594037927936 := by
+        rw [hTopMod]; simp; omega
+      simp only [hByte0, hByte1, hByte2, hByte3, hByte4, hByte5, hByte6, hByte7]
+      have hNotGe : ¬(n.natAbs / 72057594037927936 ≥ 128) := by omega
+      simp only [hNotGe, ↓reduceIte]
+      rw [hRecon]
+      simp only [Option.some.injEq, Prod.mk.injEq, and_true]
+      cases n with
+      | ofNat k => rfl
+      | negSucc k => exact absurd (Int.negSucc_lt_zero k) hNeg
+
+/-- Wave 105 (F7): Exact scalar state-codec round-trip theorem for ALL fixed-width and
+numeric state types (including `bigint`, `RabinSig`, `RabinPubKey`, `boolean`, `PubKey`,
+`Addr`, `Ripemd160`, `Sha256`, `Point`, `P256Point`, `P384Point`), plus variable-length
+`ByteString`s up to `2^32 - 1` bytes. -/
+theorem sdkDecodeStateVal?_sdkEncodeStateVal (ty : String) (v : SdkStateVal)
+    (enc pre suf : ByteArray)
+    (hBound : ∀ bs, v = .bytes bs → bs.size < 2 ^ 32)
+    (hEnc : sdkEncodeStateVal ty v = some enc) :
+    sdkDecodeStateVal? ty (pre ++ enc ++ suf) pre.size = some (v, pre.size + enc.size) := by
+  cases v with
+  | array _ => simp [sdkEncodeStateVal] at hEnc
+  | int n =>
+      unfold sdkEncodeStateVal at hEnc
+      cases hNum : isNumericStateType ty with
+      | false => simp [hNum] at hEnc
+      | true =>
+          simp only [hNum, ↓reduceIte] at hEnc
+          unfold sdkDecodeStateVal?
+          simp only [hNum, ↓reduceIte]
+          rw [sdkDecodeNum2Bin8?_sdkEncodeNum2Bin8 n enc pre suf hEnc]
+          rfl
+  | bool b =>
+      unfold sdkEncodeStateVal at hEnc
+      cases hBool : isBoolStateType ty with
+      | false => simp [hBool] at hEnc
+      | true =>
+          simp only [hBool, ↓reduceIte, Option.some.injEq] at hEnc
+          subst hEnc
+          have hNotNum : isNumericStateType ty = false := by
+            unfold isBoolStateType at hBool
+            unfold isNumericStateType
+            simp only [Bool.or_eq_true, beq_iff_eq] at hBool
+            rcases hBool with rfl | rfl <;> decide
+          unfold sdkDecodeStateVal?
+          simp only [hNotNum, Bool.false_eq_true, ↓reduceIte, hBool]
+          have hSz : (ByteArray.mk #[if b then 1 else 0]).size = 1 := rfl
+          have hLe : pre.size + 1 ≤ (pre ++ ByteArray.mk #[if b then 1 else 0] ++ suf).size := by
+            simp only [ByteArray.size_append, hSz]; omega
+          simp only [hLe, ↓reduceIte, hSz]
+          have hG0 := ba_get_append_mid pre (ByteArray.mk #[if b then 1 else 0]) suf 0 (by rw [hSz]; omega)
+          simp only [Nat.add_zero] at hG0
+          rw [hG0]
+          cases b <;> rfl
+  | bytes raw =>
+      have hRawLt : raw.size < 2 ^ 32 := hBound raw rfl
+      unfold sdkEncodeStateVal at hEnc
+      cases hW : sdkRawStateWidth? ty with
+      | some w =>
+          rw [hW] at hEnc
+          dsimp only at hEnc
+          by_cases hEqW : raw.size = w
+          · simp only [hEqW, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hEnc
+            subst hEnc
+            have hNotNum : isNumericStateType ty = false := by
+              unfold sdkRawStateWidth? at hW
+              split at hW <;> simp at hW <;> decide
+            have hNotBool : isBoolStateType ty = false := by
+              unfold sdkRawStateWidth? at hW
+              split at hW <;> simp at hW <;> decide
+            unfold sdkDecodeStateVal?
+            simp only [hNotNum, hNotBool, Bool.false_eq_true, ↓reduceIte, hW]
+            have hLe : pre.size + w ≤ (pre ++ raw ++ suf).size := by
+              simp only [ByteArray.size_append]; omega
+            simp only [hLe, ↓reduceIte]
+            rw [← hEqW, ba_extract_append_mid]
+          · have hF : (raw.size == w) = false := beq_false_of_ne hEqW
+            simp [hF] at hEnc
+      | none =>
+          rw [hW] at hEnc
+          dsimp only at hEnc
+          cases hNum : isNumericStateType ty with
+          | true => simp [hNum] at hEnc
+          | false =>
+              cases hBool : isBoolStateType ty with
+              | true => simp [hNum, hBool] at hEnc
+              | false =>
+                  simp only [hNum, hBool, Bool.or_self, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hEnc
+                  subst hEnc
+                  unfold sdkDecodeStateVal?
+                  simp only [hNum, hBool, Bool.false_eq_true, ↓reduceIte, hW]
+                  -- Decode pushdata-framed `sdkEncodePushDataState raw`
+                  unfold sdkEncodePushDataState sdkDecodePushDataState?
+                  by_cases h0 : raw.size = 0
+                  · have hRawEmpty : raw = ByteArray.empty := by
+                      cases raw with | mk d =>
+                      have hD : d = #[] := Array.eq_empty_of_size_eq_zero h0
+                      subst hD; rfl
+                    subst hRawEmpty
+                    have hSz0 : (ByteArray.mk #[0]).size = 1 := rfl
+                    have hLt : pre.size < (pre ++ ByteArray.mk #[0] ++ suf).size := by
+                      simp only [ByteArray.size_append, hSz0]; omega
+                    simp only [ByteArray.size_empty, beq_self_eq_true, ↓reduceIte, hLt]
+                    have hG0 := ba_get_append_mid pre (ByteArray.mk #[0]) suf 0 (by decide)
+                    simp only [Nat.add_zero] at hG0
+                    rw [hG0]
+                    rfl
+                  · have h0b : (raw.size == 0) = false := beq_false_of_ne h0
+                    simp only [h0b, Bool.false_eq_true, ↓reduceIte]
+                    by_cases h75 : raw.size ≤ 75
+                    · simp only [h75, ↓reduceIte]
+                      have hAssoc : pre ++ (ByteArray.mk #[UInt8.ofNat raw.size] ++ raw) ++ suf =
+                          (pre ++ ByteArray.mk #[UInt8.ofNat raw.size]) ++ raw ++ suf := by
+                        simp [ByteArray.append_assoc]
+                      have hSz1 : (ByteArray.mk #[UInt8.ofNat raw.size]).size = 1 := rfl
+                      have hLt : pre.size < (pre ++ (ByteArray.mk #[UInt8.ofNat raw.size] ++ raw) ++ suf).size := by
+                        simp only [ByteArray.size_append, hSz1]; omega
+                      simp only [hLt, ↓reduceIte]
+                      have hG0 := ba_get_append_mid pre (ByteArray.mk #[UInt8.ofNat raw.size] ++ raw) suf 0
+                        (by simp only [ByteArray.size_append, hSz1]; omega)
+                      simp only [Nat.add_zero] at hG0
+                      rw [hG0]
+                      have hHdr : (ByteArray.mk #[UInt8.ofNat raw.size] ++ raw).get! 0 = UInt8.ofNat raw.size :=
+                        ba_get_append_left (ByteArray.mk #[UInt8.ofNat raw.size]) raw 0 (by rw [hSz1]; omega)
+                      rw [hHdr]
+                      have hToNat : (UInt8.ofNat raw.size).toNat = raw.size := by
+                        simp; omega
+                      rw [hToNat]
+                      have hRange : (raw.size == 0) = false ∧ (1 ≤ raw.size ∧ raw.size ≤ 75) :=
+                        ⟨h0b, by omega, h75⟩
+                      have hLe : pre.size + 1 + raw.size ≤ (pre ++ (ByteArray.mk #[UInt8.ofNat raw.size] ++ raw) ++ suf).size := by
+                        simp only [ByteArray.size_append, hSz1]; omega
+                      simp only [hRange.1, Bool.false_eq_true, ↓reduceIte, hRange.2.1, hRange.2.2, hLe]
+                      rw [hAssoc]
+                      have hPreSz : (pre ++ ByteArray.mk #[UInt8.ofNat raw.size]).size = pre.size + 1 := by
+                        simp [ByteArray.size_append, hSz1]
+                      rw [← hPreSz, ba_extract_append_mid]
+                      simp [hPreSz, ByteArray.size_append, hSz1, Nat.add_assoc]
+                    · simp only [h75, ↓reduceIte]
+                      by_cases h255 : raw.size ≤ 255
+                      · simp only [h255, ↓reduceIte]
+                        let hdr : ByteArray := ByteArray.mk #[0x4c, UInt8.ofNat raw.size]
+                        change (sdkDecodePushDataState? (pre ++ (hdr ++ raw) ++ suf) pre.size).map (fun x => (SdkStateVal.bytes x.1, x.2)) =
+                          some (SdkStateVal.bytes raw, pre.size + (hdr ++ raw).size)
+                        unfold sdkDecodePushDataState?
+                        have hHdrSz : hdr.size = 2 := rfl
+                        have hAssoc : pre ++ (hdr ++ raw) ++ suf = (pre ++ hdr) ++ raw ++ suf := by
+                          simp [ByteArray.append_assoc]
+                        have hLt : pre.size < (pre ++ (hdr ++ raw) ++ suf).size := by
+                          simp only [ByteArray.size_append, hHdrSz]; omega
+                        simp only [hLt, ↓reduceIte]
+                        have hG0 := ba_get_append_mid pre (hdr ++ raw) suf 0 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                        have hG1 := ba_get_append_mid pre (hdr ++ raw) suf 1 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                        simp only [Nat.add_zero] at hG0
+                        rw [hG0, hG1]
+                        have hH0 : (hdr ++ raw).get! 0 = 0x4c :=
+                          ba_get_append_left hdr raw 0 (by rw [hHdrSz]; omega)
+                        have hH1 : (hdr ++ raw).get! 1 = UInt8.ofNat raw.size :=
+                          ba_get_append_left hdr raw 1 (by rw [hHdrSz]; omega)
+                        rw [hH0, hH1]
+                        have hSz1 : (UInt8.ofNat raw.size).toNat = raw.size := by
+                          simp; omega
+                        have hLe2 : pre.size + 2 ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
+                          simp only [ByteArray.size_append, hHdrSz]; omega
+                        have hLeTot : pre.size + 2 + raw.size ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
+                          simp only [ByteArray.size_append, hHdrSz]; omega
+                        simp only [show (0x4c : UInt8).toNat = 76 from rfl, hSz1, hLe2, hLeTot,
+                          show ¬(76 == 0) from by decide,
+                          show (76 == 0x4c) = true from rfl, ↓reduceIte]
+                        rw [hAssoc]
+                        have hPreSz : (pre ++ hdr).size = pre.size + 2 := by simp [ByteArray.size_append, hHdrSz]
+                        rw [← hPreSz, ba_extract_append_mid]
+                        simp [hPreSz, ByteArray.size_append, hHdrSz, Nat.add_assoc]
+                      · simp only [h255, ↓reduceIte]
+                        by_cases h65535 : raw.size ≤ 65535
+                        · simp only [h65535, ↓reduceIte]
+                          let hdr : ByteArray := ByteArray.mk #[0x4d, UInt8.ofNat (raw.size % 256), UInt8.ofNat (raw.size / 256)]
+                          change (sdkDecodePushDataState? (pre ++ (hdr ++ raw) ++ suf) pre.size).map (fun x => (SdkStateVal.bytes x.1, x.2)) =
+                            some (SdkStateVal.bytes raw, pre.size + (hdr ++ raw).size)
+                          unfold sdkDecodePushDataState?
+                          have hHdrSz : hdr.size = 3 := rfl
+                          have hAssoc : pre ++ (hdr ++ raw) ++ suf = (pre ++ hdr) ++ raw ++ suf := by
+                            simp [ByteArray.append_assoc]
+                          have hLt : pre.size < (pre ++ (hdr ++ raw) ++ suf).size := by
+                            simp only [ByteArray.size_append, hHdrSz]; omega
+                          simp only [hLt, ↓reduceIte]
+                          have hG0 := ba_get_append_mid pre (hdr ++ raw) suf 0 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          have hG1 := ba_get_append_mid pre (hdr ++ raw) suf 1 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          have hG2 := ba_get_append_mid pre (hdr ++ raw) suf 2 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          simp only [Nat.add_zero] at hG0
+                          rw [hG0, hG1, hG2]
+                          have hH0 : (hdr ++ raw).get! 0 = 0x4d :=
+                            ba_get_append_left hdr raw 0 (by rw [hHdrSz]; omega)
+                          have hH1 : (hdr ++ raw).get! 1 = UInt8.ofNat (raw.size % 256) :=
+                            ba_get_append_left hdr raw 1 (by rw [hHdrSz]; omega)
+                          have hH2 : (hdr ++ raw).get! 2 = UInt8.ofNat (raw.size / 256) :=
+                            ba_get_append_left hdr raw 2 (by rw [hHdrSz]; omega)
+                          rw [hH0, hH1, hH2]
+                          have hSzEq : (UInt8.ofNat (raw.size % 256)).toNat + 256 * (UInt8.ofNat (raw.size / 256)).toNat = raw.size := by
+                            simp; omega
+                          have hLe3 : pre.size + 3 ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
+                            simp only [ByteArray.size_append, hHdrSz]; omega
+                          have hLeTot : pre.size + 3 + raw.size ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
+                            simp only [ByteArray.size_append, hHdrSz]; omega
+                          simp only [show (0x4d : UInt8).toNat = 77 from rfl, hSzEq, hLe3, hLeTot,
+                            show ¬(77 == 0) from by decide,
+                            show (77 == 0x4c) = false from rfl, show (77 == 0x4d) = true from rfl,
+                            Bool.false_eq_true, ↓reduceIte]
+                          rw [hAssoc]
+                          have hPreSz : (pre ++ hdr).size = pre.size + 3 := by simp [ByteArray.size_append, hHdrSz]
+                          rw [← hPreSz, ba_extract_append_mid]
+                          simp [hPreSz, ByteArray.size_append, hHdrSz, Nat.add_assoc]
+                        · simp only [h65535, ↓reduceIte]
+                          let hdr : ByteArray := ByteArray.mk #[0x4e,
+                            UInt8.ofNat (raw.size % 256),
+                            UInt8.ofNat (raw.size / 256 % 256),
+                            UInt8.ofNat (raw.size / 65536 % 256),
+                            UInt8.ofNat (raw.size / 16777216 % 256)]
+                          change (sdkDecodePushDataState? (pre ++ (hdr ++ raw) ++ suf) pre.size).map (fun x => (SdkStateVal.bytes x.1, x.2)) =
+                            some (SdkStateVal.bytes raw, pre.size + (hdr ++ raw).size)
+                          unfold sdkDecodePushDataState?
+                          have hHdrSz : hdr.size = 5 := rfl
+                          have hAssoc : pre ++ (hdr ++ raw) ++ suf = (pre ++ hdr) ++ raw ++ suf := by
+                            simp [ByteArray.append_assoc]
+                          have hLt : pre.size < (pre ++ (hdr ++ raw) ++ suf).size := by
+                            simp only [ByteArray.size_append, hHdrSz]; omega
+                          simp only [hLt, ↓reduceIte]
+                          have hG0 := ba_get_append_mid pre (hdr ++ raw) suf 0 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          have hG1 := ba_get_append_mid pre (hdr ++ raw) suf 1 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          have hG2 := ba_get_append_mid pre (hdr ++ raw) suf 2 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          have hG3 := ba_get_append_mid pre (hdr ++ raw) suf 3 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          have hG4 := ba_get_append_mid pre (hdr ++ raw) suf 4 (by simp only [ByteArray.size_append, hHdrSz]; omega)
+                          simp only [Nat.add_zero] at hG0
+                          rw [hG0, hG1, hG2, hG3, hG4]
+                          have hH0 : (hdr ++ raw).get! 0 = 0x4e :=
+                            ba_get_append_left hdr raw 0 (by rw [hHdrSz]; omega)
+                          have hH1 : (hdr ++ raw).get! 1 = UInt8.ofNat (raw.size % 256) :=
+                            ba_get_append_left hdr raw 1 (by rw [hHdrSz]; omega)
+                          have hH2 : (hdr ++ raw).get! 2 = UInt8.ofNat (raw.size / 256 % 256) :=
+                            ba_get_append_left hdr raw 2 (by rw [hHdrSz]; omega)
+                          have hH3 : (hdr ++ raw).get! 3 = UInt8.ofNat (raw.size / 65536 % 256) :=
+                            ba_get_append_left hdr raw 3 (by rw [hHdrSz]; omega)
+                          have hH4 : (hdr ++ raw).get! 4 = UInt8.ofNat (raw.size / 16777216 % 256) :=
+                            ba_get_append_left hdr raw 4 (by rw [hHdrSz]; omega)
+                          rw [hH0, hH1, hH2, hH3, hH4]
+                          have hSzEq :
+                              (UInt8.ofNat (raw.size % 256)).toNat +
+                              256 * (UInt8.ofNat (raw.size / 256 % 256)).toNat +
+                              65536 * (UInt8.ofNat (raw.size / 65536 % 256)).toNat +
+                              16777216 * (UInt8.ofNat (raw.size / 16777216 % 256)).toNat = raw.size := by
+                            simp; omega
+                          have hLe5 : pre.size + 5 ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
+                            simp only [ByteArray.size_append, hHdrSz]; omega
+                          have hLeTot : pre.size + 5 + raw.size ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
+                            simp only [ByteArray.size_append, hHdrSz]; omega
+                          simp only [show (0x4e : UInt8).toNat = 78 from rfl, hSzEq, hLe5, hLeTot,
+                            show ¬(78 == 0) from by decide,
+                            show (78 == 0x4c) = false from rfl, show (78 == 0x4d) = false from rfl,
+                            show (78 == 0x4e) = true from rfl, Bool.false_eq_true, ↓reduceIte]
+                          rw [hAssoc]
+                          have hPreSz : (pre ++ hdr).size = pre.size + 5 := by simp [ByteArray.size_append, hHdrSz]
+                          rw [← hPreSz, ba_extract_append_mid]
+                          simp [hPreSz, ByteArray.size_append, hHdrSz, Nat.add_assoc]
+
+/-- Wave 105 (F2): Every compile-time baked `_codePart` length pin `(pinOff, bakedLen)` must
+equal the exact final post-substitution, post-inscription `codePartBs.size`. -/
+def sdkBakedPinsHonoured (bakedPins : List (Nat × Nat)) (codePartSize : Nat) : Bool :=
+  bakedPins.all fun (_, bakedLen) => bakedLen == codePartSize
+
+/-- Wave 105 (F2) negative witness: whenever an inscription adds `e > 0` bytes to a contract
+carrying an exact baked `_codePart` length pin `L`, `sdkBakedPinsHonoured` provably rejects it
+(matching TS SDK's `assertCodePartLengthPinHonoured`). -/
+theorem sdkBakedPinsHonoured_rejects_nonempty_inscription (pinOff L e : Nat) (rest : List (Nat × Nat))
+    (he : e > 0) :
+    sdkBakedPinsHonoured ((pinOff, L) :: rest) (L + e) = false := by
+  unfold sdkBakedPinsHonoured
+  simp only [List.all_cons, Bool.and_eq_false_iff, beq_eq_false_iff_ne]
+  exact Or.inl (by omega)
+
+-- Wave 85, Wave 89 & Wave 105 (F7) concrete `#guard` parity checks against `packages/runar-sdk/src/state.ts`:
 #guard sdkEncodeNum2Bin8 42 == some (ByteArray.mk #[0x2a, 0, 0, 0, 0, 0, 0, 0])
 #guard sdkEncodeNum2Bin8 (-1) == some (ByteArray.mk #[0x01, 0, 0, 0, 0, 0, 0, 0x80])
 #guard sdkEncodeNum2Bin8 9223372036854775808 == none
 #guard sdkEncodeNum2Bin8 (-9223372036854775808) == none
+#guard sdkEncodeStateVal "RabinSig" (.int 0) == some (ByteArray.mk #[0, 0, 0, 0, 0, 0, 0, 0])
+#guard sdkEncodeStateVal "RabinPubKey" (.int 42) == some (ByteArray.mk #[0x2a, 0, 0, 0, 0, 0, 0, 0])
+#guard sdkEncodeStateVal "RabinSig" (.bytes (ByteArray.mk #[0])) == none
+#guard sdkEncodeStateVal "RabinPubKey" (.bytes (ByteArray.mk #[0])) == none
 #guard sdkEncodeStateVal "boolean" (.bool true) == some (ByteArray.mk #[0x01])
 #guard sdkEncodeStateVal "boolean" (.bool false) == some (ByteArray.mk #[0x00])
 #guard sdkEncodeStateVal "ByteString" (.bytes (ByteArray.mk #[0x05])) == some (ByteArray.mk #[0x01, 0x05])
@@ -4007,6 +4502,9 @@ theorem sdkGetLockingScript_withDerivedState_splits_codePart_and_state
 #audit_axioms sdkEncodeStateField_size_pos
 #audit_axioms sdkSerializeState_size_pos
 #audit_axioms sdkGetLockingScript_withDerivedState_splits_codePart_and_state
+#audit_axioms sdkDecodeNum2Bin8?_sdkEncodeNum2Bin8
+#audit_axioms sdkDecodeStateVal?_sdkEncodeStateVal
+#audit_axioms sdkBakedPinsHonoured_rejects_nonempty_inscription
 
 end DeployedLockingScriptCapstone
 end CompSim

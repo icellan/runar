@@ -8,6 +8,7 @@ import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
 import { RunarContract } from '../contract.js';
 import {
   assertValidLeanCertificate,
+  computeArtifactAbiSha256,
   computeArtifactScriptSha256,
   createVerifiedContract,
   deployVerifiedContract,
@@ -533,5 +534,63 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('Wave 107 (F10): deployVerifiedContract rejects template/spliced certificates by default and verifies abiSha256 / deployedScriptSha256 / hardeningTarget', async () => {
+    const fakeProvider = { getFeeRate: vi.fn(), getUtxos: vi.fn() } as never;
+    const fakeSigner = { getAddress: vi.fn() } as never;
+
+    // 1. Default deployVerifiedContract refuses canonical-ctor template certificates
+    const canonArtifact = makeFullCertifiedArtifact({ deployment: 'canonical-ctor' });
+    await expect(
+      deployVerifiedContract(canonArtifact, [], fakeProvider, fakeSigner, { satoshis: 1000 }),
+    ).rejects.toThrow(/canonical-ctor/);
+
+    // 2. Default deployVerifiedContract refuses post-splice direct deployments
+    const splicedArtifact: RunarArtifact = {
+      ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+      abi: {
+        constructor: { params: [{ name: 'pubKeyHash', type: 'Addr' }] },
+        methods: [{ name: 'unlock', params: [], isPublic: true }],
+      },
+      constructorSlots: [{ paramIndex: 0, byteOffset: 2 }],
+    };
+    await expect(
+      deployVerifiedContract(splicedArtifact, ['11'.repeat(20)], fakeProvider, fakeSigner, { satoshis: 1000 }),
+    ).rejects.toThrow(/differs from certified template/);
+
+    // 3. abiSha256 binding catches tampered ABI metadata
+    const baseArtifact = makeFullCertifiedArtifact({ deployment: 'direct' });
+    const abiHash = computeArtifactAbiSha256(baseArtifact.abi);
+    const abiBound = {
+      ...baseArtifact,
+      leanCertificate: { ...baseArtifact.leanCertificate!, abiSha256: abiHash },
+    };
+    expect(verifyLeanCertificate(abiBound, { requireAbiSha256: true }).valid).toBe(true);
+    const tamperedAbi = {
+      ...abiBound,
+      abi: { ...abiBound.abi, methods: [{ name: 'tampered', params: [], isPublic: true }] },
+    };
+    const abiFail = verifyLeanCertificate(tamperedAbi, { requireAbiSha256: true });
+    expect(abiFail.valid).toBe(false);
+    expect(abiFail.reasons.some((r) => r.includes('abiSha256 mismatch'))).toBe(true);
+
+    // 4. hardeningTarget === 'canonical-ctor-example' rejected when requireDirect=true
+    const exHard = makeFullCertifiedArtifact({
+      deployment: 'direct',
+      hardeningTarget: 'canonical-ctor-example',
+    });
+    const exRes = verifyLeanCertificate(exHard, { requireDirect: true });
+    expect(exRes.valid).toBe(false);
+    expect(exRes.reasons.some((r) => r.includes('canonical-ctor-example'))).toBe(true);
+
+    // 5. deployedScriptSha256 catches mismatch against final locking script
+    const wrongDep = makeFullCertifiedArtifact({
+      deployment: 'direct',
+      deployedScriptSha256: '00'.repeat(32),
+    });
+    const depFail = verifyDeployedLockingScript(wrongDep, []);
+    expect(depFail.valid).toBe(false);
+    expect(depFail.reasons.some((r) => r.includes('deployedScriptSha256'))).toBe(true);
   });
 });

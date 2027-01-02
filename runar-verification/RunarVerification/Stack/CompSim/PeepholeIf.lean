@@ -4029,7 +4029,9 @@ private theorem runOps_cms_matchesPostTypes (n : Int) (hn : 0 ≤ n) (fused : Bo
                               simp only [hF] at hRunFrame
                               -- Unpack `parseCheckMultiSigFrame`
                               unfold parseCheckMultiSigFrame at hF
-                              simp only [StackState.pop?, hNN] at hF
+                              have hNNNum : asNonNegativeNatNum? (.vBigint n) = some n.toNat := by
+                                simp [asNonNegativeNatNum?, asNum?, asInt?, Int.not_lt.mpr hn]
+                              simp only [StackState.pop?, hNNNum] at hF
                               cases hP1 : popBytesN "OP_CHECKMULTISIG pubkeys" n.toNat sMid with
                               | error e => simp [hP1] at hF
                               | ok r1 =>
@@ -4042,8 +4044,8 @@ private theorem runOps_cms_matchesPostTypes (n : Int) (hn : 0 ≤ n) (fused : Bo
                                       rw [hS2] at hM2
                                       have hVMEq : vM = .vBigint m := hM2.1.2 m rfl
                                       subst hVMEq
-                                      have hMNN : asNonNegativeNat? (.vBigint m) = some m.toNat := by
-                                        simp [asNonNegativeNat?, asInt?, hMRange.1]
+                                      have hMNN : asNonNegativeNatNum? (.vBigint m) = some m.toNat := by
+                                        simp [asNonNegativeNatNum?, asNum?, asInt?, hMRange.1]
                                       have hNotGt : ¬(m.toNat > n.toNat) := by
                                         simp only [Int.ofNat_eq_natCast] at hMRange; omega
                                       simp only [hS2, hMNN, hNotGt, ↓reduceIte] at hF

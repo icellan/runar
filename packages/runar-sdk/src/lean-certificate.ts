@@ -3,7 +3,8 @@
 // ---------------------------------------------------------------------------
 
 import { Hash, Utils } from '@bsv/sdk';
-import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
+import { canonicalJsonStringify } from 'runar-ir-schema';
+import type { ABI, LeanCertificate, RunarArtifact } from 'runar-ir-schema';
 import { RunarContract, encodeArg } from './contract.js';
 import type { DeployOptions, TransactionData } from './types.js';
 import type { Provider } from './providers/provider.js';
@@ -59,6 +60,11 @@ export interface VerifyLeanCertificateOptions {
    * theorem `runPostGenesisBytes_code_opReturn_state_eq`). Defaults to `false`.
    */
   allowStatefulOpReturnSuffix?: boolean;
+  /**
+   * Wave 107 (audit finding F10): when `true`, require `leanCertificate.abiSha256`
+   * to be present and match `SHA-256(canonicalJsonStringify(artifact.abi))`.
+   */
+  requireAbiSha256?: boolean;
 }
 
 /**
@@ -128,6 +134,15 @@ export function computeArtifactScriptSha256(scriptHex: string): string {
 }
 
 /**
+ * Wave 107 (audit finding F10): compute the lowercase SHA-256 hex digest of an
+ * artifact's canonical ABI JSON (binding method names, param types, and sighash metadata).
+ */
+export function computeArtifactAbiSha256(abi: ABI): string {
+  const canonical = canonicalJsonStringify(abi);
+  return Utils.toHex(Hash.sha256(Utils.toArray(canonical, 'utf8')));
+}
+
+/**
  * Validate a `RunarArtifact`'s attached `leanCertificate` before deployment or
  * wallet signing. Checks:
  *   1. `artifact.leanCertificate` is present and well-formed.
@@ -140,7 +155,7 @@ export function computeArtifactScriptSha256(scriptHex: string): string {
  *      preventing certificate reuse or post-certification script tampering.
  */
 export function verifyLeanCertificate(
-  artifact: Pick<RunarArtifact, 'script' | 'leanCertificate'>,
+  artifact: Pick<RunarArtifact, 'script' | 'leanCertificate'> & { abi?: ABI },
   options: VerifyLeanCertificateOptions = {},
 ): LeanCertificateVerificationResult {
   const {
@@ -148,6 +163,7 @@ export function verifyLeanCertificate(
     expectedFold,
     expectedTheoremPrefix = 'RunarVerification.',
     requireDirect = false,
+    requireAbiSha256 = false,
   } = options;
 
   const reasons: string[] = [];
@@ -221,6 +237,41 @@ export function verifyLeanCertificate(
     );
   }
 
+  // Wave 107 (audit finding F10): optional provenance/ABI/target bindings.
+  if (cert.hardeningTarget === 'canonical-ctor-example' && requireDirect) {
+    reasons.push(
+      'leanCertificate.hardeningTarget is "canonical-ctor-example" (example-only hardening is forbidden when requireDirect=true)',
+    );
+  }
+
+  if (cert.abiSha256 === undefined) {
+    if (requireAbiSha256) {
+      reasons.push('leanCertificate.abiSha256 is required but missing');
+    }
+  } else if (typeof cert.abiSha256 !== 'string' || !SHA256_HEX_RE.test(cert.abiSha256)) {
+    reasons.push(
+      `leanCertificate.abiSha256 must be a 64-character lowercase hex digest, got ${JSON.stringify(cert.abiSha256)}`,
+    );
+  } else if (artifact.abi !== undefined) {
+    const computedAbiSha256 = computeArtifactAbiSha256(artifact.abi);
+    if (cert.abiSha256 !== computedAbiSha256) {
+      reasons.push(
+        `leanCertificate.abiSha256 mismatch: certificate has ${cert.abiSha256}, artifact.abi hashes to ${computedAbiSha256}`,
+      );
+    }
+  } else if (requireAbiSha256) {
+    reasons.push('artifact.abi is missing while requireAbiSha256=true');
+  }
+
+  if (
+    cert.deployedScriptSha256 !== undefined &&
+    (typeof cert.deployedScriptSha256 !== 'string' || !SHA256_HEX_RE.test(cert.deployedScriptSha256))
+  ) {
+    reasons.push(
+      `leanCertificate.deployedScriptSha256 must be a 64-character lowercase hex digest, got ${JSON.stringify(cert.deployedScriptSha256)}`,
+    );
+  }
+
   return {
     valid: reasons.length === 0,
     reasons,
@@ -285,6 +336,15 @@ export function verifyContractInstance(
 
     const statefulPrefixAllowed =
       options.allowStatefulOpReturnSuffix === true && coverageLevel === 'direct-stateful-prefix';
+
+    if (
+      base.certificate.deployedScriptSha256 !== undefined &&
+      finalLockingScriptSha256 !== base.certificate.deployedScriptSha256
+    ) {
+      reasons.push(
+        `deployed locking script SHA-256 (${finalLockingScriptSha256}) does not match leanCertificate.deployedScriptSha256 (${base.certificate.deployedScriptSha256})`,
+      );
+    }
 
     if (options.requireExactLockingScript && !exactLockingScriptCovered && !statefulPrefixAllowed) {
       reasons.push(
@@ -382,6 +442,11 @@ export function createVerifiedContract(
  * AND the exact `RunarContract` instance's final `getLockingScript()` immediately
  * before requesting funding UTXOs, signing, or broadcasting any transaction (no
  * post-check re-instantiation or inscription mutation window — Wave 60, R6).
+ *
+ * Wave 107 (audit finding F10): `requireExactLockingScript` defaults to `true`
+ * so template-only or post-splice certificates are rejected by default unless the
+ * caller explicitly opts into `{ requireExactLockingScript: false }` (or
+ * `{ allowStatefulOpReturnSuffix: true }` for direct stateful prefix matches).
  */
 export async function deployVerifiedContract(
   artifact: RunarArtifact,
@@ -397,12 +462,16 @@ export async function deployVerifiedContract(
   certificate: LeanCertificate;
   coverageLevel: DeployedCoverageLevel;
 }> {
-  const certificate = assertValidLeanCertificate(artifact, {
+  const effectiveOptions: VerifyLeanCertificateOptions = {
     ...certOptions,
-    requireDirect: certOptions.requireDirect || certOptions.requireExactLockingScript,
+    requireExactLockingScript: certOptions.requireExactLockingScript ?? true,
+  };
+  const certificate = assertValidLeanCertificate(artifact, {
+    ...effectiveOptions,
+    requireDirect: effectiveOptions.requireDirect || effectiveOptions.requireExactLockingScript,
   });
   const contract = new RunarContract(artifact, constructorArgs);
-  const dep = verifyContractInstance(contract, certOptions);
+  const dep = verifyContractInstance(contract, effectiveOptions);
   if (!dep.valid || !dep.certificate || !dep.coverageLevel) {
     throw new Error(`Invalid Lean 4 deployment certificate: ${dep.reasons.join('; ')}`);
   }
