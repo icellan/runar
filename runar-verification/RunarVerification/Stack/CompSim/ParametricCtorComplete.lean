@@ -3342,6 +3342,23 @@ def ParametricStrictVerifyKind.theoremName : ParametricStrictVerifyKind → Stri
   | .parametricStatefulDispatchNestedCallLowS =>
       "RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS"
 
+/-- Wave 107 (Audit F1): `true` iff the advertised `ParametricStrictVerifyKind.theoremName`
+actually proves `acceptAgreesClean` + final height `1` + empty altstack. Callers MUST NOT
+copy `theoremName` into `cleanStackTheorem` when `hasCleanStack = false`! -/
+def ParametricStrictVerifyKind.hasCleanStack : ParametricStrictVerifyKind → Bool
+  | .parametricCf => true
+  | .parametricCfNestedCall => true
+  | _ => false
+
+/-- Wave 107 (Audit F1): `true` iff the advertised `ParametricStrictVerifyKind.theoremName`
+proves the full `compileHexSafe` wrapped instruction stream (`paramGatesForMethod ++ baseFinal`),
+as opposed to the base-splice theorem (`compileSafe` / `dispatchOps`). -/
+def ParametricStrictVerifyKind.coversCompileHexWrappers : ParametricStrictVerifyKind → Bool
+  | .parametricCf => true
+  | .parametricCfNestedCall => true
+  | .parametricWotsTail => true
+  | _ => false
+
 def checkParametricStrictVerifyKind (p : ANFProgram) : Option ParametricStrictVerifyKind :=
   match p.methods.filter (·.isPublic) with
   | [_] =>
@@ -3367,6 +3384,548 @@ def checkParametricStrictVerifyKind (p : ANFProgram) : Option ParametricStrictVe
         some .parametricStatefulDispatchNestedCallLowS
       else none
   | [] => none
+
+/-! ### Wave 107 (Audit F1): Kernel-Checked Parametric Selector Soundness Theorems
+
+Mirrors `VerifierSoundness.lean`: proves for EVERY branch of `checkParametricStrictVerifyKind`
+that a successful return `some kind` implies the exact advertised Lean proposition in
+`ParametricStrictVerifyKind.theoremName`! -/
+
+private theorem checkParametricStrictVerifyKind_cf_gate (p : ANFProgram) (m : ANFMethod)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSel : checkParametricStrictVerifyKind p = some .parametricCf) :
+    parametricCtorCFVerifiedB p = true ∧ checkParametricCompileHexCF p = true := by
+  unfold checkParametricStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
+  by_cases h1 : (parametricCtorCFVerifiedB p && checkParametricCompileHexCF p) = true
+  · exact Bool.and_eq_true _ _ |>.mp h1
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+    split at hSel <;> try cases hSel
+    split at hSel <;> try cases hSel
+    split at hSel <;> try cases hSel
+    split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_cfNestedCall_gate (p : ANFProgram) (m : ANFMethod)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSel : checkParametricStrictVerifyKind p = some .parametricCfNestedCall) :
+    parametricCtorCFFuelVerifiedB p = true ∧ checkParametricCompileHexCF p = true := by
+  unfold checkParametricStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
+  by_cases h1 : (parametricCtorCFVerifiedB p && checkParametricCompileHexCF p) = true
+  · simp [h1] at hSel
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+    by_cases h2 : (parametricCtorCFFuelVerifiedB p && checkParametricCompileHexCF p) = true
+    · exact Bool.and_eq_true _ _ |>.mp h2
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+      split at hSel <;> try cases hSel
+      split at hSel <;> try cases hSel
+      split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_wotsTail_gate (p : ANFProgram) (m : ANFMethod)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSel : checkParametricStrictVerifyKind p = some .parametricWotsTail) :
+    parametricCtorWotsTailVerifiedB p = true ∧ checkParametricCompileHexWotsTail p = true := by
+  unfold checkParametricStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
+  by_cases h1 : (parametricCtorCFVerifiedB p && checkParametricCompileHexCF p) = true
+  · simp [h1] at hSel
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+    by_cases h2 : (parametricCtorCFFuelVerifiedB p && checkParametricCompileHexCF p) = true
+    · simp [h2] at hSel
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+      by_cases h3 : checkParametricCompileHexWotsTail p = true
+      · refine ⟨?_, h3⟩
+        unfold checkParametricCompileHexWotsTail at h3
+        cases hW : parametricCtorWotsTailVerifiedB p <;> simp [hW] at h3 ⊢
+      · simp only [h3, Bool.false_eq_true, ↓reduceIte] at hSel
+        split at hSel <;> try cases hSel
+        split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_statefulLowS_gate (p : ANFProgram) (m : ANFMethod)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulLowS) :
+    parametricCtorStatefulLowSVerifiedB p = true ∧ checkParametricCompileHexStateful p = true := by
+  unfold checkParametricStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
+  by_cases h1 : (parametricCtorCFVerifiedB p && checkParametricCompileHexCF p) = true
+  · simp [h1] at hSel
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+    by_cases h2 : (parametricCtorCFFuelVerifiedB p && checkParametricCompileHexCF p) = true
+    · simp [h2] at hSel
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+      by_cases h3 : checkParametricCompileHexWotsTail p = true
+      · simp [h3] at hSel
+      · simp only [h3, Bool.false_eq_true, ↓reduceIte] at hSel
+        by_cases h4 : (parametricCtorStatefulLowSVerifiedB p && checkParametricCompileHexStateful p) = true
+        · exact Bool.and_eq_true _ _ |>.mp h4
+        · simp only [h4, Bool.false_eq_true, ↓reduceIte] at hSel
+          split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_statefulNestedCallLowS_gate (p : ANFProgram) (m : ANFMethod)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulNestedCallLowS) :
+    parametricCtorStatefulLowSFuelVerifiedB p = true ∧ checkParametricCompileHexStateful p = true := by
+  unfold checkParametricStrictVerifyKind at hSel; rw [hPub] at hSel; dsimp only at hSel
+  by_cases h1 : (parametricCtorCFVerifiedB p && checkParametricCompileHexCF p) = true
+  · simp [h1] at hSel
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+    by_cases h2 : (parametricCtorCFFuelVerifiedB p && checkParametricCompileHexCF p) = true
+    · simp [h2] at hSel
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+      by_cases h3 : checkParametricCompileHexWotsTail p = true
+      · simp [h3] at hSel
+      · simp only [h3, Bool.false_eq_true, ↓reduceIte] at hSel
+        by_cases h4 : (parametricCtorStatefulLowSVerifiedB p && checkParametricCompileHexStateful p) = true
+        · simp [h4] at hSel
+        · simp only [h4, Bool.false_eq_true, ↓reduceIte] at hSel
+          by_cases h5 : (parametricCtorStatefulLowSFuelVerifiedB p && checkParametricCompileHexStateful p) = true
+          · exact Bool.and_eq_true _ _ |>.mp h5
+          · simp [h5] at hSel
+
+private theorem checkParametricStrictVerifyKind_dispatch_gate (p : ANFProgram)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricDispatch) :
+    parametricCtorDispatchVerifiedB p = true ∧ checkParametricCompileHexDispatch p = true := by
+  unfold checkParametricStrictVerifyKind at hSel
+  cases hPub : p.methods.filter (·.isPublic) with
+  | nil => rw [hPub] at hSel; cases hSel
+  | cons m0 rest =>
+      cases rest with
+      | nil =>
+          rw [hPub] at hSel; dsimp only at hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> cases hSel
+      | cons m1 rest2 =>
+          rw [hPub] at hSel; dsimp only at hSel
+          by_cases h1 : (parametricCtorDispatchVerifiedB p && checkParametricCompileHexDispatch p) = true
+          · exact Bool.and_eq_true _ _ |>.mp h1
+          · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+            split at hSel <;> try cases hSel
+            split at hSel <;> try cases hSel
+            split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_dispatchNestedCall_gate (p : ANFProgram)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricDispatchNestedCall) :
+    parametricCtorDispatchFuelVerifiedB p = true ∧ checkParametricCompileHexDispatch p = true := by
+  unfold checkParametricStrictVerifyKind at hSel
+  cases hPub : p.methods.filter (·.isPublic) with
+  | nil => rw [hPub] at hSel; cases hSel
+  | cons m0 rest =>
+      cases rest with
+      | nil =>
+          rw [hPub] at hSel; dsimp only at hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> cases hSel
+      | cons m1 rest2 =>
+          rw [hPub] at hSel; dsimp only at hSel
+          by_cases h1 : (parametricCtorDispatchVerifiedB p && checkParametricCompileHexDispatch p) = true
+          · simp [h1] at hSel
+          · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+            by_cases h2 : (parametricCtorDispatchFuelVerifiedB p && checkParametricCompileHexDispatch p) = true
+            · exact Bool.and_eq_true _ _ |>.mp h2
+            · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+              split at hSel <;> try cases hSel
+              split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_statefulDispatchLowS_gate (p : ANFProgram)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulDispatchLowS) :
+    parametricCtorStatefulDispatchLowSVerifiedB p = true ∧ checkParametricCompileHexStatefulDispatch p = true := by
+  unfold checkParametricStrictVerifyKind at hSel
+  cases hPub : p.methods.filter (·.isPublic) with
+  | nil => rw [hPub] at hSel; cases hSel
+  | cons m0 rest =>
+      cases rest with
+      | nil =>
+          rw [hPub] at hSel; dsimp only at hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> cases hSel
+      | cons m1 rest2 =>
+          rw [hPub] at hSel; dsimp only at hSel
+          by_cases h1 : (parametricCtorDispatchVerifiedB p && checkParametricCompileHexDispatch p) = true
+          · simp [h1] at hSel
+          · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+            by_cases h2 : (parametricCtorDispatchFuelVerifiedB p && checkParametricCompileHexDispatch p) = true
+            · simp [h2] at hSel
+            · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+              by_cases h3 : (parametricCtorStatefulDispatchLowSVerifiedB p && checkParametricCompileHexStatefulDispatch p) = true
+              · exact Bool.and_eq_true _ _ |>.mp h3
+              · simp only [h3, Bool.false_eq_true, ↓reduceIte] at hSel
+                split at hSel <;> cases hSel
+
+private theorem checkParametricStrictVerifyKind_statefulDispatchNestedCallLowS_gate (p : ANFProgram)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulDispatchNestedCallLowS) :
+    parametricCtorStatefulDispatchLowSFuelVerifiedB p = true ∧ checkParametricCompileHexStatefulDispatch p = true := by
+  unfold checkParametricStrictVerifyKind at hSel
+  cases hPub : p.methods.filter (·.isPublic) with
+  | nil => rw [hPub] at hSel; cases hSel
+  | cons m0 rest =>
+      cases rest with
+      | nil =>
+          rw [hPub] at hSel; dsimp only at hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> try cases hSel
+          split at hSel <;> cases hSel
+      | cons m1 rest2 =>
+          rw [hPub] at hSel; dsimp only at hSel
+          by_cases h1 : (parametricCtorDispatchVerifiedB p && checkParametricCompileHexDispatch p) = true
+          · simp [h1] at hSel
+          · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hSel
+            by_cases h2 : (parametricCtorDispatchFuelVerifiedB p && checkParametricCompileHexDispatch p) = true
+            · simp [h2] at hSel
+            · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hSel
+              by_cases h3 : (parametricCtorStatefulDispatchLowSVerifiedB p && checkParametricCompileHexStatefulDispatch p) = true
+              · simp [h3] at hSel
+              · simp only [h3, Bool.false_eq_true, ↓reduceIte] at hSel
+                by_cases h4 : (parametricCtorStatefulDispatchLowSFuelVerifiedB p && checkParametricCompileHexStatefulDispatch p) = true
+                · exact Bool.and_eq_true _ _ |>.mp h4
+                · simp [h4] at hSel
+
+/-- Wave 107 (F1) Parametric Selector Soundness 1: `.parametricCf`. -/
+theorem verifyParametric_cf_sound
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricCf)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hStackPub : Emit.publicMethodsOf (compileHexStackOf p) = [sm])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs).toArray
+    acceptAgreesClean
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs) = true ∧
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes deployedBytes initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have ⟨hCF, hVer⟩ := checkParametricStrictVerifyKind_cf_gate p m hPub hSel
+  exact parametricCtor_compileHexSafe_cf_acceptAgreesClean p m sm ctorArgs Γ0 initialAnf initialStack
+    hCF hVer hPub hStackPub hValid hΓ0 hInv hAlt0 hT hProps hParams hGates
+
+/-- Wave 107 (F1) Parametric Selector Soundness 2: `.parametricCfNestedCall`. -/
+theorem verifyParametric_cfNestedCall_sound
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricCfNestedCall)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hStackPub : Emit.publicMethodsOf (compileHexStackOf p) = [sm])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs).toArray
+    acceptAgreesClean
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs) = true ∧
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes deployedBytes initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have ⟨hCF, hVer⟩ := checkParametricStrictVerifyKind_cfNestedCall_gate p m hPub hSel
+  exact parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean p m sm ctorArgs Γ0 initialAnf initialStack
+    hCF hVer hPub hStackPub hValid hΓ0 hInv hAlt0 hT hProps hParams hGates
+
+/-- Wave 107 (F1) Parametric Selector Soundness 3: `.parametricWotsTail`. -/
+theorem verifyParametric_wotsTail_sound
+    (hSha32 : ∀ b, (ANF.Eval.Crypto.sha256 b).size = 32)
+    (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricWotsTail)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hStackPub : Emit.publicMethodsOf (compileHexStackOf p) = [sm])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs).toArray
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree sm.ops) ctorArgs) = true := by
+  have ⟨hWT, hVer⟩ := checkParametricStrictVerifyKind_wotsTail_gate p m hPub hSel
+  exact parametricCtor_compileHexSafe_wotsTail_acceptAgrees hSha32 p m sm ctorArgs Γ0 initialAnf initialStack
+    hWT hVer hPub hStackPub hValid hΓ0 hInv hAlt0 hT hProps hParams hGates
+
+/-- Wave 107 (F1) Parametric Selector Soundness 4: `.parametricDispatch`. -/
+theorem verifyParametric_dispatch_sound
+    (p : ANFProgram) (ctorArgs : Nat → PushVal)
+    (sel : Nat) (hSelIdx : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricDispatch)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSelIdx).params = some Γ0)
+    (hInv : StackInv (((p.methods.filter (·.isPublic))[sel]'hSelIdx).params.map (fun q => some q.name)).reverse
+              initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (((p.methods.filter (·.isPublic))[sel]'hSelIdx).params.map (·.name)) initialAnf) :
+    let pubStack := (p.methods.filter (·.isPublic)).map (fun m =>
+      let sm := Lower.lowerMethod p.methods p.properties m
+      { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+    let templateOps := dispatchOps 0 pubStack
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSelIdx).body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs) = true := by
+  have ⟨hD, _⟩ := checkParametricStrictVerifyKind_dispatch_gate p hSel
+  exact parametricCtor_dispatch_splice_acceptAgrees p ctorArgs sel hSelIdx Γ0 initialAnf initialStack
+    hD hValid hΓ0 hInv hAlt0 hT hProps hParams
+
+/-- Wave 107 (F1) Parametric Selector Soundness 5: `.parametricDispatchNestedCall`. -/
+theorem verifyParametric_dispatchNestedCall_sound
+    (p : ANFProgram) (ctorArgs : Nat → PushVal)
+    (sel : Nat) (hSelIdx : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricDispatchNestedCall)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSelIdx).params = some Γ0)
+    (hInv : StackInv (((p.methods.filter (·.isPublic))[sel]'hSelIdx).params.map (fun q => some q.name)).reverse
+              initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch (bindReadonlyCtorProps p.properties ctorArgs) initialAnf)
+    (hParams : ParamsBound (((p.methods.filter (·.isPublic))[sel]'hSelIdx).params.map (·.name)) initialAnf) :
+    let pubStack := (p.methods.filter (·.isPublic)).map (fun m =>
+      let sm := Lower.lowerMethod p.methods p.properties m
+      { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+    let templateOps := dispatchOps 0 pubStack
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+    acceptAgrees
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf
+        ((p.methods.filter (·.isPublic))[sel]'hSelIdx).body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs) = true := by
+  have ⟨hD, _⟩ := checkParametricStrictVerifyKind_dispatchNestedCall_gate p hSel
+  exact parametricCtor_dispatch_nestedCall_splice_acceptAgrees p ctorArgs sel hSelIdx Γ0 initialAnf initialStack
+    hD hValid hΓ0 hInv hAlt0 hT hProps hParams
+
+/-- Wave 107 (F1) Parametric Selector Soundness 6: `.parametricStatefulLowS`. -/
+theorem verifyParametric_statefulLowS_sound
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (fields : List SdkStateField) (lookupVal : String → Option SdkStateVal)
+    (stateTail deployedBytes : ByteArray)
+    (p : ANFProgram) (m : ANFMethod)
+    (ctorArgs : Nat → PushVal) (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulLowS)
+    (hPG : flags.postGenesis = true)
+    (hForkId : ((pushTxFlagByte sp.flag) &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag)
+      (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPreKey : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hFieldsNe : fields ≠ [])
+    (hState : sdkSerializeState fields lookupVal = some stateTail)
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs none (some stateTail) = some deployedBytes)
+    (hSingle : p.methods.filter (·.isPublic) = [m])
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hEntry : StatefulEntryInv (bindReadonlyCtorProgram p ctorArgs) m
+      (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hSdkMatchesSpliced :
+      let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+      sdkBuildCodeScript artifact encodedCtorArgs none = some codeBytes)
+    (hClean :
+      let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+      codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hAligned :
+      let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+      let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      BsvConsensusLifting.BsvConsensusBytesAligned env codeBytes initialStack) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+    let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    splitTopLevelOpReturn deployedBytes = (codeBytes, some stateTail) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs) = true ∧
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS (bindReadonlyCtorProps p.properties ctorArgs)
+        (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+      (BsvConsensusLifting.runBsvConsensusBytes env deployedBytes initialStack) := by
+  have ⟨hVer, _⟩ := checkParametricStrictVerifyKind_statefulLowS_gate p m hSingle hSel
+  exact parametricCtor_stateful_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
+    tx inputIdx ecdsaVerify flags targetOff realPre artifact encodedCtorArgs fields lookupVal
+    stateTail deployedBytes p m ctorArgs Γ0 codePart sp initialAnf initialStack
+    hPG hForkId hEcdsa hTxBound hRealPre hPreKey hFieldsNe hState hSdk hVer hSingle
+    hValid hSplit hΓ0 hEntry hSdkMatchesSpliced hClean hAligned
+
+/-- Wave 107 (F1) Parametric Selector Soundness 7: `.parametricStatefulNestedCallLowS`. -/
+theorem verifyParametric_statefulNestedCallLowS_sound
+    (p : ANFProgram) (m : ANFMethod) (ctorArgs : Nat → PushVal)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulNestedCallLowS)
+    (hSingle : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (bindReadonlyCtorProgram p ctorArgs) m
+      (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs).toArray
+    acceptAgrees
+      (ANF.Eval.evalBindingsPSFuel (bindReadonlyCtorProps p.properties ctorArgs)
+        (methodUsesCodePart p.methods p.properties m) codePart Lower.defaultInlineBudget
+        p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes initialStack) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree finalOps) ctorArgs) = true := by
+  have ⟨hVer, _⟩ := checkParametricStrictVerifyKind_statefulNestedCallLowS_gate p m hSingle hSel
+  exact parametricCtor_stateful_nestedCall_splice_acceptAgrees_lowS
+    p m ctorArgs Γ0 codePart sp initialAnf initialStack hVer hSingle hSplit hValid hΓ0 hOracle hEntry
+
+/-- Wave 107 (F1) Parametric Selector Soundness 8: `.parametricStatefulDispatchLowS`. -/
+theorem verifyParametric_statefulDispatchLowS_sound
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (fields : List SdkStateField) (lookupVal : String → Option SdkStateVal)
+    (stateTail deployedBytes : ByteArray)
+    (p : ANFProgram) (ctorArgs : Nat → PushVal)
+    (sel : Nat) (hSelIdx : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulDispatchLowS)
+    (hPG : flags.postGenesis = true)
+    (hForkId : ((pushTxFlagByte sp.flag) &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag)
+      (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPreKey : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hFieldsNe : fields ≠ [])
+    (hState : sdkSerializeState fields lookupVal = some stateTail)
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs none (some stateTail) = some deployedBytes)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSelIdx).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSelIdx).params = some Γ0)
+    (hEntry : StatefulEntryInv (bindReadonlyCtorProgram p ctorArgs)
+      ((p.methods.filter (·.isPublic))[sel]'hSelIdx)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSelIdx))
+      codePart Γ0 initialAnf initialStack)
+    (hSdkMatchesSpliced :
+      let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+        let sm := Lower.lowerMethod p.methods p.properties x
+        { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+      let templateOps := dispatchOps 0 pubStack
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+      sdkBuildCodeScript artifact encodedCtorArgs none = some codeBytes)
+    (hClean :
+      let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+        let sm := Lower.lowerMethod p.methods p.properties x
+        { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+      let templateOps := dispatchOps 0 pubStack
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+      codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hAligned :
+      let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+        let sm := Lower.lowerMethod p.methods p.properties x
+        { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+      let templateOps := dispatchOps 0 pubStack
+      let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+      let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+      BsvConsensusLifting.BsvConsensusBytesAligned env codeBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) :
+    let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+      let sm := Lower.lowerMethod p.methods p.properties x
+      { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+    let templateOps := dispatchOps 0 pubStack
+    let codeBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+    let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    splitTopLevelOpReturn deployedBytes = (codeBytes, some stateTail) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs) = true ∧
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS (bindReadonlyCtorProps p.properties ctorArgs)
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSelIdx))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSelIdx).body)
+      (BsvConsensusLifting.runBsvConsensusBytes env deployedBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+    (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+      ∀ st : StackState,
+        BsvConsensusLifting.BsvConsensusBytesAligned env codeBytes
+          { st with stack := .vBigint badSel :: st.stack } →
+        scriptAccepts
+          (BsvConsensusLifting.runBsvConsensusBytes env deployedBytes
+            { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  have ⟨hVer, _⟩ := checkParametricStrictVerifyKind_statefulDispatchLowS_gate p hSel
+  exact parametricCtor_statefulDispatch_sdkGetLockingScript_bsvConsensus_txBound_acceptAgrees
+    tx inputIdx ecdsaVerify flags targetOff realPre artifact encodedCtorArgs fields lookupVal
+    stateTail deployedBytes p ctorArgs sel hSelIdx Γ0 codePart sp initialAnf initialStack
+    hPG hForkId hEcdsa hTxBound hRealPre hPreKey hFieldsNe hState hSdk hVer hValid hSplit
+    hΓ0 hEntry hSdkMatchesSpliced hClean hAligned
+
+/-- Wave 107 (F1) Parametric Selector Soundness 9: `.parametricStatefulDispatchNestedCallLowS`. -/
+theorem verifyParametric_statefulDispatchNestedCallLowS_sound
+    (p : ANFProgram) (ctorArgs : Nat → PushVal)
+    (sel : Nat) (hSelIdx : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hSel : checkParametricStrictVerifyKind p = some .parametricStatefulDispatchNestedCallLowS)
+    (hValid : ReadonlyCtorArgsValid p.properties ctorArgs)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSelIdx).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSelIdx).params = some Γ0)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (bindReadonlyCtorProgram p ctorArgs)
+      ((p.methods.filter (·.isPublic))[sel]'hSelIdx)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSelIdx))
+      codePart Γ0 initialAnf initialStack) :
+    let pubStack := (p.methods.filter (·.isPublic)).map (fun x =>
+      let sm := Lower.lowerMethod p.methods p.properties x
+      { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+    let templateOps := dispatchOps 0 pubStack
+    let deployedBytes := ByteArray.mk (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs).toArray
+    acceptAgrees
+      (ANF.Eval.evalBindingsPSFuel (bindReadonlyCtorProps p.properties ctorArgs)
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSelIdx))
+        codePart Lower.defaultInlineBudget p.methods initialAnf
+        ((p.methods.filter (·.isPublic))[sel]'hSelIdx).body)
+      (Pipeline.Soundness.runParsedBytes deployedBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+    checkMinimalDataBytes (spliceConstructorSlots (opsToTemplatePartsTree templateOps) ctorArgs) = true := by
+  have ⟨hVer, _⟩ := checkParametricStrictVerifyKind_statefulDispatchNestedCallLowS_gate p hSel
+  exact parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS
+    p ctorArgs sel hSelIdx Γ0 codePart sp initialAnf initialStack hVer hValid hSplit hΓ0 hOracle hEntry
 
 end ParametricFullWrapper
 
@@ -3435,6 +3994,15 @@ private def sampleUnboundWotsWallet : ANFProgram :=
 #audit_axioms parametricCtor_compileHexSafe_cf_acceptAgreesClean
 #audit_axioms parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean
 #audit_axioms parametricCtor_compileHexSafe_wotsTail_acceptAgrees
+#audit_axioms verifyParametric_cf_sound
+#audit_axioms verifyParametric_cfNestedCall_sound
+#audit_axioms verifyParametric_wotsTail_sound
+#audit_axioms verifyParametric_dispatch_sound
+#audit_axioms verifyParametric_dispatchNestedCall_sound
+#audit_axioms verifyParametric_statefulLowS_sound
+#audit_axioms verifyParametric_statefulNestedCallLowS_sound
+#audit_axioms verifyParametric_statefulDispatchLowS_sound
+#audit_axioms verifyParametric_statefulDispatchNestedCallLowS_sound
 
 end ParametricCtorComplete
 end CompSim

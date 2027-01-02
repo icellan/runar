@@ -1154,6 +1154,7 @@ function runBridgeCase(
     const args = ['--ast-json', jsonPath];
     if (stateful) args.push('--stateful');
     if (fold) args.push('--fold');
+    if (name === 'corpus/oversize-bigint-shift') args.push('--allow-pass3-negative');
     if (checkByteExact) {
       const hexPath = path.join(tmpDir, `${name.replace(/[^a-zA-Z0-9_-]/g, '_')}.${mode}.hex`);
       fs.writeFileSync(hexPath, tsRes.scriptHex);

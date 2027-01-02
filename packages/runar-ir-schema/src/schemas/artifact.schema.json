@@ -140,7 +140,14 @@
         "fold": { "type": "string", "enum": ["fold-off", "fold-on"] },
         "compilerAxioms": { "type": "integer", "minimum": 0 },
         "nativeDecideInTCB": { "type": "boolean" },
-        "scriptSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "scriptSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "abiSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "deployedScriptSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "hardeningTarget": {
+          "type": "string",
+          "enum": ["program", "parametric-ctor-template", "canonical-ctor-example"]
+        },
+        "verifierVersion": { "type": "string", "minLength": 1 }
       }
     },
     "ScriptCodeParam": {

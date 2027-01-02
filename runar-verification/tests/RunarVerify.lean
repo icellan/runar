@@ -296,6 +296,16 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_cf_nestedCall_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.parametricCtor_compileHexSafe_wotsTail_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.checkCleanStackParsed_canon_subst
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_cf_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_cfNestedCall_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_wotsTail_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_dispatch_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_dispatchNestedCall_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulLowS_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulNestedCallLowS_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulDispatchLowS_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulDispatchNestedCallLowS_sound
   let _ := @RunarVerification.Stack.CompSim.BsvConsensusStatic.bsvConsensusBytesAligned_of_pathStatic_deployed
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_nonPushOnly_rejected
@@ -382,12 +392,34 @@ structure HardeningInfo where
   hardeningTarget : String := "program"
   deriving Repr
 
+/-- Wave 107 (Audit F1): Classify every public method directly on the parametric template `p`
+(never fabricating method evidence from `bindCanonicalCtorProps p` and never returning empty). -/
+private def classifyParametricMethodArms
+    (pk : CompSim.ParametricCtorComplete.ParametricStrictVerifyKind) (p : ANFProgram) :
+    List (String × CompSim.VerifierSoundness.MethodArmKind × String) :=
+  (p.methods.filter (·.isPublic)).map fun m =>
+    match pk with
+    | .parametricCf | .parametricCfNestedCall | .parametricWotsTail =>
+        (m.name, .statelessSingle, pk.theoremName)
+    | .parametricDispatch | .parametricDispatchNestedCall =>
+        (m.name, .dispatchStatelessArm, pk.theoremName)
+    | .parametricStatefulLowS | .parametricStatefulNestedCallLowS =>
+        (m.name, .statefulSingle, pk.theoremName)
+    | .parametricStatefulDispatchLowS | .parametricStatefulDispatchNestedCallLowS =>
+        if (CompSim.splitStatefulBody m.body).isSome then
+          (m.name, .dispatchStatefulArm, pk.theoremName)
+        else
+          (m.name, .dispatchStatelessArm,
+            "RunarVerification.Stack.CompSim.ParametricCtorStateful.parametricCtor_statefulDispatch_splice_statelessArm_acceptAgrees")
+
 /-- Certify BIP-62 `MINIMALDATA`, BIP-62 `CLEANSTACK` (including Wave 42a `CleanStackParsed`
 for raw scripts and constant-arity `OP_CHECKMULTISIG*`), full-wrapper `compileHexSafe`, and
 Wave 44b active-pin instruction alignment.
 Wave 102 (Remaining Gap 1): UNIFIED kernel-proved O(N)-time, O(1)-stack tail-recursive path
 across ALL script sizes (10 B up to 2 MB P-384 / SLH-DSA / Groth16) via `LargeScriptCheckers`
-(`checkMinimalDataBytesTR_eq`, `checkCleanStackBytesTR_eq`) — ZERO unproved `>50 KB` shortcuts! -/
+(`checkMinimalDataBytesTR_eq`, `checkCleanStackBytesTR_eq`) — ZERO unproved `>50 KB` shortcuts!
+Wave 107 (Audit F1): Separate full-wrapper selection from clean-stack attribution so a
+parametric splice theorem without a clean-stack conjunct is NEVER copied into `cleanStackTheorem`! -/
 def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option CertInfo) :
     HardeningInfo :=
   let isCanonCtor :=
@@ -403,27 +435,41 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
     | some bs => CompSim.LargeScriptCheckers.checkMinimalDataBytesTR bs
     | none => false
   let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-  let (fwThm?, methodThms, matchedProg, hardTarget) :=
+  let (fwThm?, cleanFromFw?, methodThms, matchedProg, hardTarget) :=
     match matchFullWrapperKind pEff with
     | some k =>
-        (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
+        -- Every `StrictVerifyKind` theorem in `VerifierSoundness` proves `acceptAgreesClean` + shape.
+        (some k.theoremName, some k.theoremName,
+         CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
     | none =>
         if isCanonCtor then
           match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
           | some pk =>
-              let mThms := match matchFullWrapperKind pTarget with
-                | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
-                | none => []
-              (some pk.theoremName, mThms, pEff, "parametric-ctor-template")
+              let mThms := classifyParametricMethodArms pk pEff
+              -- Wave 107 (F1): ONLY attribute `pk.theoremName` to `cleanStackTheorem` when
+              -- `pk.hasCleanStack = true`; otherwise report the actual verified template clean-stack
+              -- lemma (`checkCleanStackParsed_canon_subst`) for dispatch/stateful arms, or fall
+              -- through to `checkCleanStackBytesTR` for WOTS+ tail!
+              let cThm? : Option String :=
+                if pk.hasCleanStack then some pk.theoremName
+                else match pk with
+                  | .parametricDispatch | .parametricDispatchNestedCall
+                  | .parametricStatefulLowS | .parametricStatefulNestedCallLowS
+                  | .parametricStatefulDispatchLowS | .parametricStatefulDispatchNestedCallLowS =>
+                      some "RunarVerification.Stack.CompSim.ParametricCtorComplete.checkCleanStackParsed_canon_subst"
+                  | .parametricWotsTail => none
+                  | .parametricCf | .parametricCfNestedCall => some pk.theoremName
+              (some pk.theoremName, cThm?, mThms, pEff, "parametric-ctor-template")
           | none =>
               match matchFullWrapperKind pTarget with
               | some k =>
-                  (some k.theoremName, CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
+                  (some k.theoremName, some k.theoremName,
+                   CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
                    pTarget, "canonical-ctor-example")
-              | none => (none, [], pTarget, "canonical-ctor-example")
-        else (none, [], pEff, "program")
+              | none => (none, none, [], pTarget, "canonical-ctor-example")
+        else (none, none, [], pEff, "program")
   let cleanThm? : Option String :=
-    match fwThm? with
+    match cleanFromFw? with
     | some thm => some thm
     | none =>
         let pubs := matchedProg.methods.filter (·.isPublic)
@@ -792,9 +838,20 @@ def verifyParsed (name : String) (fold : Bool) (allowUncertified : Bool)
           let compiledHex := normalizeHex compiledHexRaw
           let nBytes := compiledHex.length / 2
           let prof := computeResourceProfile pEff compiledHex
-          let cert? := certifyProgram fold pEff requireDirect ecChanged
+          let certBase? := certifyProgram fold pEff requireDirect ecChanged
+          let hard := certifyHardening pEff compiledHex certBase?
+          -- Wave 107 (Audit F1): When direct compilation without fold/EC-opt produced `compileHexSafe`
+          -- bytes and matched `StrictVerifyKind` directly on `pEff`, bind `certificate.theorem` to
+          -- the exact `CompileHexSafeComplete` theorem matching the emitted `compileHexSafe` bytes
+          -- (rather than a `compileSafe` theorem name)!
+          let cert? :=
+            match certBase?, hard.fullWrapperTheorem with
+            | some c, some fwThm =>
+                if !fold && !ecChanged && c.deploymentMode == "direct" && hard.hardeningTarget == "program" then
+                  some { c with theoremName := fwThm }
+                else some c
+            | c?, _ => c?
           let certOk := cert?.isSome
-          let hard := certifyHardening pEff compiledHex cert?
           let hardOk :=
             if allowUncertified then hard.minimalData
             else hard.minimalData && hard.cleanStack && hard.fullWrapper && hard.activePinAligned
@@ -1394,7 +1451,11 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                 let irStr := Lean.Json.compress irJ
                 let vr := verifyOne nm fold allowUncertified irStr (some tplHex) requireDirect ecOpt
                 let strictHardOk := match vr.hardening with
-                  | some h => h.minimalData && h.cleanStack && h.fullWrapper && h.activePinAligned
+                  | some h =>
+                      -- Wave 107 (Audit F1): Reject example-only (`canonical-ctor-example`) hardening
+                      -- and missing per-method evidence in strict deployment certification!
+                      h.minimalData && h.cleanStack && h.fullWrapper && h.activePinAligned &&
+                      h.hardeningTarget != "canonical-ctor-example" && !h.methodTheorems.isEmpty
                   | none => false
                 let isCert := vr.ok && vr.certified && strictHardOk && !allowUncertified
                 let tName? := if isCert then vr.cert.map (·.theoremName) else none

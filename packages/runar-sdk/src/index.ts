@@ -174,6 +174,7 @@ export {
   verifyContractInstance,
   assertValidLeanCertificate,
   computeArtifactScriptSha256,
+  computeArtifactAbiSha256,
   createVerifiedContract,
   deployVerifiedContract,
   buildLeanDeployedVerifySpec,
