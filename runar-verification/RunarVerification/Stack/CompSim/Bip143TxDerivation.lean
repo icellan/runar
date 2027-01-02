@@ -185,11 +185,40 @@ def txContextOfSpendingTx
         sigHashType := UInt32.ofNat sighashType.toNat
       }
 
+/-- Wave 106 (F4): Exact set of 6 BSV BIP-143 sighash bytes supported by this model
+(`FORKID` set, legal base type in `{ALL=1, NONE=2, SINGLE=3}`, `SIGHASH_CHRONICLE` (`0x20`)
+clear, and no undefined flag bits). Matches `bitcoin-sv v1.2.3` `sighashtype.h:73-86` +
+`interpreter.cpp:2118-2124`. -/
+def isValidBip143SighashType (sighashType : UInt8) : Bool :=
+  sighashType == 0x41 || sighashType == 0x42 || sighashType == 0x43 ||
+  sighashType == 0xc1 || sighashType == 0xc2 || sighashType == 0xc3
+
+/-- Checked BIP-143 `TxContext` derivation rejecting invalid base types (e.g. `0x40`) and
+unsupported `SIGHASH_CHRONICLE` (`0x20`) legacy-digest flags (Wave 106 F4). -/
+def txContextOfSpendingTxChecked
+    (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (sighashType : UInt8) :
+    Option TxContext :=
+  if isValidBip143SighashType sighashType then
+    txContextOfSpendingTx tx inputIdx scriptCode sighashType
+  else none
+
 /-- Serialize the full BIP-143 sighash preimage directly from `SpendingTx`. -/
 def serializeBip143Preimage
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (sighashType : UInt8) :
     Option ByteArray :=
   (txContextOfSpendingTx tx inputIdx scriptCode sighashType).map TxContext.buildPreimage
+
+/-- Checked BIP-143 sighash preimage serialization rejecting invalid base types and `SIGHASH_CHRONICLE`. -/
+def serializeBip143PreimageChecked
+    (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (sighashType : UInt8) :
+    Option ByteArray :=
+  (txContextOfSpendingTxChecked tx inputIdx scriptCode sighashType).map TxContext.buildPreimage
+
+theorem txContextOfSpendingTxChecked_rejects_base0 (tx : SpendingTx) (i : Nat) (sc : ByteArray) :
+    txContextOfSpendingTxChecked tx i sc 0x40 = none := rfl
+
+theorem txContextOfSpendingTxChecked_rejects_chronicle_bit (tx : SpendingTx) (i : Nat) (sc : ByteArray) :
+    txContextOfSpendingTxChecked tx i sc 0x61 = none := rfl
 
 private theorem zeroHash32_size : zeroHash32.size = 32 := by decide
 

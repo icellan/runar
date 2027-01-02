@@ -36,7 +36,7 @@ open RunarVerification.Stack.Eval (StackState runOps scriptAccepts)
 open RunarVerification.Stack.CompSim.ConsensusHardening (scriptAcceptsClean)
 open RunarVerification.Stack.CompSim.BsvConsensusSemantics
   (BsvExecFlags splitTopLevelOpReturn runOpsPostGenesis checkSigPushOnlyBytes scriptAcceptsBsv)
-open RunarVerification.Stack.CompSim.BsvConsensusLifting (BsvConsensusEnv runBsvConsensusBytes)
+open RunarVerification.Stack.CompSim.BsvConsensusLifting (BsvConsensusEnv runBsvConsensusBytes runBsvConsensusBytesStrict)
 
 namespace RunarVerification.VmOracle
 
@@ -104,31 +104,27 @@ def evalPairWithFlags (flags : BsvExecFlags) (name unlockHex lockHex : String) :
   | _, none =>
       { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:lock" }
   | some uBytes, some lBytes =>
-      -- Wave 95/100 (Audit F6): Enforce SCRIPT_VERIFY_SIGPUSHONLY on scriptSig (`CScript::IsPushOnly`)
-      -- when v1 malleability flags are active (`flags.requireMinimalNum = true`); Chronicle nVersion >= 2
-      -- relaxes SIGPUSHONLY (matching @bsv/sdk, go-sdk, and bitcoin-sv v1.2.3 / bsvs).
-      if flags.requireMinimalNum && !checkSigPushOnlyBytes uBytes then
+      -- Wave 95/100/106 (F8): Use unified `BsvExecFlags` profile fields (`requireSigPushOnly`
+      -- and `requireCleanStack`) shared with `RunarVerify` and `BsvConsensusLifting`.
+      if flags.requireSigPushOnly && !checkSigPushOnlyBytes uBytes then
         { name, accepted := false, stackLen := 0, topHex := none,
           error := some "unlock:SIGPUSHONLY" }
       else
       let env := oracleConsensusEnv flags
       let initState : StackState := {}
-      match runBsvConsensusBytes env uBytes initState with
+      match runBsvConsensusBytesStrict env uBytes initState with
       | .error e =>
           { name, accepted := false, stackLen := 0, topHex := none,
             error := some s!"unlock:{errorToString e}" }
       | .ok afterUnlock =>
           -- Bitcoin Script clears altstack between scriptSig and scriptPubKey.
           let lockInit : StackState := { afterUnlock with altstack := [] }
-          match runBsvConsensusBytes env lBytes lockInit with
+          match runBsvConsensusBytesStrict env lBytes lockInit with
           | .error e =>
               { name, accepted := false, stackLen := 0, topHex := none,
                 error := some s!"lock:{errorToString e}" }
           | .ok finalState =>
-              -- Wave 95 (Audit F6): BSV version-dependent main-stack-only CLEANSTACK (`scriptAcceptsBsv`):
-              -- at nVersion <= 1 (`requireMinimalNum = true`), enforces `stack.length == 1` (ignoring altstack);
-              -- at Chronicle nVersion > 1, relaxes CLEANSTACK to non-empty truthy main stack.
-              let acc := scriptAcceptsBsv flags.requireMinimalNum (.ok finalState)
+              let acc := scriptAcceptsBsv flags.requireCleanStack (.ok finalState)
               let top := finalState.stack.head?.map valueToHex
               { name, accepted := acc, stackLen := finalState.stack.length,
                 topHex := top, error := none }

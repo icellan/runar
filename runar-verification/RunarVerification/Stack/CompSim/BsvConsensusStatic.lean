@@ -283,6 +283,10 @@ private theorem asNonNegativeNat?_ofNat (n : Nat) :
     asNonNegativeNat? (.vBigint (Int.ofNat n)) = some n := by
   simp [asNonNegativeNat?, asInt?]
 
+private theorem asNonNegativeNatNum?_ofNat (n : Nat) :
+    asNonNegativeNatNum? (.vBigint (Int.ofNat n)) = some n := by
+  simp [asNonNegativeNatNum?, asNum?, asInt?]
+
 /-- Parse an abstract `OP_CHECKMULTISIG*` frame and statically verify BIP-147 `NULLDUMMY` (`dummy = .exactNat 0`)! -/
 private def checkAbsMultiSigFrame (stk : List AbsSlot) : Option (List AbsSlot) :=
   match stk with
@@ -323,8 +327,8 @@ private theorem checkAbsMultiSigFrame_sound (stk stk' : List AbsSlot) (s : Stack
               unfold parseCheckMultiSigFrameWithDummy at hParse
               rw [hPop1] at hParse
               simp only [valueIsMinimalNum, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hParse
-              have hNatN : asNonNegativeNat? (.vBigint (Int.ofNat n)) = some n :=
-                asNonNegativeNat?_ofNat n
+              have hNatN : asNonNegativeNatNum? (.vBigint (Int.ofNat n)) = some n :=
+                asNonNegativeNatNum?_ofNat n
               rw [hNatN] at hParse
               dsimp only at hParse hCheck
               cases hPopA1 : popAbsN n rest1 with
@@ -355,8 +359,8 @@ private theorem checkAbsMultiSigFrame_sound (stk stk' : List AbsSlot) (s : Stack
                                       cases s2; simp only at hS2; subst hS2; subst hVM; rfl
                                     rw [hPop2] at hParse
                                     simp only [Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hParse
-                                    have hNatM : asNonNegativeNat? (.vBigint (Int.ofNat m)) = some m :=
-                                      asNonNegativeNat?_ofNat m
+                                    have hNatM : asNonNegativeNatNum? (.vBigint (Int.ofNat m)) = some m :=
+                                      asNonNegativeNatNum?_ofNat m
                                     rw [hNatM] at hParse
                                     simp only [hGt, ↓reduceIte] at hParse
                                     cases hPopA2 : popAbsN m rest2 with
@@ -589,7 +593,7 @@ private theorem parseCheckMultiSigFrame_eq_withDummy (s : StackState) :
   | some p1 =>
       rcases p1 with ⟨nVal, s1⟩
       simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      cases h2 : asNonNegativeNat? nVal with
+      cases h2 : asNonNegativeNatNum? nVal with
       | none => rfl
       | some n =>
           dsimp only
@@ -603,7 +607,7 @@ private theorem parseCheckMultiSigFrame_eq_withDummy (s : StackState) :
               | some p3 =>
                   rcases p3 with ⟨mVal, s3⟩
                   dsimp only
-                  cases h5 : asNonNegativeNat? mVal with
+                  cases h5 : asNonNegativeNatNum? mVal with
                   | none => rfl
                   | some m =>
                       dsimp only
@@ -641,7 +645,7 @@ private theorem parseCheckMultiSigFrameWithDummy_eq_false_of_frame (stk stk' : L
               unfold parseCheckMultiSigFrameWithDummy
               rw [hPop1]
               simp only [valueIsMinimalNum, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
-              have hNatN : asNonNegativeNat? (.vBigint (Int.ofNat n)) = some n := asNonNegativeNat?_ofNat n
+              have hNatN : asNonNegativeNatNum? (.vBigint (Int.ofNat n)) = some n := asNonNegativeNatNum?_ofNat n
               rw [hNatN]; dsimp only at hCheck ⊢
               cases hPopA1 : popAbsN n rest1 with
               | none => rw [hPopA1] at hCheck; cases hCheck

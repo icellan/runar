@@ -168,7 +168,9 @@ def parseCheckMultiSigFrameWithDummy (requireMinimal : Bool) (s : StackState) :
       if requireMinimal && !valueIsMinimalNum nVal then
         .error (.typeError "MINIMALDATA: non-minimal script number")
       else
-        match asNonNegativeNat? nVal with
+        -- Wave 106 (F8): Decode key/sig counts via `asNonNegativeNatNum?` so minimal byte-encoded
+        -- counts ≥ 17 (e.g. `01 11`) match `bitcoin-sv v1.2.3` `interpreter.cpp:1519-1536`.
+        match asNonNegativeNatNum? nVal with
         | none => .error (.typeError "OP_CHECKMULTISIG expects pubkey count")
         | some n =>
             match popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with
@@ -180,7 +182,7 @@ def parseCheckMultiSigFrameWithDummy (requireMinimal : Bool) (s : StackState) :
                     if requireMinimal && !valueIsMinimalNum mVal then
                       .error (.typeError "MINIMALDATA: non-minimal script number")
                     else
-                      match asNonNegativeNat? mVal with
+                      match asNonNegativeNatNum? mVal with
                       | none => .error (.typeError "OP_CHECKMULTISIG expects signature count")
                       | some m =>
                           if m > n then
@@ -1741,7 +1743,7 @@ private theorem parseCheckMultiSigFrameWithDummy_preimage {req : Bool} {s s' : S
   by_cases hM1 : (req && !valueIsMinimalNum nVal) = true
   · simp [hM1] at h
   · simp only [hM1, Bool.false_eq_true, ↓reduceIte] at h
-    cases h2 : asNonNegativeNat? nVal with | none => simp [h2] at h | some n =>
+    cases h2 : asNonNegativeNatNum? nVal with | none => simp [h2] at h | some n =>
     simp only [h2] at h
     cases h3 : popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with | error _ => simp [h3] at h | ok p2 =>
     rcases p2 with ⟨pksPop, s2⟩; simp only [h3] at h
@@ -1750,7 +1752,7 @@ private theorem parseCheckMultiSigFrameWithDummy_preimage {req : Bool} {s s' : S
     by_cases hM2 : (req && !valueIsMinimalNum mVal) = true
     · simp [hM2] at h
     · simp only [hM2, Bool.false_eq_true, ↓reduceIte] at h
-      cases h5 : asNonNegativeNat? mVal with | none => simp [h5] at h | some m =>
+      cases h5 : asNonNegativeNatNum? mVal with | none => simp [h5] at h | some m =>
       simp only [h5] at h
       by_cases hGt : m > n
       · simp [hGt] at h
@@ -1950,7 +1952,234 @@ theorem runBsvConsensusSpannedOpsAux_preserves_preimage
                       exact (ih _ hRestLt _ rest s1 s' env' (Nat.le_refl _) hRun).trans
                         (stepBsvConsensusNonIf_preserves_preimage env op s s1 hStep)
 
+/-- Wave 106 (F4): Strict `bitcoin-sv v1.2.3` ordered `OP_CHECKMULTISIG` matching returning
+`.error` on any strict encoding violation (pubkey format, missing FORKID, Chronicle bit,
+invalid sighash base type, or non-DER integer) during matching (`interpreter.cpp:1601-1619`). -/
+def txBoundMatchMultiSigStrict (env : BsvConsensusEnv) :
+    List ByteArray → List ByteArray → EvalResult Bool
+  | [], _ => .ok true
+  | _ :: _, [] => .ok false
+  | sig :: sigs, pk :: pks =>
+      if sigs.length + 1 > pks.length + 1 then .ok false
+      else
+        match checkStrictSigAndPubKeyEnc sig pk with
+        | .error e => .error e
+        | .ok false => txBoundMatchMultiSigStrict env (sig :: sigs) pks
+        | .ok true =>
+            let derSig := sig.extract 0 (sig.size - 1)
+            let sighashType := sig.get! (sig.size - 1)
+            let matched :=
+              match env.computeSighash env.codeSepOffset sighashType with
+              | some sh => env.ecdsaVerify derSig pk sh
+              | none => false
+            if matched then txBoundMatchMultiSigStrict env sigs pks
+            else txBoundMatchMultiSigStrict env (sig :: sigs) pks
+
+/-- Wave 106 (F4 + F8): Strict `OP_CHECKMULTISIG` / `OP_CHECKMULTISIGVERIFY` enforcing
+`SCRIPT_VERIFY_STRICTENC` error propagation alongside `NULLDUMMY`, `MINIMALDATA`, and `NULLFAIL`. -/
+def runBsvConsensusMultiSigStrict (env : BsvConsensusEnv) (verifyOnly : Bool) (s : StackState) :
+    EvalResult StackState :=
+  match parseCheckMultiSigFrameWithDummy env.flags.requireMinimalNum s with
+  | .error e => .error e
+  | .ok (sigs, pubkeys, dummy, s') =>
+      if env.flags.requireNullDummy && !isNullDummyVal dummy then
+        .error .assertFailed
+      else
+        match txBoundMatchMultiSigStrict env sigs pubkeys with
+        | .error e => .error e
+        | .ok true =>
+            if verifyOnly then .ok s' else .ok (s'.push (.vBool true))
+        | .ok false =>
+            if env.flags.requireNullFail && sigs.any (fun sig => sig.size != 0) then
+              .error .assertFailed
+            else if verifyOnly then
+              .error .assertFailed
+            else
+              .ok (s'.push (.vBool false))
+
+/-- Wave 106 (F4 + F8): Strict `bitcoin-sv v1.2.3` opcode evaluator using the unified `BsvExecFlags`
+profile (`utxoChronicleEra` gate for `OP_2MUL`/`OP_2DIV`, `requireStrictEnc` error propagation,
+wire-byte conversion via `asBytesNum?` on `OP_CHECKSIG*` eliminating external `authBackend`
+fallbacks even for `OP_0` = `.vBigint 0` empty signatures, and byte-encoded multisig counts ≥ 17). -/
+def runBsvConsensusOpcodeStrict (env : BsvConsensusEnv) (op : String) (s : StackState) :
+    EvalResult StackState :=
+  if !env.flags.utxoChronicleEra && (op == "OP_2MUL" || op == "OP_2DIV") then
+    .error (.unsupported s!"{op} disabled on pre-Chronicle UTXO")
+  else if env.flags.requireMinimalNum && !topNumericOperandsMinimal (numericOperandCount op) s.stack then
+    .error (.typeError "MINIMALDATA: non-minimal script number")
+  else if op == "OP_CHECKSIG" then
+    match s.stack with
+    | vPk :: vSig :: rest =>
+        match asBytesNum? vPk, asBytesNum? vSig with
+        | some pk, some sig =>
+            if env.flags.requireStrictEnc then
+              txBoundCheckSigStrict env.ecdsaVerify env.computeSighash env.codeSepOffset env.flags sig pk rest s
+            else
+              txBoundCheckSig env.ecdsaVerify env.computeSighash env.codeSepOffset env.flags sig pk rest s
+        | _, _ => .error (.typeError "OP_CHECKSIG expects byte-encodable operands")
+    | _ => .error (.unsupported "OP_CHECKSIG: stack underflow")
+  else if op == "OP_CHECKSIGVERIFY" then
+    match s.stack with
+    | vPk :: vSig :: rest =>
+        match asBytesNum? vPk, asBytesNum? vSig with
+        | some pk, some sig =>
+            let res :=
+              if env.flags.requireStrictEnc then
+                txBoundCheckSigStrict env.ecdsaVerify env.computeSighash env.codeSepOffset env.flags sig pk rest s
+              else
+                txBoundCheckSig env.ecdsaVerify env.computeSighash env.codeSepOffset env.flags sig pk rest s
+            match res with
+            | .error e => .error e
+            | .ok s1 =>
+                match s1.pop? with
+                | some (.vBool true, s2) => .ok s2
+                | _ => .error .assertFailed
+        | _, _ => .error (.typeError "OP_CHECKSIGVERIFY expects byte-encodable operands")
+    | _ => .error (.unsupported "OP_CHECKSIGVERIFY: stack underflow")
+  else if op == "OP_CHECKMULTISIG" then
+    if env.flags.requireStrictEnc then runBsvConsensusMultiSigStrict env false s
+    else runBsvConsensusMultiSig env false s
+  else if op == "OP_CHECKMULTISIGVERIFY" then
+    if env.flags.requireStrictEnc then runBsvConsensusMultiSigStrict env true s
+    else runBsvConsensusMultiSig env true s
+  else if op == "OP_NUM2BIN" then
+    match s.stack with
+    | sz :: _ :: _ =>
+        match asNum? sz with
+        | some target =>
+            if target > 2147483647 then
+              .error (.typeError "OP_NUM2BIN expects size in [0, 2^31 - 1]")
+            else runOpcode op s
+        | none => runOpcode op s
+    | _ => runOpcode op s
+  else
+    runOpcode op s
+
+def stepBsvConsensusNonIfStrict (env : BsvConsensusEnv) (op : StackOp) (s : StackState) :
+    EvalResult StackState :=
+  match op with
+  | .opcode code => runBsvConsensusOpcodeStrict env code s
+  | _ => stepNonIf op s
+
+def runBsvConsensusSpannedOpsStrictAux (env : BsvConsensusEnv) :
+    List SpannedOp → StackState → EvalResult (StackState × BsvConsensusEnv)
+  | [], s => .ok (s, env)
+  | .leaf op _ endOff nonMinDepth nonMinPush :: rest, s =>
+      if env.halted then .ok (s, env)
+      else if env.flags.postGenesis && isOpReturnOp op then
+        .ok (s, { env with halted := true })
+      else if env.flags.requireMinimalNum && nonMinDepth then
+        .error (.typeError "MINIMALDATA: non-minimal depth push for OP_PICK/OP_ROLL")
+      else if env.flags.requireMinimalPush && nonMinPush then
+        .error (.typeError "MINIMALDATA: non-minimal pushdata opcode")
+      else
+        match stepBsvConsensusNonIfStrict env op s with
+        | .error e => .error e
+        | .ok s' =>
+            let env' :=
+              match op with
+              | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
+              | _ => env
+            runBsvConsensusSpannedOpsStrictAux env' rest s'
+  | .ifOp thn els _ _ :: rest, s =>
+      if env.halted then .ok (s, env)
+      else
+        match s.pop? with
+        | none => .error (.unsupported "OP_IF: empty stack")
+        | some (v, s') =>
+            if env.flags.requireMinimalIf && !isMinimalIfVal v then
+              .error (.typeError "MINIMALIF: non-minimal OP_IF condition")
+            else
+              match asBool? v with
+              | none => .error (.typeError "OP_IF non-bool")
+              | some true =>
+                  match runBsvConsensusSpannedOpsStrictAux env thn s' with
+                  | .error e => .error e
+                  | .ok (s'', env'') =>
+                      if env''.halted then .ok (s'', env'')
+                      else runBsvConsensusSpannedOpsStrictAux env'' rest s''
+              | some false =>
+                  match els with
+                  | none => runBsvConsensusSpannedOpsStrictAux env rest s'
+                  | some elsB =>
+                      match runBsvConsensusSpannedOpsStrictAux env elsB s' with
+                      | .error e => .error e
+                      | .ok (s'', env'') =>
+                          if env''.halted then .ok (s'', env'')
+                          else runBsvConsensusSpannedOpsStrictAux env'' rest s''
+termination_by sops _ => sizeOf sops
+decreasing_by
+  all_goals
+    simp_wf
+    omega
+
+/-- Wave 106 (F4 + F8): Full strict `bitcoin-sv v1.2.3` byte-level script evaluator using the
+unified `BsvExecFlags` profile (`utxoChronicleEra`, `requireStrictEnc`, wire `OP_0` sig handling,
+multisig count ≥ 17, `NUM2BIN` 32-bit ceiling). -/
+def runBsvConsensusBytesStrict (env : BsvConsensusEnv) (scriptBytes : ByteArray) (s : StackState) :
+    EvalResult StackState :=
+  let codeBytes :=
+    if env.flags.postGenesis then (splitTopLevelOpReturn scriptBytes).1
+    else scriptBytes
+  match parseScriptWithOffsets codeBytes with
+  | .error e => .error (.unsupported s!"parse error: {reprStr e}")
+  | .ok sops =>
+      match runBsvConsensusSpannedOpsStrictAux { env with halted := false } sops s with
+      | .error e => .error e
+      | .ok (s', _) => .ok s'
+
+/-- Wave 106 (F4): On an `OP_0`-encoded empty signature (`.vBigint 0`) with a valid compressed
+public key, `runBsvConsensusOpcodeStrict` pushes `.vBool false` deterministically with ZERO
+fallback to the external `authBackend` stub! -/
+theorem runBsvConsensusOpcodeStrict_checkSig_op0_empty_no_oracle_fallback
+    (env : BsvConsensusEnv) (pk : ByteArray) (rest : List Value) (s : StackState)
+    (hStrict : env.flags.requireStrictEnc = true)
+    (hPk : isValidPubKeyEncoding pk = true)
+    (hStk : s.stack = .vBytes pk :: .vBigint 0 :: rest) :
+    runBsvConsensusOpcodeStrict env "OP_CHECKSIG" s =
+      .ok ({ s with stack := rest }.push (.vBool false)) := by
+  unfold runBsvConsensusOpcodeStrict
+  have hNum0 : numericOperandCount "OP_CHECKSIG" = 0 := rfl
+  simp only [hNum0, topNumericOperandsMinimal, Bool.not_true, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte, hStk, asBytesNum?_vBytes, asBytesNum?_vBigint,
+    encodeMinimalLE_zero, hStrict]
+  unfold txBoundCheckSigStrict checkStrictSigAndPubKeyEnc
+  simp [hPk]
+
+/-- Wave 106 (F8): `OP_2MUL` is rejected on pre-Chronicle UTXOs (`utxoChronicleEra = false`),
+independent of the spending transaction's `nVersion`. -/
+theorem runBsvConsensusOpcodeStrict_2mul_rejected_preChronicle_utxo
+    (env : BsvConsensusEnv) (s : StackState)
+    (hPre : env.flags.utxoChronicleEra = false) :
+    runBsvConsensusOpcodeStrict env "OP_2MUL" s =
+      .error (.unsupported "OP_2MUL disabled on pre-Chronicle UTXO") := by
+  unfold runBsvConsensusOpcodeStrict
+  simp [hPre]
+  rfl
+
+/-- Wave 106 (F8): `parseCheckMultiSigFrameWithDummy` accepts a minimally pushed count `17`
+represented as `.vBytes #[0x11]` (whereas `asNonNegativeNat?` previously rejected counts ≥ 17!). -/
+theorem parseCheckMultiSigFrameWithDummy_accepts_count_17_vBytes :
+    let pks := List.replicate 17 (Value.vBytes (ByteArray.mk #[0x02]))
+    let stk := Value.vBytes (ByteArray.mk #[0x11]) :: pks ++ [Value.vBigint 0, Value.vBigint 0]
+    (parseCheckMultiSigFrameWithDummy true { stack := stk }).isOk = true := by
+  decide +kernel
+
+/-- Wave 106 (F8): `OP_NUM2BIN` enforces `bitcoin-sv v1.2.3`'s signed 32-bit size ceiling (`2^31 - 1`). -/
+theorem opNum2Bin_rejects_over_int32_max (env : BsvConsensusEnv)
+    (hEra : env.flags.utxoChronicleEra = true)
+    (hNoMin : env.flags.requireMinimalNum = false) :
+    runBsvConsensusOpcodeStrict env "OP_NUM2BIN" { stack := [.vBigint 2147483648, .vBigint 1] } =
+      .error (.typeError "OP_NUM2BIN expects size in [0, 2^31 - 1]") := by
+  unfold runBsvConsensusOpcodeStrict
+  simp [hEra, hNoMin, asNum?, asInt?]
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
+
+#audit_axioms runBsvConsensusOpcodeStrict_checkSig_op0_empty_no_oracle_fallback
+#audit_axioms runBsvConsensusOpcodeStrict_2mul_rejected_preChronicle_utxo
+#audit_axioms parseCheckMultiSigFrameWithDummy_accepts_count_17_vBytes
+#audit_axioms opNum2Bin_rejects_over_int32_max
 
 #audit_axioms parseScriptWithOffsets_strip_and_codeSep_exact
 #audit_axioms op0NotEqual_opSize_opNip_accepts_base

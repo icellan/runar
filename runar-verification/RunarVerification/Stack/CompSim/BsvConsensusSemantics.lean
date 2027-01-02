@@ -729,20 +729,54 @@ structure BsvExecFlags where
   requireMinimalPush : Bool := false
   requireMinimalIf : Bool := false
   postGenesis : Bool := true
+  /-- Wave 106 (F4): Enforce `bitcoin-sv v1.2.3` `SCRIPT_VERIFY_STRICTENC` + `SIGHASH_FORKID`
+  encoding checks (pubkey format, FORKID bit, legal base sighash type, no unsupported Chronicle
+  digest bit, strict DER minimal integers) returning script errors rather than `false`. -/
+  requireStrictEnc : Bool := false
+  /-- Wave 106 (F8): Spent prevout UTXO Chronicle activation era (distinct from spending
+  `tx.version`), gating `OP_2MUL`/`OP_2DIV` per `bitcoin-sv v1.2.3` `interpreter.cpp:360-369`. -/
+  utxoChronicleEra : Bool := true
+  /-- Wave 106 (F8): Explicit `SCRIPT_VERIFY_SIGPUSHONLY` gate (relaxed for malleable Chronicle
+  consensus transactions, enforced for `nVersion <= 1` and relay policy). -/
+  requireSigPushOnly : Bool := true
+  /-- Wave 106 (F8): Explicit `SCRIPT_VERIFY_CLEANSTACK` gate (policy flag in `bitcoin-sv`,
+  distinct from raw consensus acceptance). -/
+  requireCleanStack : Bool := true
   deriving Repr, DecidableEq
 
 /-- Post-Genesis BSV consensus flags for `nVersion = 1` transactions (`SCRIPT_VERIFY_MINIMALDATA`
 on BOTH push opcodes and script numbers + BIP-146 `NULLFAIL` + BIP-147 `NULLDUMMY`). -/
 def BsvExecFlags.nVersion1 : BsvExecFlags :=
   { requireNullFail := true, requireNullDummy := true, requireMinimalNum := true,
-    requireMinimalPush := true, requireMinimalIf := false, postGenesis := true }
+    requireMinimalPush := true, requireMinimalIf := false, postGenesis := true,
+    requireStrictEnc := false, utxoChronicleEra := true,
+    requireSigPushOnly := true, requireCleanStack := true }
 
 /-- Post-Genesis BSV execution flags for `nVersion = 2` (Chronicle) transactions:
 per `bitcoin-sv v1.2.3` (`interpreter.cpp:1491-1497, 1664-1669`), Chronicle `nVersion > 1`
-relaxes non-malleability gates (`MINIMALDATA`, `NULLDUMMY`, `NULLFAIL`, and `LOW_S`). -/
+relaxes non-malleability gates (`MINIMALDATA`, `NULLDUMMY`, `NULLFAIL`, `LOW_S`, `SIGPUSHONLY`, `CLEANSTACK`). -/
 def BsvExecFlags.nVersion2 : BsvExecFlags :=
   { requireNullFail := false, requireNullDummy := false, requireMinimalNum := false,
-    requireMinimalPush := false, requireMinimalIf := false, postGenesis := true }
+    requireMinimalPush := false, requireMinimalIf := false, postGenesis := true,
+    requireStrictEnc := false, utxoChronicleEra := true,
+    requireSigPushOnly := false, requireCleanStack := false }
+
+/-- Wave 106 (F4 + F8): Unified `bitcoin-sv v1.2.3` execution profile separating spent-UTXO
+Chronicle era (`utxoChronicle`), spending transaction Chronicle activation (`txChronicle`,
+`txVersion`), and consensus vs relay policy (`consensusOnly`), with `requireStrictEnc = true`. -/
+def BsvExecFlags.forBsvProfile (utxoChronicle txChronicle consensusOnly : Bool) (txVersion : Int) :
+    BsvExecFlags :=
+  let nonMall := !(txChronicle && txVersion > 1)
+  { requireNullFail := nonMall
+    requireNullDummy := nonMall
+    requireMinimalNum := nonMall
+    requireMinimalPush := nonMall
+    requireMinimalIf := false
+    postGenesis := true
+    requireStrictEnc := true
+    utxoChronicleEra := utxoChronicle
+    requireSigPushOnly := nonMall || !consensusOnly
+    requireCleanStack := nonMall && !consensusOnly }
 
 /-- Permissive non-BIP-146 (`requireNullFail = false`) execution preset — distinct from BSV
 Chronicle `nVersion2` (which retains `requireNullFail = true`). Instantiates the static
@@ -1146,7 +1180,144 @@ theorem scriptAcceptsClean_imp_scriptAcceptsBsv (enforceCleanStack : Bool)
           | cons _ _ =>
               simp [scriptAcceptsClean, hStk] at h
 
+/-- Wave 106 (F4): Strict DER integer validation matching `bitcoin-sv v1.2.3`
+`IsValidSignatureEncoding` (`interpreter.cpp:177-244`): non-empty, non-negative sign bit,
+and minimal leading `0x00` padding. -/
+def isValidDerIntBytes : List UInt8 → Bool
+  | [] => false
+  | [b] => (b &&& 0x80) == 0
+  | b0 :: b1 :: _ =>
+      (b0 &&& 0x80) == 0 && !(b0 == 0x00 && (b1 &&& 0x80) == 0)
+
+/-- Wave 106 (F4): Strict DER ECDSA signature layout + integer validation (without trailing sighash byte). -/
+def isValidDerSigEncoding (der : ByteArray) : Bool :=
+  match der.toList with
+  | 0x30 :: totalLen :: 0x02 :: rLen :: rest =>
+      if rest.length < rLen.toNat + 2 then false
+      else
+        let rBytes := rest.take rLen.toNat
+        match rest.drop rLen.toNat with
+        | 0x02 :: sLen :: sBytes =>
+            sBytes.length == sLen.toNat &&
+            totalLen.toNat == 4 + rLen.toNat + sLen.toNat &&
+            isValidDerIntBytes rBytes && isValidDerIntBytes sBytes
+        | _ => false
+  | _ => false
+
+/-- Wave 106 (F4): `bitcoin-sv v1.2.3` `CheckPubKeyEncoding` (`interpreter.cpp:265-285`):
+accepts compressed (33B `0x02`/`0x03`) or uncompressed (65B `0x04`) SEC1 public keys. -/
+def isValidPubKeyEncoding (pk : ByteArray) : Bool :=
+  if pk.size == 33 then
+    let b0 := pk.get! 0
+    b0 == 0x02 || b0 == 0x03
+  else if pk.size == 65 then
+    pk.get! 0 == 0x04
+  else false
+
+/-- Wave 106 (F4): `bitcoin-sv v1.2.3` strict signature & public-key encoding check returning
+`.error` on encoding violations (NEVER reducing to `false`), or `.ok false` on valid empty sig,
+or `.ok true` when ready for BIP-143 sighash + ECDSA verification!
+Order matches `bitcoin-sv v1.2.3` `interpreter.cpp:1459-1469`:
+1. Public-key encoding is checked even when signature is empty.
+2. Empty signature returns `.ok false` (allowed under `NULLFAIL`).
+3. Non-empty signature must carry `SIGHASH_FORKID` (`0x40`), NOT `SIGHASH_CHRONICLE` (`0x20`),
+   have legal base type in `{1, 2, 3}`, and pass strict DER integer encoding. -/
+def checkStrictSigAndPubKeyEnc (sig pk : ByteArray) : EvalResult Bool :=
+  if !isValidPubKeyEncoding pk then
+    .error (.typeError "STRICTENC: invalid public key encoding")
+  else if sig.size == 0 then
+    .ok false
+  else
+    let derSig := sig.extract 0 (sig.size - 1)
+    let sighashType := sig.get! (sig.size - 1)
+    if (sighashType &&& 0x40) == 0 then
+      .error (.typeError "STRICTENC: missing SIGHASH_FORKID")
+    else if (sighashType &&& 0x20) != 0 then
+      .error (.unsupported "SIGHASH_CHRONICLE digest algorithm out of scope of BIP-143 model")
+    else
+      let base := sighashType &&& 0x1f
+      if base != 0x01 && base != 0x02 && base != 0x03 then
+        .error (.typeError "STRICTENC: invalid sighash base type")
+      else if !isValidDerSigEncoding derSig then
+        .error (.typeError "STRICTENC: invalid DER signature encoding")
+      else
+        .ok true
+
+/-- Wave 106 (F4): Strict `bitcoin-sv v1.2.3` transaction-bound `OP_CHECKSIG` step returning
+script errors on encoding violations even when `flags.requireNullFail = false` (Chronicle v2)! -/
+def txBoundCheckSigStrict
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (lastCodeSepOffset : Nat) (flags : BsvExecFlags)
+    (sig pk : ByteArray) (rest : List Value) (s : StackState) : EvalResult StackState :=
+  match checkStrictSigAndPubKeyEnc sig pk with
+  | .error e => .error e
+  | .ok false => .ok ({ s with stack := rest }.push (.vBool false))
+  | .ok true =>
+      let derSig := sig.extract 0 (sig.size - 1)
+      let sighashType := sig.get! (sig.size - 1)
+      let ok : Bool :=
+        match computeSighash lastCodeSepOffset sighashType with
+        | some sighash32 => ecdsaVerify derSig pk sighash32
+        | none => false
+      if ok then
+        .ok ({ s with stack := rest }.push (.vBool true))
+      else if flags.requireNullFail then
+        .error .assertFailed
+      else
+        .ok ({ s with stack := rest }.push (.vBool false))
+
+/-- Wave 106 (F4): Even under Chronicle v2 (`requireNullFail = false`), a non-empty signature
+missing `SIGHASH_FORKID` aborts with a script error (matching `bitcoin-sv v1.2.3`), never
+pushing `false` to continue compound `||` predicates! -/
+theorem txBoundCheckSigStrict_aborts_missing_forkId_even_chronicleV2
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (codeSep : Nat) (sig pk : ByteArray) (rest : List Value) (s : StackState)
+    (hPk : isValidPubKeyEncoding pk = true)
+    (hNonEmpty : sig.size ≠ 0)
+    (hNoFork : (sig.get! (sig.size - 1) &&& 0x40) = 0) :
+    txBoundCheckSigStrict ecdsaVerify computeSighash codeSep BsvExecFlags.nVersion2 sig pk rest s =
+      .error (.typeError "STRICTENC: missing SIGHASH_FORKID") := by
+  unfold txBoundCheckSigStrict checkStrictSigAndPubKeyEnc
+  have hNe : (sig.size == 0) = false := beq_false_of_ne hNonEmpty
+  simp [hPk, hNe, hNoFork]
+
+/-- Wave 106 (F4): Even with an empty signature, an invalid public-key encoding aborts under
+`SCRIPT_VERIFY_STRICTENC` (matching `bitcoin-sv v1.2.3` `CheckPubKeyEncoding`). -/
+theorem txBoundCheckSigStrict_aborts_bad_pubkey_even_empty_sig
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (codeSep : Nat) (flags : BsvExecFlags) (pk : ByteArray) (rest : List Value) (s : StackState)
+    (hBadPk : isValidPubKeyEncoding pk = false) :
+    txBoundCheckSigStrict ecdsaVerify computeSighash codeSep flags ByteArray.empty pk rest s =
+      .error (.typeError "STRICTENC: invalid public key encoding") := by
+  unfold txBoundCheckSigStrict checkStrictSigAndPubKeyEnc
+  simp [hBadPk]
+
+/-- Wave 106 (F4): A signature carrying the `SIGHASH_CHRONICLE` (`0x20`) digest flag returns an
+explicit out-of-scope `.error (.unsupported ...)` rather than silently hashing under BIP-143. -/
+theorem txBoundCheckSigStrict_aborts_chronicle_sighash_bit
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (codeSep : Nat) (flags : BsvExecFlags) (sig pk : ByteArray) (rest : List Value) (s : StackState)
+    (hPk : isValidPubKeyEncoding pk = true)
+    (hNonEmpty : sig.size ≠ 0)
+    (hFork : (sig.get! (sig.size - 1) &&& 0x40) ≠ 0)
+    (hChron : (sig.get! (sig.size - 1) &&& 0x20) ≠ 0) :
+    txBoundCheckSigStrict ecdsaVerify computeSighash codeSep flags sig pk rest s =
+      .error (.unsupported "SIGHASH_CHRONICLE digest algorithm out of scope of BIP-143 model") := by
+  unfold txBoundCheckSigStrict checkStrictSigAndPubKeyEnc
+  have hNe : (sig.size == 0) = false := beq_false_of_ne hNonEmpty
+  have hF : ((sig.get! (sig.size - 1) &&& 0x40) == 0) = false := beq_false_of_ne hFork
+  have hC : ((sig.get! (sig.size - 1) &&& 0x20) != 0) = true := bne_iff_ne.mpr hChron
+  simp [hPk, hNe, hF, hC]
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
+
+#audit_axioms txBoundCheckSigStrict_aborts_missing_forkId_even_chronicleV2
+#audit_axioms txBoundCheckSigStrict_aborts_bad_pubkey_even_empty_sig
+#audit_axioms txBoundCheckSigStrict_aborts_chronicle_sighash_bit
 
 #audit_axioms runPostGenesisBytes_code_opReturn_state_eq
 #audit_axioms runOpsPostGenesis_noOpReturn_eq

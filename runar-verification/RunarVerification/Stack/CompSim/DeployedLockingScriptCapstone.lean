@@ -4180,7 +4180,7 @@ theorem sdkDecodeNum2Bin8?_sdkEncodeNum2Bin8 (n : Int) (enc pre suf : ByteArray)
       rw [hRecon]
       simp only [Option.some.injEq, Prod.mk.injEq, and_true]
       cases n with
-      | ofNat k => exact absurd hNeg (Int.not_lt.mpr (Int.ofNat_nonneg k))
+      | ofNat k => exact absurd hNeg (Int.not_lt.mpr (Int.natCast_nonneg k))
       | negSucc k => rfl
     · simp only [hNeg, ↓reduceIte]
       have hByte7 : (UInt8.ofNat (n.natAbs / 72057594037927936 % 256)).toNat =
@@ -4351,7 +4351,7 @@ theorem sdkDecodeStateVal?_sdkEncodeStateVal (ty : String) (v : SdkStateVal)
                         have hLeTot : pre.size + 2 + raw.size ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
                           simp only [ByteArray.size_append, hHdrSz]; omega
                         simp only [show (0x4c : UInt8).toNat = 76 from rfl, hSz1, hLe2, hLeTot,
-                          show ¬(76 == 0) from by decide, show ¬(1 ≤ 76 ∧ 76 ≤ 75) from by decide,
+                          show ¬(76 == 0) from by decide,
                           show (76 == 0x4c) = true from rfl, ↓reduceIte]
                         rw [hAssoc]
                         have hPreSz : (pre ++ hdr).size = pre.size + 2 := by simp [ByteArray.size_append, hHdrSz]
@@ -4389,7 +4389,7 @@ theorem sdkDecodeStateVal?_sdkEncodeStateVal (ty : String) (v : SdkStateVal)
                           have hLeTot : pre.size + 3 + raw.size ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
                             simp only [ByteArray.size_append, hHdrSz]; omega
                           simp only [show (0x4d : UInt8).toNat = 77 from rfl, hSzEq, hLe3, hLeTot,
-                            show ¬(77 == 0) from by decide, show ¬(1 ≤ 77 ∧ 77 ≤ 75) from by decide,
+                            show ¬(77 == 0) from by decide,
                             show (77 == 0x4c) = false from rfl, show (77 == 0x4d) = true from rfl,
                             Bool.false_eq_true, ↓reduceIte]
                           rw [hAssoc]
@@ -4440,7 +4440,7 @@ theorem sdkDecodeStateVal?_sdkEncodeStateVal (ty : String) (v : SdkStateVal)
                           have hLeTot : pre.size + 5 + raw.size ≤ (pre ++ (hdr ++ raw) ++ suf).size := by
                             simp only [ByteArray.size_append, hHdrSz]; omega
                           simp only [show (0x4e : UInt8).toNat = 78 from rfl, hSzEq, hLe5, hLeTot,
-                            show ¬(78 == 0) from by decide, show ¬(1 ≤ 78 ∧ 78 ≤ 75) from by decide,
+                            show ¬(78 == 0) from by decide,
                             show (78 == 0x4c) = false from rfl, show (78 == 0x4d) = false from rfl,
                             show (78 == 0x4e) = true from rfl, Bool.false_eq_true, ↓reduceIte]
                           rw [hAssoc]

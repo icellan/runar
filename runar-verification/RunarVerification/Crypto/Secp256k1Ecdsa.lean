@@ -806,7 +806,17 @@ def beBytesToInt : List UInt8 → Int
         | x :: xs => go (acc * 256 + Int.ofNat x.toNat) xs
       go (Int.ofNat b.toNat) rest
 
-/-- Strict DER ECDSA signature parser returning `(r, s)` for standard `30 <len> 02 <rLen> <r> 02 <sLen> <s>`. -/
+/-- Wave 106 (F4): Strict DER integer validation matching `bitcoin-sv v1.2.3`
+`IsValidSignatureEncoding` (`interpreter.cpp:177-244`): non-empty, non-negative sign bit
+(`(b0 &&& 0x80) == 0`), and minimal zero-padding (`!(b0 == 0x00 && (b1 &&& 0x80) == 0)`). -/
+def isValidDerIntBytes : List UInt8 → Bool
+  | [] => false
+  | [b] => (b &&& 0x80) == 0
+  | b0 :: b1 :: _ =>
+      (b0 &&& 0x80) == 0 && !(b0 == 0x00 && (b1 &&& 0x80) == 0)
+
+/-- Strict DER ECDSA signature parser returning `(r, s)` for standard `30 <len> 02 <rLen> <r> 02 <sLen> <s>`,
+enforcing `bitcoin-sv v1.2.3` positive, non-empty, minimally padded integer rules (Wave 106 F4). -/
 def parseDerSigRS (der : ByteArray) : Option (Int × Int) :=
   match der.toList with
   | 0x30 :: totalLen :: 0x02 :: rLen :: rest =>
@@ -815,11 +825,95 @@ def parseDerSigRS (der : ByteArray) : Option (Int × Int) :=
         let rBytes := rest.take rLen.toNat
         match rest.drop rLen.toNat with
         | 0x02 :: sLen :: sBytes =>
-            if sBytes.length == sLen.toNat && totalLen.toNat == 4 + rLen.toNat + sLen.toNat then
+            if sBytes.length == sLen.toNat &&
+               totalLen.toNat == 4 + rLen.toNat + sLen.toNat &&
+               isValidDerIntBytes rBytes && isValidDerIntBytes sBytes then
               some (beBytesToInt rBytes, beBytesToInt sBytes)
             else none
         | _ => none
   | _ => none
+
+/-- Wave 106 (F4) negative witnesses: `parseDerSigRS` rejects empty, negative, and
+non-minimally padded DER integers just like `bitcoin-sv v1.2.3`. -/
+theorem parseDerSigRS_rejects_nonMinimal_leading_zero :
+    parseDerSigRS (ByteArray.mk #[0x30, 0x07, 0x02, 0x02, 0x00, 0x7f, 0x02, 0x01, 0x01]) = none := by
+  decide +kernel
+
+theorem parseDerSigRS_rejects_negative_int :
+    parseDerSigRS (ByteArray.mk #[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01]) = none := by
+  decide +kernel
+
+theorem parseDerSigRS_rejects_empty_int :
+    parseDerSigRS (ByteArray.mk #[0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x01]) = none := by
+  decide +kernel
+
+private theorem absToBytesLE_pos_last_ne_zero :
+    ∀ (m : Nat), 0 < m →
+      ∃ last revBody, Stack.absToBytesLE m = (last :: revBody).reverse ∧ last ≠ 0 := by
+  intro m
+  refine Nat.strongRecOn m fun m ih hm => ?_
+  unfold Stack.absToBytesLE
+  have hNe0 : m ≠ 0 := by omega
+  simp only [hNe0, ↓reduceDIte]
+  by_cases hDiv0 : m >>> 8 = 0
+  · refine ⟨UInt8.ofNat (m &&& 0xff), [], ?_, ?_⟩
+    · rw [hDiv0]; unfold Stack.absToBytesLE; simp
+    · intro hZ
+      have hLt256 : m < 256 := by
+        have hSh : m >>> 8 = m / 256 := by simp [Nat.shiftRight_eq_div_pow]
+        omega
+      have hAnd : m &&& 0xff = m := by
+        have : m &&& 255 = m % 256 := Nat.and_two_pow_sub_one_eq_mod m 8
+        rw [show (0xff : Nat) = 255 from rfl, this, Nat.mod_eq_of_lt hLt256]
+      have hNat0 : (UInt8.ofNat (m &&& 0xff)).toNat = 0 := by rw [hZ]; rfl
+      rw [hAnd] at hNat0
+      have hMod : (UInt8.ofNat m).toNat = m % 256 := rfl
+      rw [hMod, Nat.mod_eq_of_lt hLt256] at hNat0
+      omega
+  · have hDivPos : 0 < m >>> 8 := Nat.pos_of_ne_zero hDiv0
+    have hDivLt : m >>> 8 < m := by
+      have hSh : m >>> 8 = m / 256 := by simp [Nat.shiftRight_eq_div_pow]
+      omega
+    obtain ⟨last, revBody, hRec, hLastNe⟩ := ih (m >>> 8) hDivLt hDivPos
+    refine ⟨last, revBody ++ [UInt8.ofNat (m &&& 0xff)], ?_, hLastNe⟩
+    rw [hRec]
+    simp [List.reverse_append]
+
+/-- Wave 106 (F4): For any strictly positive integer `s > 0`, reversing `encodeMinimalLE s`
+produces valid strict-DER positive integer bytes (non-empty, MSB clear, minimal `0x00` pad). -/
+theorem isValidDerIntBytes_reverse_encodeMinimalLE_pos {s : Int} (hs : 0 < s) :
+    isValidDerIntBytes (reverseBytes (Stack.encodeMinimalLE s)).toList = true := by
+  have hNe0 : s ≠ 0 := by omega
+  have hNotNeg : ¬(s < 0) := by omega
+  have hAbsPos : 0 < s.natAbs := by omega
+  obtain ⟨last, revBody, hAbs, hLastNe⟩ := absToBytesLE_pos_last_ne_zero s.natAbs hAbsPos
+  have hRev : (Stack.absToBytesLE s.natAbs).reverse = last :: revBody := by
+    rw [hAbs, List.reverse_reverse]
+  have hRevBytes : ∀ (xs : List UInt8), (reverseBytes (ByteArray.mk xs.toArray)).toList = xs.reverse := by
+    intro xs
+    unfold reverseBytes
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    simp
+  unfold Stack.encodeMinimalLE
+  simp only [hNe0, ↓reduceIte, hRev, hNotNeg]
+  by_cases hHi : last &&& 0x80 ≠ 0
+  · rw [if_pos hHi, hRevBytes]
+    have hRev2 : (revBody.reverse ++ [last, 0]).reverse = 0 :: last :: revBody := by
+      simp [List.reverse_append]
+    rw [hRev2]
+    unfold isValidDerIntBytes
+    have hHiB : ((last &&& 0x80) == 0) = false := beq_false_of_ne hHi
+    simp [hHiB]
+  · rw [if_neg hHi, hRevBytes, hRev]
+    have hHi0 : last &&& 0x80 = 0 := Classical.not_not.mp hHi
+    cases revBody with
+    | nil =>
+        unfold isValidDerIntBytes
+        simp [hHi0]
+    | cons b1 rest =>
+        unfold isValidDerIntBytes
+        have hNeB : (last == 0x00) = false := beq_false_of_ne hLastNe
+        simp [hHi0, hNeB]
 
 /-- Concrete DER-level secp256k1 ECDSA verifier for `anySPubKey` (and `G_BYTES` compressed),
 plugging directly into `BsvConsensusEnv.ecdsaVerify` and `Bip143TxDerivation.EcdsaVerifySoundForAnyS`! -/
@@ -1149,9 +1243,22 @@ theorem parseDerSigRS_anySDerSig_stripFlag (h : ByteArray) (flag : UInt8)
     show sBE.size % 256 = sBE.size; exact Nat.mod_eq_of_lt (by omega)
   have hU2 : (UInt8.ofNat (36 + sBE.size)).toNat = 36 + sBE.size := by
     show (36 + sBE.size) % 256 = 36 + sBE.size; exact Nat.mod_eq_of_lt (by omega)
+  have hDerR : isValidDerIntBytes
+      [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+       0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+       0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+       0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] = true := by decide
+  have hDerS : isValidDerIntBytes sBE.toList = true :=
+    isValidDerIntBytes_reverse_encodeMinimalLE_pos hsPos
   have hCond : (sBE.toList.length == (UInt8.ofNat sBE.size).toNat &&
-      (UInt8.ofNat (36 + sBE.size)).toNat == 4 + 32 + (UInt8.ofNat sBE.size).toNat) = true := by
-    rw [hSListLen, hU1, hU2]
+      (UInt8.ofNat (36 + sBE.size)).toNat == 4 + 32 + (UInt8.ofNat sBE.size).toNat &&
+      isValidDerIntBytes
+        [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+         0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+         0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+         0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] &&
+      isValidDerIntBytes sBE.toList) = true := by
+    rw [hSListLen, hU1, hU2, hDerR, hDerS]
     have hSum : 36 + sBE.size = 4 + 32 + sBE.size := by omega
     rw [hSum]
     simp
@@ -1323,6 +1430,10 @@ theorem ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForTxHash
 #audit_axioms ecdsaVerifySecp256k1_pushTx_anyS
 #audit_axioms ecdsaVerifySecp256k1_pushTx_anyS_iff
 #audit_axioms ecdsaVerifyDerAnyS_concrete_smoke
+#audit_axioms parseDerSigRS_rejects_nonMinimal_leading_zero
+#audit_axioms parseDerSigRS_rejects_negative_int
+#audit_axioms parseDerSigRS_rejects_empty_int
+#audit_axioms isValidDerIntBytes_reverse_encodeMinimalLE_pos
 #audit_axioms parseDerSigRS_anySDerSig_stripFlag
 #audit_axioms parseDerSigRS_anySDerSig_zero_none
 #audit_axioms ecdsaVerifyDerAnyS_iff_modN
