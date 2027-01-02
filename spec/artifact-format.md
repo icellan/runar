@@ -216,6 +216,7 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, t
 | `byteOffset` | `number` (optional) | Offset from the byte after `OP_RETURN`. Omitted when any preceding field is variable-length |
 | `tailOffset` | `number` (optional) | Negative offset from the end of the locking script. Omitted when this or any following field is variable-length |
 | `fixedArray` | `object` (optional) | On a regrouped `FixedArray` field: `elementType`, `length` and the `syntheticNames` of its scalar leaves |
+| `invariant` | `true` (optional) | Present only when the compiler proves that no public method can change the field: every continuation the contract builds carries the value over. A `FixedArray` field has it only when every leaf does. Never `false`: when it is absent, the field may change, the compiler could not prove that it does not, or the artifact predates the key. Outputs built from caller-supplied bytes (`addRawOutput`, `addDataOutput`) are not covered. Emitted by all seven compilers |
 
 The four layout descriptors (`encoding`, `byteLength`, `byteOffset`, `tailOffset`) are additive and are emitted by the TypeScript compiler only. Do not require them: an artifact from any other compiler omits them. `annotateStateFieldLayout` in `runar-ir-schema` computes them from `type`, `index` and, for a `FixedArray` field, `fixedArray.syntheticNames`.
 
