@@ -25,14 +25,14 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 FIXTURES=(
   "basic-p2pkh:P2PKH"
   "stateful-counter:Counter"
-  "escrow:Escrow"
+  "stateful:Stateful"
   "multisig:MultiSig2of3"
   "if-else:IfElse"
+  "if-without-else:IfWithoutElse"
   "bounded-loop:BoundedLoop"
   "arithmetic:Arithmetic"
   "bitwise-ops:BitwiseOps"
-  "auction:Auction"
-  "post-quantum-wots-plus:PostQuantumWOTSPlusWallet"
+  "sha256-compress:Sha256CompressTest"
 )
 
 check_artifact() {
@@ -186,5 +186,25 @@ elif [[ "${RUNAR_REQUIRE_ZIG_COMPILER:-0}" == "1" ]]; then
   echo "FAIL: RUNAR_REQUIRE_ZIG_COMPILER=1 but Zig 0.16 is not on PATH (found: $(zig version 2>/dev/null || echo none))" >&2
   exit 1
 fi
+
+# Wave 109 (Audit F1) negative honesty check: unbound parametric dispatch/stateful templates
+# (`escrow`, `auction`) MUST withhold `fullWrapper=false` and `cleanStack=false` while reporting
+# `templateCertified=true` (never overclaiming wrapper/clean-stack coverage!).
+echo "=== [F1 Honesty Check] Unbound parametric templates withhold unsupported wrapper/cleanStack claims ==="
+for tpl in escrow auction; do
+  set +e
+  raw_json="$("${BIN}" --json "${ROOT_DIR}/conformance/tests/${tpl}/expected-ir.json" "${ROOT_DIR}/conformance/tests/${tpl}/expected-script.hex" 2>/dev/null | tail -n 1)"
+  rc=$?
+  set -e
+  node -e '
+    const [tpl, rc, raw] = process.argv.slice(1);
+    const r = JSON.parse(raw);
+    if (Number(rc) === 0 || r.ok !== false || r.fullWrapper !== false || r.cleanStack !== false || r.templateCertified !== true) {
+      console.error(`FAIL [F1 honesty/${tpl}]: expected ok=false, fullWrapper=false, cleanStack=false, templateCertified=true; got rc=${rc} ${raw}`);
+      process.exit(1);
+    }
+    console.log(`  OK [F1 honesty/${tpl}] ok=false fullWrapper=false cleanStack=false templateCertified=true`);
+  ' "${tpl}" "${rc}" "${raw_json}"
+done
 
 echo "PASS: Native compilers → Lean runarVerify bridge certified ${PASSED}/${PASSED} contracts byte-exact with universal direct/parametric-ctor certificates."

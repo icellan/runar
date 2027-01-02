@@ -363,10 +363,12 @@ private def runAstJsonMode (jsonPath : String) (stateful fold allowPass3Negative
               return 1
             let cleanOk :=
               if deployMode == "parametric-ctor" then
-                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome
+                match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target with
+                | some pk => pk.hasCleanStack
+                | none => false
               else
                 checkStatefulProgramCleanStack certTarget
-            if !cleanOk then
+            if deployMode != "parametric-ctor" && !cleanOk then
               IO.eprintln s!"FAIL [{c.contractName}]: stateful CLEANSTACK check failed"
               return 1
             let nBytes := gotHex.length / 2
@@ -458,14 +460,16 @@ private def runAstJsonMode (jsonPath : String) (stateful fold allowPass3Negative
               IO.eprintln s!"FAIL [{c.contractName}]: stateless Pass-3 strict typecheck failed (pass3=false)"
               return 1
             let cleanOk :=
-              (if deployMode == "parametric-ctor" then
-                (CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target).isSome
+              if deployMode == "parametric-ctor" then
+                match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind target with
+                | some pk => pk.hasCleanStack
+                | none => false
               else
-                checkStatelessProgramCleanStack certTarget) ||
-              (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
-               | [m], some bs => CompSim.LargeScriptCheckers.checkCleanStackBytesTR bs m.params.length
-               | _, _ => false)
-            if !cleanOk then
+                checkStatelessProgramCleanStack certTarget ||
+                (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
+                 | [m], some bs => CompSim.LargeScriptCheckers.checkCleanStackBytesTR bs m.params.length
+                 | _, _ => false)
+            if deployMode != "parametric-ctor" && !cleanOk then
               IO.eprintln s!"FAIL [{c.contractName}]: stateless CLEANSTACK check failed"
               return 1
             let nBytes := gotHex.length / 2

@@ -308,6 +308,10 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulNestedCallLowS_sound
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulDispatchLowS_sound
   let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.verifyParametric_statefulDispatchNestedCallLowS_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.readonlyCtorArgValidB_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.readonlyCtorArgsValidB_sound
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.emptySigHashPreimage_not_readonlyCtorArgsValid
+  let _ := @RunarVerification.Stack.CompSim.ParametricCtorComplete.sigHashPreimage_1b_not_readonlyCtorArgsValid
   let _ := @RunarVerification.Stack.CompSim.BsvConsensusStatic.bsvConsensusBytesAligned_of_pathStatic_deployed
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.lowerStatefulMethodIn_continuation_hasHashOutputsEpilogue
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_nonPushOnly_rejected
@@ -393,11 +397,16 @@ structure HardeningInfo where
   activePinAligned : Bool
   cleanStackTheorem : Option String
   fullWrapperTheorem : Option String
+  /-- Wave 109 (Audit F1): Separates a template-level parametric soundness theorem from
+  final-execution `fullWrapper` / `cleanStack` claims (NEVER overclaims wrapper or clean-stack
+  coverage when `coversCompileHexWrappers = false` or `hasCleanStack = false`). -/
+  templateCertified : Bool := false
+  templateTheorem : Option String := none
   methodTheorems : List (String × CompSim.VerifierSoundness.MethodArmKind × String) := []
   /-- Wave 94 (F2): `true` iff `pEff` has unbound readonly constructor slots in its emitted template. -/
   hasUnboundCtorSlots : Bool := false
   /-- Wave 94 (F2): `"program"` when full-wrapper/cleanStack matched `pEff` directly, or
-  `"canonical-ctor-example"` when hardening ran on `bindCanonicalCtorProps pEff`. -/
+  `"parametric-ctor-template"` / `"canonical-ctor-example"` when `pEff` has unbound ctor slots. -/
   hardeningTarget : String := "program"
   deriving Repr
 
@@ -444,65 +453,67 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
     | some bs => CompSim.LargeScriptCheckers.checkMinimalDataBytesTR bs
     | none => false
   let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-  let (fwThm?, cleanFromFw?, methodThms, matchedProg, hardTarget) :=
+  let (fwThm?, cleanFromFw?, tmplThm?, methodThms, matchedProg, hardTarget) :=
     match matchFullWrapperKind pEff with
     | some k =>
         -- Every `StrictVerifyKind` theorem in `VerifierSoundness` proves `acceptAgreesClean` + shape.
-        (some k.theoremName, some k.theoremName,
+        (some k.theoremName, some k.theoremName, none,
          CompSim.VerifierSoundness.classifyPublicMethodArms k pEff, pEff, "program")
     | none =>
         if isCanonCtor then
           match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind pEff with
           | some pk =>
               let mThms := classifyParametricMethodArms pk pEff
-              -- Wave 107 (F1): ONLY attribute `pk.theoremName` to `cleanStackTheorem` when
-              -- `pk.hasCleanStack = true`; otherwise report the actual verified template clean-stack
-              -- lemma (`checkCleanStackParsed_canon_subst`) for dispatch/stateful arms, or fall
-              -- through to `checkCleanStackBytesTR` for WOTS+ tail!
+              -- Wave 109 (Audit F1): STRICTLY apply `pk.coversCompileHexWrappers` and
+              -- `pk.hasCleanStack`! Withhold `fullWrapper` and `cleanStack` whenever the selected
+              -- parametric theorem does NOT prove full-wrapper `compileHexSafe` execution or
+              -- clean-stack final height — report `pk.theoremName` honestly in `templateTheorem`!
+              let fw? : Option String :=
+                if pk.coversCompileHexWrappers then some pk.theoremName else none
               let cThm? : Option String :=
-                if pk.hasCleanStack then some pk.theoremName
-                else match pk with
-                  | .parametricDispatch | .parametricDispatchNestedCall
-                  | .parametricStatefulLowS | .parametricStatefulNestedCallLowS
-                  | .parametricStatefulDispatchLowS | .parametricStatefulDispatchNestedCallLowS =>
-                      some "RunarVerification.Stack.CompSim.ParametricCtorComplete.checkCleanStackParsed_canon_subst"
-                  | .parametricWotsTail => none
-                  | .parametricCf | .parametricCfNestedCall => some pk.theoremName
-              (some pk.theoremName, cThm?, mThms, pEff, "parametric-ctor-template")
+                if pk.hasCleanStack then some pk.theoremName else none
+              (fw?, cThm?, some pk.theoremName, mThms, pEff, "parametric-ctor-template")
           | none =>
               match matchFullWrapperKind pTarget with
               | some k =>
-                  (some k.theoremName, some k.theoremName,
+                  (none, none, some k.theoremName,
                    CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget,
                    pTarget, "canonical-ctor-example")
-              | none => (none, none, [], pTarget, "canonical-ctor-example")
-        else (none, none, [], pEff, "program")
+              | none => (none, none, none, [], pTarget, "canonical-ctor-example")
+        else (none, none, none, [], pEff, "program")
   let cleanThm? : Option String :=
     match cleanFromFw? with
     | some thm => some thm
     | none =>
-        let pubs := matchedProg.methods.filter (·.isPublic)
-        let hasStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
-        if hasStateful && checkStatefulProgramCleanStackRV matchedProg then
-          some "RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape"
-        else if !hasStateful && checkStatelessProgramCleanStackRV matchedProg then
-          some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
+        -- Wave 109 (Audit F1): NEVER fabricate `cleanStack` on an unbound parametric template or
+        -- canonical example from a heuristic/post-binding check! Only bound `"program"` targets
+        -- qualify for clean-stack theorem fallback.
+        if hardTarget != "program" then none
         else
-          match pEff.methods.filter (·.isPublic) with
-          | [m] =>
-              match bytes? with
-              | some bs =>
-                  if CompSim.LargeScriptCheckers.checkCleanStackBytesTR bs m.params.length then
-                    some "RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape"
-                  else none
-              | none => none
-          | _ => none
+          let pubs := matchedProg.methods.filter (·.isPublic)
+          let hasStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
+          if hasStateful && checkStatefulProgramCleanStackRV matchedProg then
+            some "RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape"
+          else if !hasStateful && checkStatelessProgramCleanStackRV matchedProg then
+            some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
+          else
+            match pEff.methods.filter (·.isPublic) with
+            | [m] =>
+                match bytes? with
+                | some bs =>
+                    if CompSim.LargeScriptCheckers.checkCleanStackBytesTR bs m.params.length then
+                      some "RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape"
+                    else none
+                | none => none
+            | _ => none
   { cleanStack := cleanThm?.isSome
     minimalData := minimalData
     fullWrapper := fwThm?.isSome
     activePinAligned := pinAligned
     cleanStackTheorem := cleanThm?
     fullWrapperTheorem := fwThm?
+    templateCertified := tmplThm?.isSome
+    templateTheorem := tmplThm?
     methodTheorems := methodThms
     hasUnboundCtorSlots := hasUnboundSlots
     hardeningTarget := hardTarget }
@@ -796,22 +807,23 @@ def VerifyResult.toJson (r : VerifyResult) : String :=
     | some false => "false"
     | none => "null"
   let errJson := optStrJson r.error
-  let (csJson, mdJson, fwJson, pinJson, csThmJson, fwThmJson, methThmsJson, unboundJson, hardTargetJson) :=
+  let (csJson, mdJson, fwJson, pinJson, csThmJson, fwThmJson, tmplCertJson, tmplThmJson, methThmsJson, unboundJson, hardTargetJson) :=
     match r.hardening with
     | some h =>
         let mItems := h.methodTheorems.map fun (mn, ak, thm) =>
           s!"\{\"method\":\"{jsonEscape mn}\",\"armKind\":\"{CompSim.VerifierSoundness.MethodArmKind.asString ak}\",\"theorem\":\"{jsonEscape thm}\"}"
         (s!"{h.cleanStack}", s!"{h.minimalData}", s!"{h.fullWrapper}", s!"{h.activePinAligned}",
          optStrJson h.cleanStackTheorem, optStrJson h.fullWrapperTheorem,
+         s!"{h.templateCertified}", optStrJson h.templateTheorem,
          s!"[{String.intercalate "," mItems}]",
          s!"{h.hasUnboundCtorSlots}", s!"\"{jsonEscape h.hardeningTarget}\"")
-    | none => ("false", "false", "false", "false", "null", "null", "[]", "false", "\"none\"")
+    | none => ("false", "false", "false", "false", "null", "null", "false", "null", "[]", "false", "\"none\"")
   let profJson :=
     match r.profile with
     | some pr =>
         s!"\{\"genesisProfile\":\"bsv-post-genesis\",\"scriptBytes\":{pr.scriptBytes},\"opCount\":{pr.opCount},\"pushCount\":{pr.pushCount},\"sigOpCount\":{pr.sigOpCount},\"maxIfNesting\":{pr.maxIfNesting},\"maxStackEstimate\":{pr.maxStackEstimate},\"standardMaxScriptBytes\":10000000,\"withinGenesisScriptLimit\":{pr.withinGenesisScriptLimit},\"estimatedFeeSatAt1SatPerKB\":{pr.estimatedFeeSatAt1SatPerKB},\"estimatedSpendTxBytes\":{pr.estimatedSpendTxBytes},\"estimatedSpendFeeSatAt1SatPerKB\":{pr.estimatedSpendFeeSatAt1SatPerKB}}"
     | none => "null"
-  s!"\{\"schemaVersion\":2,\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"hasUnboundCtorSlots\":{unboundJson},\"hardeningTarget\":{hardTargetJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"methodTheorems\":{methThmsJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
+  s!"\{\"schemaVersion\":2,\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"templateCertified\":{tmplCertJson},\"templateTheorem\":{tmplThmJson},\"hasUnboundCtorSlots\":{unboundJson},\"hardeningTarget\":{hardTargetJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"methodTheorems\":{methThmsJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
 
 /-- Core validator operating on an already-parsed `ANFProgram` (shared by `verifyOne` and
 Wave 73A's fast `--self-test` loop so fixtures aren't parsed twice). -/
@@ -863,16 +875,25 @@ def verifyParsed (name : String) (fold : Bool) (allowUncertified : Bool)
           let certOk := cert?.isSome
           let hardOk :=
             if allowUncertified then hard.minimalData
-            else hard.minimalData && hard.cleanStack && hard.fullWrapper && hard.activePinAligned
+            else hard.minimalData && hard.cleanStack && hard.fullWrapper && hard.activePinAligned &&
+                 hard.hardeningTarget != "canonical-ctor-example" && !hard.methodTheorems.isEmpty
           let hardErr? : Option String :=
             if !hard.minimalData then
               some "compiled script failed BIP-62 MINIMALDATA verification"
+            else if !allowUncertified && hard.hardeningTarget == "canonical-ctor-example" then
+              some "example-only canonical-ctor hardening cannot certify strict verification"
             else if !allowUncertified && !hard.cleanStack then
-              some "compiled script failed BIP-62 CLEANSTACK verification"
+              some (if hard.templateCertified then
+                "parametric template lacks proved final-execution CLEANSTACK theorem (supply concrete constructor args via --verify-deployed to certify the exact bound program)"
+              else "compiled script failed BIP-62 CLEANSTACK verification")
             else if !allowUncertified && !hard.fullWrapper then
-              some "compiled script failed full-wrapper compileHexSafe gate"
+              some (if hard.templateCertified then
+                "parametric template lacks proved full-wrapper compileHexSafe theorem (supply concrete constructor args via --verify-deployed to certify the exact bound program)"
+              else "compiled script failed full-wrapper compileHexSafe gate")
             else if !allowUncertified && !hard.activePinAligned then
               some "compiled script failed active R-095 codePart pin-alignment check"
+            else if !allowUncertified && hard.methodTheorems.isEmpty then
+              some "missing per-method theorem evidence"
             else none
           match expectedHex? with
           | none =>
@@ -1171,61 +1192,53 @@ private def parseStateFieldsMetaOpt (j : Lean.Json) :
         }]
       return some fields
 
-/-- Wave 94 (F1 + F2): Validate that a single encoded constructor push `enc` is a minimal
-single-instruction push matching the declared `ANFType` (including exact fixed byte widths for
-`Addr`/`Ripemd160` = 20B, `Sha256` = 32B, `PubKey` = 33B, `Point`/`P256Point` = 64B, `P384Point` = 96B). -/
-private def validateEncodedCtorArgForType (enc : ByteArray) (ty : ANFType) (slotIdx : Nat) :
-    Except String Unit := do
+/-- Wave 109 (Audit F6): Decode a single encoded constructor push `enc` into a typed `PushVal`
+and verify BOTH `ParametricCtorComplete.readonlyCtorArgValidB ty pv = true` (which implies ALL 5
+conjuncts of `ReadonlyCtorArgsValid` by kernel-proved `readonlyCtorArgValidB_sound`, rejecting
+empty/1-byte `SigHashPreimage`, unexpanded `.array _`, >255B payloads, wrong fixed widths, and
+non-minimal encodings!) AND exact re-encoding `Script.Emit.encodePushVal pv == enc`! -/
+private def decodeAndValidateCtorArgForType (enc : ByteArray) (ty : ANFType) (slotIdx : Nat) :
+    Except String PushVal := do
   if !CompSim.LargeScriptCheckers.checkMinimalDataBytesTR enc then
     throw s!"encodedConstructorArgs[{slotIdx}] failed BIP-62 MINIMALDATA encoding check"
-  match Script.Parse.parsePushVal? enc.toList with
-  | some (.ok (pv, [])) =>
-      let payload? : Option ByteArray :=
-        match pv with
-        | .bytes bs => some bs
-        | .bigint 0 => some ByteArray.empty
-        | .bigint (-1) => some (ByteArray.mk #[0x81])
+  let parsedPv ← match Script.Parse.parsePushVal? enc.toList with
+    | some (.ok (pv, [])) => pure pv
+    | _ => throw s!"encodedConstructorArgs[{slotIdx}] is not a single Bitcoin Script push instruction"
+  let typedPv : PushVal ←
+    match ty with
+    | .bigint =>
+        match parsedPv with
+        | .bigint i => pure (.bigint i)
+        | .bytes bs =>
+            if Script.Emit.encodeScriptNumber (Stack.decodeMinimalLE bs) == bs then
+              pure (.bigint (Stack.decodeMinimalLE bs))
+            else throw s!"encodedConstructorArgs[{slotIdx}] is not a minimal Script integer for bigint"
+        | .bool _ => throw s!"encodedConstructorArgs[{slotIdx}] cannot be bool for bigint"
+    | .bool =>
+        if enc == ByteArray.mk #[0x00] then pure (.bool false)
+        else if enc == ByteArray.mk #[0x51] then pure (.bool true)
+        else throw s!"encodedConstructorArgs[{slotIdx}] must be OP_0 (00) or OP_1 (51) for bool"
+    | .byteString =>
+        match parsedPv with
+        | .bytes bs => pure (.bytes bs)
+        | .bigint 0 => pure (.bytes ByteArray.empty)
+        | .bigint (-1) => pure (.bytes (ByteArray.mk #[0x81]))
         | .bigint k =>
-            if 1 ≤ k && k ≤ 16 then some (ByteArray.mk #[UInt8.ofNat k.toNat])
-            else none
-        | .bool true => some (ByteArray.mk #[0x01])
-        | .bool false => some ByteArray.empty
-      match ty with
-      | .bigint =>
-          match pv with
-          | .bigint i =>
-              if i == -1 || (0 ≤ i && i ≤ 16) ||
-                 (1 ≤ (Script.Emit.encodeScriptNumber i).size && (Script.Emit.encodeScriptNumber i).size ≤ 255) then
-                pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] bigint exceeds 255B ParametricCtor domain"
-          | .bytes bs =>
-              if bs.size ≤ 255 && Script.Emit.encodeScriptNumber (Stack.decodeMinimalLE bs) == bs then pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] is not a minimal ≤255B Script integer for bigint"
-          | .bool _ => throw s!"encodedConstructorArgs[{slotIdx}] cannot be bool for bigint"
-      | .bool =>
-          if enc == ByteArray.mk #[0x00] || enc == ByteArray.mk #[0x51] then pure ()
-          else throw s!"encodedConstructorArgs[{slotIdx}] must be OP_0 (00) or OP_1 (51) for bool"
-      | .addr | .ripemd160 | .sha256 | .pubKey | .point | .p256Point | .p384Point =>
-          let wantW := (Pipeline.fixedWidthBytes? ty).getD 0
-          match payload? with
-          | some bs =>
-              if bs.size == wantW then pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] byte width mismatch for {repr ty}: got {bs.size}B, expected {wantW}B"
-          | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid byte push for {repr ty}"
-      | .sig | .rabinPubKey | .rabinSig =>
-          match payload? with
-          | some bs =>
-              if 2 ≤ bs.size && bs.size ≤ 255 then pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] byte length {bs.size}B out of [2, 255] ParametricCtor domain for {repr ty}"
-          | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid byte push for {repr ty}"
-      | .byteString | .sigHashPreimage =>
-          match payload? with
-          | some bs =>
-              if bs.size ≤ 255 then pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] byte length {bs.size}B exceeds 255B ParametricCtor domain for {repr ty}"
-          | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid push for {repr ty}"
-      | .array _ => pure ()
-  | _ => throw s!"encodedConstructorArgs[{slotIdx}] is not a single Bitcoin Script push instruction"
+            if 1 ≤ k && k ≤ 16 then pure (.bytes (ByteArray.mk #[UInt8.ofNat k.toNat]))
+            else throw s!"encodedConstructorArgs[{slotIdx}] invalid small-int push for ByteString"
+        | .bool _ => throw s!"encodedConstructorArgs[{slotIdx}] invalid bool push for ByteString"
+    | .addr | .ripemd160 | .sha256 | .pubKey | .point | .p256Point | .p384Point
+      | .sig | .rabinPubKey | .rabinSig | .sigHashPreimage =>
+        match parsedPv with
+        | .bytes bs => pure (.bytes bs)
+        | _ => throw s!"encodedConstructorArgs[{slotIdx}] must be a canonical byte push for {repr ty} (OP_0/OP_1..16/OP_1NEGATE disallowed by ReadonlyCtorArgsValid)"
+    | .array _ =>
+        throw s!"encodedConstructorArgs[{slotIdx}] unexpanded array constructor property is not supported"
+  if !CompSim.ParametricCtorComplete.readonlyCtorArgValidB ty typedPv then
+    throw s!"encodedConstructorArgs[{slotIdx}] failed kernel-proved readonlyCtorArgValidB for {repr ty}"
+  if Script.Emit.encodePushVal typedPv != enc then
+    throw s!"encodedConstructorArgs[{slotIdx}] exact re-encoding mismatch (encodePushVal != input bytes)"
+  return typedPv
 
 /-- Wave 94 (F1): Match declared ANF property type against SDK `stateFields[].type`. -/
 private def anfTypeMatchesSdkStateType (ty : ANFType) (sdkTy : String) : Bool :=
@@ -1318,7 +1331,7 @@ private def validateDeployedMetadataAgainstIr
     (lenSlots : List CompSim.DeployedLockingScriptCapstone.SdkCodePartLenSlot)
     (encArgs : Array ByteArray)
     (stateFieldsMeta? : Option (List CompSim.DeployedLockingScriptCapstone.SdkStateField))
-    (state? : Option ByteArray) : Except String (List (Nat × Nat)) := do
+    (state? : Option ByteArray) : Except String (List (Nat × Nat) × Array (Option PushVal)) := do
   -- 1. Derive exact expected slot maps AND verify `slotsRes.bytes == tplBytes` (Audit F1).
   let slotsRes ← match compileHexSafeWithSlots pEff with
     | .ok r => pure r
@@ -1342,21 +1355,24 @@ private def validateDeployedMetadataAgainstIr
   let gotLen := sortNat (lenSlots.map (·.byteOffset))
   if expLen != gotLen then
     throw s!"codePartLenSlots mismatch vs compiled IR (expected {repr expLen}, got {repr gotLen})"
-  -- 2. Validate EVERY referenced slot AND any supplied unused readonly constructor arg against
-  -- exact declared `ANFType` + ParametricCtor ≤255B domain (Audit F6).
+  -- 2. Decode & validate EVERY referenced slot AND any supplied unused readonly constructor arg
+  -- via `decodeAndValidateCtorArgForType` (implying `ReadonlyCtorArgsValid` + exact re-encoding, F6).
   let unbound := CompSim.ParametricCtor.unboundCtorProps pEff.properties
+  let mut typedArgs : Array (Option PushVal) := Array.replicate unbound.length none
   for s in slotsRes.constructorSlots do
     match unbound[s.paramIndex]? with
     | none => throw s!"IR constructorSlot paramIndex {s.paramIndex} out of bounds of unboundCtorProps ({unbound.length})"
     | some pr =>
         if s.paramIndex ≥ encArgs.size then
           throw s!"missing encodedConstructorArgs[{s.paramIndex}] for '{pr.name}'"
-        validateEncodedCtorArgForType (encArgs[s.paramIndex]!) pr.type s.paramIndex
+        let pv ← decodeAndValidateCtorArgForType (encArgs[s.paramIndex]!) pr.type s.paramIndex
+        typedArgs := typedArgs.set! s.paramIndex (some pv)
   for idx in List.range unbound.length do
     if idx < encArgs.size then
       if let some pr := unbound[idx]? then
         if pr.readonly then
-          validateEncodedCtorArgForType (encArgs[idx]!) pr.type idx
+          let pv ← decodeAndValidateCtorArgForType (encArgs[idx]!) pr.type idx
+          typedArgs := typedArgs.set! idx (some pv)
   -- 3. Derive and validate mutable state schema from `pEff.properties`.
   let mutProps := pEff.properties.filter fun pr => !pr.readonly
   if mutProps.isEmpty then
@@ -1385,7 +1401,7 @@ private def validateDeployedMetadataAgainstIr
             if !anfTypeMatchesSdkStateType pr.type fty then
               throw s!"stateFields type mismatch for '{pr.name}': IR declares {repr pr.type}, spec supplied '{fty}'"
         validateRawStateBytesForProps mutProps stateBs
-  return slotsRes.bakedCodePartLenPins
+  return (slotsRes.bakedCodePartLenPins, typedArgs)
 
 /-- Translation-validate a concrete deployed locking script specification JSON against Lean's
 verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ template IR certification).
@@ -1452,17 +1468,17 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
         pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?)) with
       | .error e => fail nm e
       | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?) =>
-          let (tplCert?, tplThm?, tplErr?, metaErr?, pEffOpt?, bakedPins) :
-              Option Bool × Option String × Option String × Option String × Option ANFProgram × List (Nat × Nat) :=
+          let (tplCert?, tplThm?, tplErr?, metaErr?, pEffOpt?, bakedPins, typedCtorArgs) :
+              Option Bool × Option String × Option String × Option String × Option ANFProgram × List (Nat × Nat) × Array (Option PushVal) :=
             match getOptJsonField j "ir" with
-            | none => (none, none, none, none, none, [])
+            | none => (none, none, none, none, none, [], #[])
             | some irJ =>
                 let irStr := Lean.Json.compress irJ
                 let vr := verifyOne nm fold allowUncertified irStr (some tplHex) requireDirect ecOpt
                 let strictHardOk := match vr.hardening with
                   | some h =>
-                      -- Wave 107 (Audit F1): Reject example-only (`canonical-ctor-example`) hardening
-                      -- and missing per-method evidence in strict deployment certification!
+                      -- Wave 107 + Wave 109 (Audit F1): Reject example-only (`canonical-ctor-example`),
+                      -- missing per-method evidence, and any template missing proved `fullWrapper` or `cleanStack`!
                       h.minimalData && h.cleanStack && h.fullWrapper && h.activePinAligned &&
                       h.hardeningTarget != "canonical-ctor-example" && !h.methodTheorems.isEmpty
                   | none => false
@@ -1476,17 +1492,17 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                     some "template IR failed strict zero-axiom certification or hardening"
                   else
                     some s!"template IR verification failed: {vr.error.getD "unknown"}"
-                let (mErr?, pOpt, bPins) :=
+                let (mErr?, pOpt, bPins, tArgs) :=
                   match ANFProgram.fromString irStr with
-                  | .error perr => (some s!"IR parse failed during slot/state schema check: {perr}", none, [])
+                  | .error perr => (some s!"IR parse failed during slot/state schema check: {perr}", none, [], #[])
                   | .ok p =>
                       let pFold := if fold then foldConstantsAndPrune p else p
                       let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
                       let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
                       match validateDeployedMetadataAgainstIr pEff tplBytes ctorSlots csSlots lenSlots encArgs stateFieldsMeta? state? with
-                      | .ok bp => (none, some pEff, bp)
-                      | .error me => (some me, some pEff, [])
-                (some isCert, tName?, tErr?, mErr?, pOpt, bPins)
+                      | .ok (bp, ta) => (none, some pEff, bp, ta)
+                      | .error me => (some me, some pEff, [], #[])
+                (some isCert, tName?, tErr?, mErr?, pOpt, bPins, tArgs)
           if let some me := metaErr? then
             fail nm me
           else
@@ -1524,9 +1540,53 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                       if mr.requiredOk then s!"{mr.methodName}:OK(sigOps={mr.sigOpCount},structural-only)"
                       else s!"{mr.methodName}:FAIL({mr.error.getD "unknown"})"
                     (some sOk, some (String.intercalate ", " parts))
+              -- Wave 109 (Audit F1): When `ir` AND concrete readonly constructor args are provided,
+              -- bind `pBound := ParametricCtor.bindReadonlyCtorProgram pEff ctorFn` and attempt
+              -- DIRECT `CompileHexSafeComplete` certification on `pBound` against the exact deployed
+              -- `codeBs` bytes! This gives a real direct theorem on the bound deployed program & bytes
+              -- (even for stateful/dispatch templates whose unbound template lacks `fullWrapper`).
+              let boundCert? : Option String :=
+                if allowUncertified || ins?.isSome then none
+                else match pEffOpt? with
+                  | none => none
+                  | some pEff =>
+                      let ub := CompSim.ParametricCtor.unboundCtorProps pEff.properties
+                      let allRoBound := (List.range ub.length).all fun idx =>
+                        match ub[idx]? with
+                        | some pr => !pr.readonly || (typedCtorArgs.getD idx none).isSome
+                        | none => true
+                      if !allRoBound then none
+                      else
+                        let ctorFn (idx : Nat) : PushVal := (typedCtorArgs.getD idx none).getD (.bigint 0)
+                        let pBound := CompSim.ParametricCtor.bindReadonlyCtorProgram pEff ctorFn
+                        let rBound := verifyParsed nm false false pBound (some (ANF.toHex codeBs)) true false
+                        let boundHardOk := match rBound.hardening with
+                          | some h =>
+                              h.minimalData && h.cleanStack && h.fullWrapper && h.activePinAligned &&
+                              h.hardeningTarget == "program" && !h.methodTheorems.isEmpty
+                          | none => false
+                        if rBound.ok && rBound.certified && boundHardOk && rBound.byteMatch == some true then
+                          rBound.cert.map (·.theoremName)
+                        else none
               let (scope, ok, thm?, err?) : String × Bool × Option String × Option String :=
-                match tplCert? with
-                | some true =>
+                match boundCert?, tplCert? with
+                | some boundThm, _ =>
+                    if asmMatch && staticBsvAligned != some false then
+                      ("bound-program-and-assembly", true, some s!"{boundThm} + {splitThm}", none)
+                    else
+                      let msg :=
+                        if !depMatch then
+                          let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
+                          s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
+                        else if !bakedPinsOk then
+                          s!"baked _codePart length pin mismatch vs final codePart {codePartBs.size}B"
+                        else if !codeClean then "code prefix contains top-level OP_RETURN or unbalanced IF"
+                        else if !insClean then "inscription exceeds 2^32 byte limit"
+                        else if !depMin then "spliced code script failed BIP-62 MINIMALDATA check"
+                        else if !splitExact then "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
+                        else s!"path-sensitive static BSV consensus check failed: {staticBsvDetail.getD "unknown"}"
+                      ("failed", false, none, some msg)
+                | none, some true =>
                     if asmMatch && staticBsvAligned != some false then
                       let combinedThm := match tplThm? with
                         | some t => s!"{t} + {splitThm}"
@@ -1549,9 +1609,9 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                         else if !splitExact then "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
                         else s!"path-sensitive static BSV consensus check failed: {staticBsvDetail.getD "unknown"}"
                       ("failed", false, none, some msg)
-                | some false =>
+                | none, some false =>
                     ("failed", false, none, tplErr?)
-                | none =>
+                | none, none =>
                     if !asmMatch then
                       let msg :=
                         if !depMatch then
@@ -2065,8 +2125,18 @@ private def runVerifyDeployedIrSelfChecks : IO (Array String) := do
     "\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":9}]" ++
     ",\"encodedConstructorArgs\":[\"01aa\"]}"
   let rPkValid := verifyDeployedJson packValid false false false false false
-  if !rPkValid.ok || rPkValid.templateVerified != some true then
-    errs := errs.push s!"[verify-deployed-f1] pack-unpack valid control rejected: {rPkValid.error.getD "unknown"}"
+  if !rPkValid.ok || rPkValid.verificationScope != "bound-program-and-assembly" then
+    errs := errs.push s!"[verify-deployed-f1] pack-unpack valid control expected ok=true & bound-program-and-assembly, got ok={rPkValid.ok} scope={rPkValid.verificationScope}: {rPkValid.error.getD "unknown"}"
+  -- 3c. Wave 109 (Audit F6): empty SigHashPreimage (`00`) MUST be rejected by `decodeAndValidateCtorArgForType`
+  let preEmptyTest := decodeAndValidateCtorArgForType (ByteArray.mk #[0x00]) .sigHashPreimage 0
+  if preEmptyTest.isOk then
+    errs := errs.push "[verify-deployed-f6] empty SigHashPreimage (00) was unexpectedly accepted"
+  let pre1bTest := decodeAndValidateCtorArgForType (ByteArray.mk #[0x51]) .sigHashPreimage 0
+  if pre1bTest.isOk then
+    errs := errs.push "[verify-deployed-f6] 1-byte OP_1 SigHashPreimage (51) was unexpectedly accepted"
+  let arrTest := decodeAndValidateCtorArgForType (ByteArray.mk #[0x51]) (.array .bigint) 0
+  if arrTest.isOk then
+    errs := errs.push "[verify-deployed-f6] unexpanded array constructor arg was unexpectedly accepted"
   -- 3b. pack-unpack omitted slot attack
   let packOmit :=
     "{\"name\":\"f1-pack-omit-slot\",\"ir\":" ++ packIr ++
@@ -2203,9 +2273,15 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
       return out
   | .ok p =>
       -- Fold-OFF: live compile + byte-exact comparison + zero-axiom certification +
-      -- CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned on ALL 102 in-scope fixtures!
+      -- HONEST CLEANSTACK / MINIMALDATA / fullWrapper / activePinAligned reporting (Wave 109 F1)!
       let rOff := verifyParsed name false false p (some hexStr)
-      if rOff.ok then
+      let isParamTplOff :=
+        rOff.certified &&
+        (rOff.cert.map (·.deploymentMode == "parametric-ctor")).getD false &&
+        (rOff.hardening.map (·.templateCertified)).getD false
+      let offPassed := rOff.ok || (isParamTplOff && rOff.byteMatch == some true &&
+        (rOff.hardening.map fun h => h.minimalData && h.activePinAligned).getD false)
+      if offPassed then
         out := { out with
           offOk := true,
           offDirect := (rOff.cert.map (·.deploymentMode == "direct")).getD false,
@@ -2216,24 +2292,32 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
           out := { out with failures := out.failures.push s!"[fold-off] {name}: missing live byte-exact match" }
         if let some h := rOff.hardening then
           if h.cleanStack then out := { out with offCleanStack := true }
-          else out := { out with failures := out.failures.push s!"[fold-off] {name}: CLEANSTACK check failed" }
+          else if !isParamTplOff then
+            out := { out with failures := out.failures.push s!"[fold-off] {name}: CLEANSTACK check failed on direct program" }
           if h.minimalData then out := { out with offMinimalData := true }
           if h.fullWrapper then out := { out with offFullWrapper := true }
           if h.hardeningTarget == "parametric-ctor-template" then out := { out with offParamHard := true }
           if h.hardeningTarget == "canonical-ctor-example" then out := { out with offCanonHard := true }
           if h.activePinAligned then out := { out with offPinAligned := true }
           else out := { out with failures := out.failures.push s!"[fold-off] {name}: activePinAligned check failed" }
+          -- Wave 109 (Audit F1) honesty ratchet: for parametric templates, verify `fullWrapper`
+          -- and `cleanStack` match `pk.coversCompileHexWrappers` / `pk.hasCleanStack` EXACTLY!
+          if isParamTplOff then
+            match CompSim.ParametricCtorComplete.checkParametricStrictVerifyKind p with
+            | some pk =>
+                if h.fullWrapper != pk.coversCompileHexWrappers then
+                  out := { out with failures := out.failures.push s!"[fold-off] {name}: F1 honesty violation fullWrapper={h.fullWrapper} != coversCompileHexWrappers={pk.coversCompileHexWrappers}" }
+                if h.cleanStack != pk.hasCleanStack then
+                  out := { out with failures := out.failures.push s!"[fold-off] {name}: F1 honesty violation cleanStack={h.cleanStack} != hasCleanStack={pk.hasCleanStack}" }
+            | none => pure ()
       else
         out := { out with failures := out.failures.push s!"[fold-off] {name}: {rOff.error.getD "unknown"}" }
       -- Fold-ON (Wave 73A 2x speedup): always check `checkFoldPruneSafeB p` AND Fold-ON
-      -- `matchDirectTheorem true pTarget false`; when `foldConstantsAndPrune p` is structurally
-      -- identical to `p` (98/102 fixtures, including all 17 multi-MB crypto anchors!), reuse the
-      -- already-verified Fold-OFF compiled bytes, `compileSafe pDep`, & hardening instead of
-      -- redundantly recompiling identical ANF twice! Fixtures changed by fold compile in full.
+      -- theorem gate; when `foldConstantsAndPrune p` is unchanged, reuse compiled bytes & hardening.
       let pFold := foldConstantsAndPrune p
       let foldUnchanged := anfProgramFoldUnchanged p pFold
       let rOn : VerifyResult :=
-        if rOff.ok && foldUnchanged then
+        if offPassed && foldUnchanged then
           if !(checkFoldPruneSafeB p) then
             { name, ok := false, byteMatch := none, certified := false,
               cert := none, hardening := none, compiledBytes := 0,
@@ -2245,32 +2329,39 @@ private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOu
                   match matchParametricCtorTheorem true p false with
                   | some thmOn =>
                       let cOn : CertInfo := { theoremName := thmOn, deploymentMode := "parametric-ctor", foldMode := "fold-on" }
-                      { name, ok := true, byteMatch := none, certified := true,
+                      { name, ok := rOff.ok, byteMatch := none, certified := true,
                         cert := some cOn, hardening := some hOff, profile := rOff.profile,
-                        compiledBytes := rOff.compiledBytes, error := none }
+                        compiledBytes := rOff.compiledBytes, error := rOff.error }
                   | none => verifyParsed name true false p none
                 else
                   let pTarget := if cOff.deploymentMode == "canonical-ctor" then CompSim.bindCanonicalCtorProps p else p
                   match matchDirectTheorem true pTarget false with
                   | some thmOn =>
                       let cOn : CertInfo := { theoremName := thmOn, deploymentMode := cOff.deploymentMode, foldMode := "fold-on" }
-                      { name, ok := true, byteMatch := none, certified := true,
+                      { name, ok := rOff.ok, byteMatch := none, certified := true,
                         cert := some cOn, hardening := some hOff, profile := rOff.profile,
-                        compiledBytes := rOff.compiledBytes, error := none }
+                        compiledBytes := rOff.compiledBytes, error := rOff.error }
                   | none => verifyParsed name true false p none
             | _, _ => verifyParsed name true false p none
         else
           verifyParsed name true false p none
-      if rOff.ok && foldUnchanged && rOn.ok then
+      let isParamTplOn :=
+        rOn.certified &&
+        (rOn.cert.map (·.deploymentMode == "parametric-ctor")).getD false &&
+        (rOn.hardening.map (·.templateCertified)).getD false
+      let onPassed := rOn.ok || (isParamTplOn &&
+        (rOn.hardening.map fun h => h.minimalData && h.activePinAligned).getD false)
+      if offPassed && foldUnchanged && onPassed then
         out := { out with foldReused := true }
-      if rOn.ok then
+      if onPassed then
         out := { out with
           onOk := true,
           onDirect := (rOn.cert.map (·.deploymentMode == "direct")).getD false,
           onParametric := (rOn.cert.map (·.deploymentMode == "parametric-ctor")).getD false }
         if let some h := rOn.hardening then
           if h.cleanStack then out := { out with onCleanStack := true }
-          else out := { out with failures := out.failures.push s!"[fold-on] {name}: CLEANSTACK check failed" }
+          else if !isParamTplOn then
+            out := { out with failures := out.failures.push s!"[fold-on] {name}: CLEANSTACK check failed on direct program" }
           if h.minimalData then out := { out with onMinimalData := true }
           if h.fullWrapper then out := { out with onFullWrapper := true }
           if h.activePinAligned then out := { out with onPinAligned := true }
