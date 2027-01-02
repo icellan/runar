@@ -7,6 +7,7 @@
 pub mod artifact;
 pub mod codegen;
 pub mod frontend;
+pub mod invariant_state;
 pub mod ir;
 pub mod refusal;
 pub mod script_code_params;

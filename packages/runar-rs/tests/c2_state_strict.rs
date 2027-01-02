@@ -39,6 +39,7 @@ fn f(name: &str, t: &str, index: usize) -> StateField {
         ctor_param_index: None,
         initial_value: None,
         fixed_array: None,
+        invariant: false,
     }
 }
 
@@ -166,6 +167,7 @@ fn truncated_fixed_array_element() {
             element_type: "bigint".into(),
             length: 3,
         }),
+        invariant: false,
     }];
     let full = serialize_state(
         &fields,

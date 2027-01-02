@@ -61,6 +61,7 @@ fn c9_state_bytestring_minimaldata_roundtrip() {
         ctor_param_index: Some(0),
         initial_value: None,
         fixed_array: None,
+        invariant: false,
     }];
 
     let mut failures: Vec<String> = Vec::new();

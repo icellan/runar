@@ -111,6 +111,19 @@ export interface StateField {
    */
   ctorParamIndex?: number;
   /**
+   * #244: `true` when no public method can change this field: every
+   * continuation the contract builds carries the value over. For a FixedArray
+   * this holds for every element. Absent, never `false`, when a method may
+   * change the field, when the compiler cannot prove that none does, or when
+   * the artifact is older than this flag.
+   *
+   * The flag covers the contract's own continuations only. It says nothing
+   * about outputs built from caller-supplied bytes (`addRawOutput`,
+   * `addDataOutput`), nor about a contract that someone deploys after a method
+   * that ends this one. Such an output can hold the same code with another value.
+   */
+  invariant?: true;
+  /**
    * For state fields representing an expanded FixedArray<T, N>:
    * - `type` is the user-facing type string (e.g. `FixedArray<bigint, 9>`)
    * - `fixedArray.elementType` is the element primitive type (e.g. `bigint`)

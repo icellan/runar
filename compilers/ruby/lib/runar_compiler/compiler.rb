@@ -14,6 +14,7 @@ require_relative "ir/method_call_targets"
 require_relative "frontend/sighash_directive"
 require_relative "frontend/binding_variant_directive"
 require_relative "frontend/embed_always_dce"
+require_relative "invariant_state"
 require_relative "script_code_params"
 
 module RunarCompiler
@@ -61,9 +62,11 @@ module RunarCompiler
   # position. +ctor_param_index+ (F-0182) is the position in
   # abi.constructor.params of the argument that seeds the field at deploy (its
   # position among the deploy-time properties, those with no initial value);
-  # set exactly when +initial_value+ is nil.
-  StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index, keyword_init: true) do
-    def initialize(name: "", type: "", index: 0, initial_value: nil, fixed_array: nil, ctor_param_index: nil)
+  # set exactly when +initial_value+ is nil. +invariant+ (#244): no public
+  # method can change the field (see InvariantState); false is written as an
+  # absent key: not proven.
+  StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index, :invariant, keyword_init: true) do
+    def initialize(name: "", type: "", index: 0, initial_value: nil, fixed_array: nil, ctor_param_index: nil, invariant: false)
       super
     end
   end
@@ -1300,6 +1303,7 @@ module RunarCompiler
       state_entries << entry
     end
     regrouped_state = _regroup_synthetic_runs(state_entries)
+    changing = InvariantState.changing_props(program)
     state_fields = regrouped_state.map do |e|
       sf = StateField.new(name: e[:name], type: e[:type], index: e[:index] || 0)
       if e[:initial_value].nil?
@@ -1314,6 +1318,8 @@ module RunarCompiler
           synthetic_names: e[:fixed_array][:synthetic_names]
         }
       end
+      leaves = sf.fixed_array ? sf.fixed_array[:synthetic_names] : [sf.name]
+      sf.invariant = leaves.none? { |n| changing.include?(n) }
       sf
     end
 
@@ -1521,6 +1527,7 @@ module RunarCompiler
             "syntheticNames" => sf.fixed_array[:synthetic_names],
           }
         end
+        sfd["invariant"] = true if sf.invariant
         sfd
       end
     end

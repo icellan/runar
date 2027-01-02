@@ -29,6 +29,7 @@ fn byte_string_field() -> Vec<StateField> {
         ctor_param_index: Some(0),
         initial_value: None,
         fixed_array: None,
+        invariant: false,
     }]
 }
 

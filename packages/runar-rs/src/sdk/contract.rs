@@ -5093,6 +5093,7 @@ mod tests {
             ctor_param_index: None,
             initial_value: Some(serde_json::json!(0)),
             fixed_array: None,
+            invariant: false,
         }]);
         artifact.anf = Some(anf_interpreter::ANFProgram {
             contract_name: "Test".to_string(),
@@ -5499,8 +5500,8 @@ mod tests {
     #[test]
     fn from_txid_stateful_extracts_state() {
         let state_fields = vec![
-            StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None },
-            StateField { name: "active".to_string(), field_type: "bool".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None },
+            StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None, invariant: false },
+            StateField { name: "active".to_string(), field_type: "bool".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None, invariant: false },
         ];
 
         let code_hex = "76a988ac";
@@ -5620,7 +5621,7 @@ mod tests {
             },
             script: "51".to_string(),
             asm: None,
-            state_fields: Some(vec![StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None }]),
+            state_fields: Some(vec![StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None, invariant: false }]),
             constructor_slots: None,
             code_sep_index_slots: None,
             code_part_len_slots: None,
@@ -5668,9 +5669,9 @@ mod tests {
             script: "51".to_string(),
             asm: None,
             state_fields: Some(vec![
-                StateField { name: "genesisOutpoint".to_string(), field_type: "ByteString".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None },
-                StateField { name: "rollingHash".to_string(), field_type: "ByteString".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None },
-                StateField { name: "metadata".to_string(), field_type: "ByteString".to_string(), index: 2, ctor_param_index: Some(2), initial_value: None, fixed_array: None },
+                StateField { name: "genesisOutpoint".to_string(), field_type: "ByteString".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None, invariant: false },
+                StateField { name: "rollingHash".to_string(), field_type: "ByteString".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None, invariant: false },
+                StateField { name: "metadata".to_string(), field_type: "ByteString".to_string(), index: 2, ctor_param_index: Some(2), initial_value: None, fixed_array: None, invariant: false },
             ]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -5909,6 +5910,7 @@ mod tests {
                 index: 0,
                 ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("0n".to_string())), fixed_array: None ,
+                invariant: false,
             }]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -5945,6 +5947,7 @@ mod tests {
                 index: 0,
                 ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("1000n".to_string())), fixed_array: None ,
+                invariant: false,
             }]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -5981,6 +5984,7 @@ mod tests {
                 index: 0,
                 ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("-42n".to_string())), fixed_array: None ,
+                invariant: false,
             }]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -6017,6 +6021,7 @@ mod tests {
                 index: 0,
                 ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("0n".to_string())), fixed_array: None ,
+                invariant: false,
             }]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -6078,6 +6083,7 @@ mod tests {
                 name: "count".to_string(), field_type: "bigint".to_string(), index: 0,
                 ctor_param_index: Some(0),
                 initial_value: None, fixed_array: None,
+                invariant: false,
             }]),
             constructor_slots: None,
             code_sep_index_slots: None,

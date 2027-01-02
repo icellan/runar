@@ -42,6 +42,7 @@ fn field(name: &str, field_type: &str, index: usize) -> StateField {
         ctor_param_index: None,
         initial_value: None,
         fixed_array: None,
+        invariant: false,
     }
 }
 

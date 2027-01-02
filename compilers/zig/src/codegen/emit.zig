@@ -14,6 +14,7 @@ const ir_json = @import("../ir/json.zig");
 const opcodes = @import("opcodes.zig");
 const stack_lower = @import("../passes/stack_lower.zig");
 const script_code_params = @import("script_code_params.zig");
+const invariant_state = @import("invariant_state.zig");
 const sighash_directive = @import("../frontend/sighash_directive.zig");
 const stateful_scaffold = @import("../ir/stateful_scaffold.zig");
 const Opcode = opcodes.Opcode;
@@ -986,6 +987,9 @@ pub fn emitArtifactStamped(
         const regrouped = try regroupStateFields(allocator, anf_program.properties);
         defer freeRegroupedEntries(allocator, regrouped);
         if (regrouped.len > 0) {
+            var inv_arena = std.heap.ArenaAllocator.init(allocator);
+            defer inv_arena.deinit();
+            const changing = try invariant_state.changingStateProps(inv_arena.allocator(), anf_program);
             try w.writeAll(",\"stateFields\":[");
             for (regrouped, 0..) |entry, i| {
                 if (i > 0) try w.writeByte(',');
@@ -1015,6 +1019,12 @@ pub fn emitArtifactStamped(
                     }
                     try w.writeAll("]}");
                 }
+                // #244: no public method can change this field. Absent: not proven.
+                const own_name = [_][]const u8{entry.name};
+                const leaves: []const []const u8 = if (entry.fixed_array) |fa| fa.synthetic_names else &own_name;
+                for (leaves) |n| {
+                    if (changing.contains(n)) break;
+                } else try w.writeAll(",\"invariant\":true");
                 try w.writeByte('}');
             }
             try w.writeAll("]");
@@ -2191,7 +2201,7 @@ test "emitArtifact — stateful contract with state fields" {
     defer allocator.free(json);
 
     // Stateful: only non-readonly properties are state fields
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0,\"ctorParamIndex\":0}]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0,\"ctorParamIndex\":0,\"invariant\":true}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"contractName\":\"Counter\"") != null);
     // F-0209: constructor params come from the properties; this fixture's
     // constructor method omits `owner`, which has no initial value.
@@ -2228,7 +2238,7 @@ test "emitArtifact — state field index is the property's position, as in TS" {
     const json = try emitArtifact(allocator, stack_program, anf_program);
     defer allocator.free(json);
 
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"balance\",\"type\":\"bigint\",\"index\":1,\"ctorParamIndex\":1}]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"balance\",\"type\":\"bigint\",\"index\":1,\"ctorParamIndex\":1,\"invariant\":true}]") != null);
 }
 
 test "emitArtifact — a state field carries its property's initialValue, as in TS" {
@@ -2260,9 +2270,9 @@ test "emitArtifact — a state field carries its property's initialValue, as in 
     const json = try emitArtifact(allocator, stack_program, anf_program);
     defer allocator.free(json);
 
-    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerX\",\"type\":\"PubKey\",\"index\":0,\"ctorParamIndex\":0}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerO\",\"type\":\"PubKey\",\"index\":1,\"initialValue\":\"02" ++ "00" ** 32 ++ "\"}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"turn\",\"type\":\"bigint\",\"index\":2,\"initialValue\":0}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerX\",\"type\":\"PubKey\",\"index\":0,\"ctorParamIndex\":0,\"invariant\":true}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerO\",\"type\":\"PubKey\",\"index\":1,\"initialValue\":\"02" ++ "00" ** 32 ++ "\",\"invariant\":true}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"turn\",\"type\":\"bigint\",\"index\":2,\"initialValue\":0,\"invariant\":true}") != null);
 }
 
 test "writeJsonString — escaping" {

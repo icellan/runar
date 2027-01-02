@@ -132,6 +132,7 @@
         "type": "bigint",
         "index": 2,
         "ctorParamIndex": 2,
+        "invariant": true,
         "encoding": "num2bin-le8",
         "byteLength": 8,
         "byteOffset": 16,

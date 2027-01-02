@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,9 @@ type StateField struct {
 	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
 	InitialValue   interface{}    `json:"initialValue,omitempty"`
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
+	// Invariant (#244): no public method can change this field (see
+	// changingStateProps). False is written as an absent key: not proven.
+	Invariant bool `json:"invariant,omitempty"`
 }
 
 // MarshalJSON writes the initial value as ir.InitialValueToJSON does (F-0290).
@@ -541,6 +545,7 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 	if err != nil {
 		return nil, err
 	}
+	changing := changingStateProps(program)
 	var stateFields []StateField
 	for _, e := range regroupedState {
 		sf := StateField{
@@ -554,9 +559,12 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 			cpi := ctorParamIndexOf(program.Properties, e.index)
 			sf.CtorParamIndex = &cpi
 		}
+		leaves := []string{e.name}
 		if e.fixedArray != nil {
 			sf.FixedArray = e.fixedArray
+			leaves = e.fixedArray.SyntheticNames
 		}
+		sf.Invariant = !slices.ContainsFunc(leaves, func(n string) bool { return changing[n] })
 		stateFields = append(stateFields, sf)
 	}
 

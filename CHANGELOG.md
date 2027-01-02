@@ -100,6 +100,14 @@ keeps the script it was created with. This list is not complete.
   Python and Java compilers did. `"0000"` compiled to the two bytes `00 00`; in Java it is four characters. Write
   `ByteString.fromHex("0000")`.
 
+### All compilers: the artifact marks state fields that never change (#244)
+
+- New: a `stateFields` entry carries `"invariant": true` when no public method can change the field. A client can use it
+  to find the fixed terms of an instance. An absent flag means "may change or unknown". The flag covers the contract's
+  own continuations, not raw outputs; see `docs/integration-guide.md`. No script bytes change.
+- All seven SDKs expose the flag on their state field type. Rust code that builds a `StateField` literal without
+  `..Default::default()` must add `invariant`.
+
 ### All compilers: a loop in one arm of an `if` / `else` compiles (#280)
 
 - An `if` with an `else` was refused when an arm assigned an outer local only inside a `for` loop and neither arm

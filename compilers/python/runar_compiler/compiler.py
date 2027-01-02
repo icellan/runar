@@ -15,6 +15,7 @@ from typing import Any
 
 from runar_compiler.ir.types import ANFProgram, bigint_json_value, initial_value_to_json
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT as _SIGHASH_DEFAULT
+from runar_compiler.invariant_state import changing_state_props
 from runar_compiler.script_code_params import script_code_params as _script_code_params
 # F-213: every source entry point runs with recursion headroom for a
 # MAX_SOURCE_NESTING-deep program (see input_limits.COMPILE_RECURSION_LIMIT).
@@ -108,6 +109,9 @@ class StateField:
     # ``{"elementType", "length", "syntheticNames"}`` so the SDK can
     # flatten/unflatten array values on state read/write.
     fixed_array: dict | None = None
+    # #244: no public method can change this field (see invariant_state.py).
+    # False is written as an absent key: not proven.
+    invariant: bool = False
 
 
 @dataclass
@@ -1132,6 +1136,7 @@ def _assemble_artifact(
         flat.append(entry)
 
     regrouped = _regroup_synthetic_runs(flat)
+    changing = changing_state_props(program)
     state_fields: list[StateField] = []
     for e in regrouped:
         sf = StateField(
@@ -1149,6 +1154,8 @@ def _assemble_artifact(
                 "length": e["fixed_array"]["length"],
                 "syntheticNames": list(e["fixed_array"]["syntheticNames"]),
             }
+        leaves = sf.fixed_array["syntheticNames"] if sf.fixed_array else [sf.name]
+        sf.invariant = changing.isdisjoint(leaves)
         state_fields.append(sf)
 
     # F-192: parent_class is the authoritative stateful signal (see
@@ -1353,6 +1360,8 @@ def artifact_to_json(artifact: Artifact) -> str:
                     "length": sf.fixed_array["length"],
                     "syntheticNames": list(sf.fixed_array["syntheticNames"]),
                 }
+            if sf.invariant:
+                sf_dict["invariant"] = True
             state_fields_out.append(sf_dict)
         d["stateFields"] = state_fields_out
     if artifact.constructor_slots:

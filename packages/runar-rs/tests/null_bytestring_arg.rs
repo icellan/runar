@@ -56,6 +56,7 @@ fn make_artifact(byte_string_param_name: &str) -> RunarArtifact {
             ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: None,
+            invariant: false,
         }]),
         constructor_slots: None,
         code_sep_index_slots: None,

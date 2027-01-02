@@ -746,6 +746,7 @@ mod tests {
                 initial_value: None,
                 fixed_array: None,
                 ctor_param_index: Some(0),
+                invariant: false,
             }]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -808,6 +809,7 @@ mod tests {
                         "grid__3".to_string(),
                     ],
                 }),
+                invariant: false,
             }]),
             constructor_slots: Some(vec![ConstructorSlot {
                 param_index: 0,

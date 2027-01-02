@@ -948,6 +948,10 @@ pub const StateField = struct {
     /// into `fixed_array.synthetic_names.len` scalar slots. The SDK flattens
     /// array-typed state values on write and regroups them on read.
     fixed_array: ?FixedArrayInfo = null,
+    /// #244: no public method can change this field, so every continuation the
+    /// contract builds carries the value over. False means "may change, or not
+    /// known". It says nothing about raw or data outputs.
+    invariant: bool = false,
 
     pub fn deinit(self: *StateField, allocator: std.mem.Allocator) void {
         if (self.name.len > 0) allocator.free(self.name);
@@ -979,6 +983,7 @@ pub const StateField = struct {
             if (v != .integer) return error.InvalidArtifact;
             field.ctor_param_index = v.integer;
         }
+        if (obj.get("invariant")) |v| field.invariant = v == .bool and v.bool;
         if (obj.get("initialValue")) |v| {
             // F-0473 (review): a boolean field's initial value must be a JSON
             // boolean (per leaf for a FixedArray). Both `"true"` and `true`
