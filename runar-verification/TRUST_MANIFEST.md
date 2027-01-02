@@ -255,12 +255,12 @@ interface (0 compiler/codegen axioms):
 * **Script VM model (`Stack/Eval.lean` / `runBsvConsensusBytes`) vs BSV consensus** —
   no official formal BSV consensus spec exists to prove against; validated empirically via
   4-way differential testing (**196/196 v2 + 21/21 strict v1** adversarial vectors +
-  **1,600+** random programs + **37/37** compiled Rúnar spend transactions) against
+  **1,600+** random programs + **44/44** compiled Rúnar spend transactions) against
   `@bsv/sdk`, Go `go-sdk v1.2.21`, and `bsv-script-lean` (`bitcoin-sv v1.2.3`).
 * **Universal model↔real-compiler equivalence** — the Lean proofs target the
   Lean executable compiler model (`Frontend/Lower.lean`, `ANF/ConstantFold.lean`,
   `Pipeline/Defs.lean`), linked to the 7 real-tier compilers by per-fixture
-  golden parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier
+  golden parity (`tests/PipelineGolden.lean`, currently 105/106 byte-exact), 7-tier
   conformance (`conformance/runner.ts`), and on-demand translation validation
   (`runarVerify` / `verify-with-lean.sh` / `verify-control-flow-suite.sh`).
 * **`--verify-deployed` SDK-model boundary** — `runarVerify --verify-deployed`

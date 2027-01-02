@@ -65,11 +65,31 @@ function main(): void {
       maxBuffer: 64 * 1024 * 1024,
     });
     const rawLines = dumpOut.trim().split('\n').filter((l) => l.trim().length > 0);
-    if (rawLines.length < 30) {
-      console.error(`FAIL: expected at least 30 concrete spend witnesses, got ${rawLines.length}`);
+    // Wave 105 (F12): Enforce full corpus count (>= 44), unique row IDs, live Lean witness
+    // self-check, and strict mempool verdict presence (no silent fallback to consensus!).
+    if (rawLines.length < 44) {
+      console.error(`FAIL: expected at least 44 concrete spend witnesses, got ${rawLines.length}`);
       process.exit(1);
     }
     const rows: CorpusRow[] = rawLines.map((l) => JSON.parse(l));
+    const seenIds = new Set<string>();
+    for (const r of rows) {
+      if (seenIds.has(r.id)) {
+        console.error(`FAIL: duplicate concrete spend witness ID '${r.id}'`);
+        process.exit(1);
+      }
+      seenIds.add(r.id);
+    }
+    // Live Lean verdict check in the same pass (F12: do not rely solely on static `expect.valid`).
+    const leanCheckOut = execFileSync(RUNAR_VERIFY_BIN, ['--verify-concrete-witnesses', '--json'], {
+      encoding: 'utf-8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const leanCheck = JSON.parse(leanCheckOut);
+    if (!leanCheck.ok) {
+      console.error(`FAIL: live Lean --verify-concrete-witnesses failed (ok=${leanCheck.ok})`);
+      process.exit(1);
+    }
     // Rewrite `expect: {}` for `bsvs corpus` input (bsvs expects its own expect schema or empty object)
     const bsvsLines = rawLines.map((l) => {
       const obj = JSON.parse(l);
@@ -82,17 +102,17 @@ function main(): void {
         encoding: 'utf-8',
         maxBuffer: 64 * 1024 * 1024,
       });
-      const map = new Map<string, { specValid: boolean; memValid: boolean; specCode: string | null; memCode: string | null }>();
+      const map = new Map<string, { specValid: boolean; memValid: boolean | null; specCode: string | null; memCode: string | null }>();
       for (const line of out.trim().split('\n')) {
         if (!line.trim()) continue;
         const obj = JSON.parse(line);
         const spec = obj.spec;
-        const mem = obj['spec-mempool'] ?? obj.spec;
+        const mem = obj['spec-mempool'];
         map.set(obj.id, {
           specValid: spec.verdict === 'valid',
-          memValid: mem.verdict === 'valid',
+          memValid: mem ? mem.verdict === 'valid' : null,
           specCode: spec.code ?? null,
-          memCode: mem.code ?? null,
+          memCode: mem?.code ?? null,
         });
       }
       return map;
@@ -113,8 +133,12 @@ function main(): void {
         failures.push(`[${row.id}] missing bsvs result (sv=${!!sv}, teranode=${!!tera})`);
         continue;
       }
-      const svGot = row.params.consensus ? sv.specValid : sv.memValid;
-      const teraGot = row.params.consensus ? tera.specValid : tera.memValid;
+      if (!row.params.consensus && (sv.memValid === null || tera.memValid === null)) {
+        failures.push(`[${row.id}] missing required spec-mempool verdict (sv=${sv.memValid}, teranode=${tera.memValid})`);
+        continue;
+      }
+      const svGot = row.params.consensus ? sv.specValid : sv.memValid!;
+      const teraGot = row.params.consensus ? tera.specValid : tera.memValid!;
       const want = row.expect.valid;
       if (want) validCount++;
       else rejectCount++;

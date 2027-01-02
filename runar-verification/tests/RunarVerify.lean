@@ -1005,15 +1005,16 @@ private def parseStateValJson (fuel : Nat) (leafTy fieldLabel : String) (vj : Le
             elems := elems ++ [ev]
           return .array elems
       | .error _ =>
-          if leafTy == "bigint" then
+          if leafTy == "bigint" || leafTy == "int" || leafTy == "RabinSig" || leafTy == "RabinPubKey" then
             match vj.getInt? with
             | .ok i => pure (.int i)
             | .error _ => do
                 let s ← vj.getStr?
-                match s.toInt? with
+                let sTrim := if s.endsWith "n" then (s.dropEnd 1).toString else s
+                match sTrim.toInt? with
                 | some i => pure (.int i)
-                | none => throw s!"invalid bigint stateValues.{fieldLabel}: {s}"
-          else if leafTy == "boolean" then do
+                | none => throw s!"invalid numeric ({leafTy}) stateValues.{fieldLabel}: {s}"
+          else if leafTy == "boolean" || leafTy == "bool" then do
             let b ← vj.getBool?
             pure (.bool b)
           else do
@@ -1126,10 +1127,14 @@ private def validateEncodedCtorArgForType (enc : ByteArray) (ty : ANFType) (slot
       match ty with
       | .bigint =>
           match pv with
-          | .bigint _ => pure ()
+          | .bigint i =>
+              if i == -1 || (0 ≤ i && i ≤ 16) ||
+                 (1 ≤ (Script.Emit.encodeScriptNumber i).size && (Script.Emit.encodeScriptNumber i).size ≤ 255) then
+                pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] bigint exceeds 255B ParametricCtor domain"
           | .bytes bs =>
-              if Script.Emit.encodeScriptNumber (Stack.decodeMinimalLE bs) == bs then pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] is not a minimal Script integer for bigint"
+              if bs.size ≤ 255 && Script.Emit.encodeScriptNumber (Stack.decodeMinimalLE bs) == bs then pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] is not a minimal ≤255B Script integer for bigint"
           | .bool _ => throw s!"encodedConstructorArgs[{slotIdx}] cannot be bool for bigint"
       | .bool =>
           if enc == ByteArray.mk #[0x00] || enc == ByteArray.mk #[0x51] then pure ()
@@ -1144,12 +1149,14 @@ private def validateEncodedCtorArgForType (enc : ByteArray) (ty : ANFType) (slot
       | .sig | .rabinPubKey | .rabinSig =>
           match payload? with
           | some bs =>
-              if bs.size ≥ 2 then pure ()
-              else throw s!"encodedConstructorArgs[{slotIdx}] too short ({bs.size}B) for {repr ty}"
+              if 2 ≤ bs.size && bs.size ≤ 255 then pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] byte length {bs.size}B out of [2, 255] ParametricCtor domain for {repr ty}"
           | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid byte push for {repr ty}"
       | .byteString | .sigHashPreimage =>
           match payload? with
-          | some _ => pure ()
+          | some bs =>
+              if bs.size ≤ 255 then pure ()
+              else throw s!"encodedConstructorArgs[{slotIdx}] byte length {bs.size}B exceeds 255B ParametricCtor domain for {repr ty}"
           | none => throw s!"encodedConstructorArgs[{slotIdx}] invalid push for {repr ty}"
       | .array _ => pure ()
   | _ => throw s!"encodedConstructorArgs[{slotIdx}] is not a single Bitcoin Script push instruction"
@@ -1174,16 +1181,17 @@ private def anfTypeMatchesSdkStateType (ty : ANFType) (sdkTy : String) : Bool :=
   | .rabinSig => s == "RabinSig"
   | .array _ => false
 
-/-- Wave 94 (F1): Validate raw `OP_RETURN` state bytes against the IR's mutable properties
-(`bigint`=8B, `bool`=1B, fixed-width byte types, pushdata-framed `ByteString`). -/
+/-- Wave 94 (F1) + Wave 105 (F7): Validate raw `OP_RETURN` state bytes against the IR's
+mutable properties (`bigint`/`RabinSig`/`RabinPubKey`=8B LE, `bool`=1B, fixed-width byte types,
+pushdata-framed `ByteString`). -/
 private def validateRawStateBytesForProps (mutProps : List ANFProperty) (bs : ByteArray) :
     Except String Unit := Id.run do
   let mut off : Nat := 0
   for pr in mutProps do
     match pr.type with
-    | .bigint =>
+    | .bigint | .rabinPubKey | .rabinSig =>
         if off + 8 > bs.size then
-          return .error s!"stateHex too short for mutable bigint '{pr.name}' (need 8B at offset {off}, size={bs.size})"
+          return .error s!"stateHex too short for mutable {repr pr.type} '{pr.name}' (need 8B at offset {off}, size={bs.size})"
         off := off + 8
     | .bool =>
         if off + 1 > bs.size then
@@ -1197,7 +1205,7 @@ private def validateRawStateBytesForProps (mutProps : List ANFProperty) (bs : By
         if off + w > bs.size then
           return .error s!"stateHex too short for mutable {repr pr.type} '{pr.name}' (need {w}B at offset {off}, size={bs.size})"
         off := off + w
-    | .byteString | .sig | .sigHashPreimage | .rabinPubKey | .rabinSig =>
+    | .byteString | .sig | .sigHashPreimage =>
         if off ≥ bs.size then
           return .error s!"stateHex truncated before varlen pushdata for '{pr.name}'"
         let b := (bs.get! off).toNat
@@ -1232,20 +1240,25 @@ private def validateRawStateBytesForProps (mutProps : List ANFProperty) (bs : By
     return .error s!"stateHex length mismatch vs IR mutable schema (expected {off}B, got {bs.size}B)"
   return .ok ()
 
-/-- Wave 94 (F1): Validate IR-derived constructor slots, codeSepIndexSlots, codePartLenSlots,
-encoded constructor argument widths/types, and mutable state schema against the deployed spec. -/
+/-- Wave 94 (F1) + Wave 105 (F1/F2/F6/F7): Validate IR-derived template bytes (`slotsRes.bytes == tplBytes`),
+constructor slots, codeSepIndexSlots, codePartLenSlots, encoded constructor argument widths/types
+(incl. ≤255B ParametricCtor upper bound), mutable state schema, and return compile-time baked
+`_codePart` length pins `(byteOffset, bakedLen)` for final post-inscription pin verification! -/
 private def validateDeployedMetadataAgainstIr
     (pEff : ANFProgram)
+    (tplBytes : ByteArray)
     (ctorSlots : List CompSim.DeployedLockingScriptCapstone.SdkConstructorSlot)
     (csSlots : List CompSim.DeployedLockingScriptCapstone.SdkCodeSepIndexSlot)
     (lenSlots : List CompSim.DeployedLockingScriptCapstone.SdkCodePartLenSlot)
     (encArgs : Array ByteArray)
     (stateFieldsMeta? : Option (List CompSim.DeployedLockingScriptCapstone.SdkStateField))
-    (state? : Option ByteArray) : Except String Unit := do
-  -- 1. Derive exact expected slot maps from the compiled full-wrapper IR.
+    (state? : Option ByteArray) : Except String (List (Nat × Nat)) := do
+  -- 1. Derive exact expected slot maps AND verify `slotsRes.bytes == tplBytes` (Audit F1).
   let slotsRes ← match compileHexSafeWithSlots pEff with
     | .ok r => pure r
     | .error e => throw s!"compileHexSafeWithSlots failed on IR: {repr e}"
+  if slotsRes.bytes != tplBytes then
+    throw s!"compileHexSafeWithSlots bytes ({slotsRes.bytes.size}B) diverged from templateHex ({tplBytes.size}B)"
   let sortCtor (xs : List (Nat × Nat)) : List (Nat × Nat) :=
     (xs.toArray.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))).toList
   let expCtor := sortCtor (slotsRes.constructorSlots.map fun s => (s.offset, s.paramIndex))
@@ -1263,7 +1276,8 @@ private def validateDeployedMetadataAgainstIr
   let gotLen := sortNat (lenSlots.map (·.byteOffset))
   if expLen != gotLen then
     throw s!"codePartLenSlots mismatch vs compiled IR (expected {repr expLen}, got {repr gotLen})"
-  -- 2. Validate each referenced encodedConstructorArgs[idx] against declared ANFType (exact width!).
+  -- 2. Validate EVERY referenced slot AND any supplied unused readonly constructor arg against
+  -- exact declared `ANFType` + ParametricCtor ≤255B domain (Audit F6).
   let unbound := CompSim.ParametricCtor.unboundCtorProps pEff.properties
   for s in slotsRes.constructorSlots do
     match unbound[s.paramIndex]? with
@@ -1272,6 +1286,11 @@ private def validateDeployedMetadataAgainstIr
         if s.paramIndex ≥ encArgs.size then
           throw s!"missing encodedConstructorArgs[{s.paramIndex}] for '{pr.name}'"
         validateEncodedCtorArgForType (encArgs[s.paramIndex]!) pr.type s.paramIndex
+  for idx in List.range unbound.length do
+    if idx < encArgs.size then
+      if let some pr := unbound[idx]? then
+        if pr.readonly then
+          validateEncodedCtorArgForType (encArgs[idx]!) pr.type idx
   -- 3. Derive and validate mutable state schema from `pEff.properties`.
   let mutProps := pEff.properties.filter fun pr => !pr.readonly
   if mutProps.isEmpty then
@@ -1300,6 +1319,7 @@ private def validateDeployedMetadataAgainstIr
             if !anfTypeMatchesSdkStateType pr.type fty then
               throw s!"stateFields type mismatch for '{pr.name}': IR declares {repr pr.type}, spec supplied '{fty}'"
         validateRawStateBytesForProps mutProps stateBs
+  return slotsRes.bakedCodePartLenPins
 
 /-- Translation-validate a concrete deployed locking script specification JSON against Lean's
 verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ template IR certification).
@@ -1366,10 +1386,10 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
         pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?)) with
       | .error e => fail nm e
       | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, stateFieldsMeta?, state?) =>
-          let (tplCert?, tplThm?, tplErr?, metaErr?, pEffOpt?) :
-              Option Bool × Option String × Option String × Option String × Option ANFProgram :=
+          let (tplCert?, tplThm?, tplErr?, metaErr?, pEffOpt?, bakedPins) :
+              Option Bool × Option String × Option String × Option String × Option ANFProgram × List (Nat × Nat) :=
             match getOptJsonField j "ir" with
-            | none => (none, none, none, none, none)
+            | none => (none, none, none, none, none, [])
             | some irJ =>
                 let irStr := Lean.Json.compress irJ
                 let vr := verifyOne nm fold allowUncertified irStr (some tplHex) requireDirect ecOpt
@@ -1386,17 +1406,17 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                     some "template IR failed strict zero-axiom certification or hardening"
                   else
                     some s!"template IR verification failed: {vr.error.getD "unknown"}"
-                let (mErr?, pOpt) :=
+                let (mErr?, pOpt, bPins) :=
                   match ANFProgram.fromString irStr with
-                  | .error perr => (some s!"IR parse failed during slot/state schema check: {perr}", none)
+                  | .error perr => (some s!"IR parse failed during slot/state schema check: {perr}", none, [])
                   | .ok p =>
                       let pFold := if fold then foldConstantsAndPrune p else p
                       let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
                       let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
-                      match validateDeployedMetadataAgainstIr pEff ctorSlots csSlots lenSlots encArgs stateFieldsMeta? state? with
-                      | .ok () => (none, some pEff)
-                      | .error me => (some me, some pEff)
-                (some isCert, tName?, tErr?, mErr?, pOpt)
+                      match validateDeployedMetadataAgainstIr pEff tplBytes ctorSlots csSlots lenSlots encArgs stateFieldsMeta? state? with
+                      | .ok bp => (none, some pEff, bp)
+                      | .error me => (some me, some pEff, [])
+                (some isCert, tName?, tErr?, mErr?, pOpt, bPins)
           if let some me := metaErr? then
             fail nm me
           else
@@ -1418,16 +1438,20 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                 | some ins => decide (ins.contentType.size < 2 ^ 32) && decide (ins.data.size < 2 ^ 32)
               let depMin := CompSim.LargeScriptCheckers.checkMinimalDataBytesTR codeBs
               let splitExact := CompSim.BsvConsensusSemantics.splitTopLevelOpReturn computedDep == (codePartBs, state?)
-              let asmMatch := depMatch && codeClean && insClean && depMin && splitExact
-              -- Wave 98 + Wave 102 (Gap 1 / F5): Unconditional O(N)-time, O(1)-stack kernel-proved
-              -- path-sensitive static BSV lifting applicability check (zero >50KB skip!)
+              -- Wave 105 (F2): Every compile-time baked `_codePart` length pin MUST match the
+              -- final post-substitution, post-inscription `codePartBs.size` (matching TS SDK's
+              -- `assertCodePartLengthPinHonoured`).
+              let bakedPinsOk := CompSim.DeployedLockingScriptCapstone.sdkBakedPinsHonoured bakedPins codePartBs.size
+              let asmMatch := depMatch && codeClean && insClean && depMin && splitExact && bakedPinsOk
+              -- Wave 98 + Wave 102 + Wave 105 (F5): Unconditional O(N)-time, O(1)-stack kernel-proved
+              -- path-sensitive static BSV structural alignment check (auth/NULLFAIL premises remain explicit!).
               let (staticBsvAligned, staticBsvDetail) : Option Bool × Option String :=
                 match pEffOpt? with
                 | none => (none, none)
                 | some pEff =>
                     let (sOk, mRes) := CompSim.LargeScriptCheckers.checkPathStaticDeployedForIrTR pEff computedDep
                     let parts := mRes.map fun mr =>
-                      if mr.requiredOk then s!"{mr.methodName}:OK(sigOps={mr.sigOpCount})"
+                      if mr.requiredOk then s!"{mr.methodName}:OK(sigOps={mr.sigOpCount},structural-only)"
                       else s!"{mr.methodName}:FAIL({mr.error.getD "unknown"})"
                     (some sOk, some (String.intercalate ", " parts))
               let (scope, ok, thm?, err?) : String × Bool × Option String × Option String :=
@@ -1443,6 +1467,12 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                         if !depMatch then
                           let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
                           s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
+                        else if !bakedPinsOk then
+                          let badPin := bakedPins.find? (fun (_, L) => L != codePartBs.size)
+                          match badPin with
+                          | some (off, L) =>
+                              s!"baked _codePart length pin at byte {off} expects {L}B, but final post-inscription codePart is {codePartBs.size}B (incompatible inscription)"
+                          | none => s!"baked _codePart length pin mismatch vs final codePart {codePartBs.size}B"
                         else if !codeClean then "code prefix contains top-level OP_RETURN or unbalanced IF"
                         else if !insClean then "inscription exceeds 2^32 byte limit"
                         else if !depMin then "spliced code script failed BIP-62 MINIMALDATA check"
@@ -1457,6 +1487,8 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                         if !depMatch then
                           let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
                           s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
+                        else if !bakedPinsOk then
+                          s!"baked _codePart length pin mismatch vs final codePart {codePartBs.size}B"
                         else if !codeClean then "code prefix contains top-level OP_RETURN or unbalanced IF"
                         else if !insClean then "inscription exceeds 2^32 byte limit"
                         else if !depMin then "spliced code script failed BIP-62 MINIMALDATA check"
@@ -1489,7 +1521,6 @@ private def runStaticBsvApplicabilityChecks : Array (String × Bool × String) :
   let mut out : Array (String × Bool × String) := #[]
   for e in exports do
     let txVer : Int := Int.ofNat e.tx.version.toNat
-    let nonMall := CompSim.BindingVariantAllProof.enforceNonMalleability true txVer
     let flags := CompSim.BindingVariantAllProof.bsvExecFlagsForTxVersion true txVer
     let verifier := CompSim.BindingVariantAllProof.ecdsaVerifyDerSecp256k1ForVersion true txVer
     let env := CompSim.BsvConsensusLifting.bsvConsensusEnvOfSpendingTx e.tx 0 e.deployedBytes verifier flags
@@ -1506,7 +1537,7 @@ private def runStaticBsvApplicabilityChecks : Array (String × Bool × String) :
           | .divByZero => "divByZero"
         out := out.push (e.id, false, s!"unlock eval failed: {errMsg}")
     | .ok afterUnlock =>
-        match CompSim.BsvConsensusStatic.checkPathStaticDeployedBytes nonMall nonMall afterUnlock.stack e.deployedBytes with
+        match CompSim.BsvConsensusStatic.checkPathStaticDeployedBytes flags.requireMinimalNum flags.requireMinimalPush afterUnlock.stack e.deployedBytes with
         | .error msg =>
             out := out.push (e.id, false, s!"static BSV check failed: {msg}")
         | .ok res =>
@@ -1584,7 +1615,7 @@ def SpendVerifyResult.toJson (r : SpendVerifyResult) : String :=
   let errJson := match r.error with
     | some e => s!"\"{jsonEscape e}\""
     | none => "null"
-  s!"\{\"schemaVersion\":3,\"mode\":\"verify-spend\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"txWellFormed\":{r.txWellFormed},\"acceptedBsv\":{r.acceptedBsv},\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigPushOnly\":{r.scriptSigPushOnly},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"totalInputSatoshis\":{r.totalInputSatoshis},\"totalOutputSatoshis\":{r.totalOutputSatoshis},\"feeSatoshis\":{r.feeSatoshis},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
+  s!"\{\"schemaVersion\":3,\"mode\":\"verify-spend\",\"scope\":\"selected-input-structural\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"txWellFormed\":{r.txWellFormed},\"acceptedBsv\":{r.acceptedBsv},\"acceptedClean\":{r.acceptedClean},\"txVersion\":{r.txVersion},\"chronicle\":{r.chronicle},\"enforceNonMalleability\":{r.enforceNonMalleability},\"scriptSigPushOnly\":{r.scriptSigPushOnly},\"scriptSigMinimalData\":{r.scriptSigMinimalData},\"inputIndex\":{r.inputIndex},\"totalInputSatoshis\":{r.totalInputSatoshis},\"totalOutputSatoshis\":{r.totalOutputSatoshis},\"feeSatoshis\":{r.feeSatoshis},\"lockingBytes\":{r.lockingBytes},\"unlockingBytes\":{r.unlockingBytes},\"error\":{errJson}}"
 
 deriving instance Repr for RunarVerification.ANF.Eval.EvalError
 
@@ -1642,7 +1673,12 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
           throw "transaction must have at least one input"
         if inputIdx ≥ inputsArr.size then
           throw s!"inputIndex {inputIdx} out of bounds for {inputsArr.size} input(s)"
+        -- Wave 105 (F11): Enforce BSV `MAX_MONEY` (21M BSV = 2.1e15 sat < 2^51 < 2^64) on every
+        -- individual input/output AND total BEFORE converting to `UInt64`, and reject null/duplicate outpoints!
+        let maxMoney : Nat := 2100000000000000
+        let zeroTxid : ByteArray := ByteArray.mk (Array.replicate 32 0)
         let mut inputs : List CompSim.Bip143TxDerivation.TxInput := []
+        let mut seenOutpoints : List (ByteArray × Nat) := []
         let mut totalIn : Nat := 0
         for item in inputsArr do
           let txidHex ← (← item.getObjVal? "prevTxid").getStr?
@@ -1654,13 +1690,22 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
           let vout ← parseNatField item "prevVout"
           if vout > 4294967295 then
             throw s!"prevVout {vout} out of uint32 wire range"
+          if txidBytes == zeroTxid && vout == 4294967295 then
+            throw "null coinbase outpoint not permitted in spend transaction"
+          if seenOutpoints.any (fun p => p.1 == txidBytes && p.2 == vout) then
+            throw s!"duplicate input outpoint ({txidHex}:{vout})"
+          seenOutpoints := (txidBytes, vout) :: seenOutpoints
           let sats ← parseNatField item "prevSatoshis"
+          if sats > maxMoney then
+            throw s!"prevSatoshis {sats} exceeds BSV MAX_MONEY ({maxMoney})"
           let seq ← match getOptJsonField item "sequence" with
             | some _ => parseNatField item "sequence"
             | none => pure 0xffffffff
           if seq > 4294967295 then
             throw s!"sequence {seq} out of uint32 wire range"
           totalIn := totalIn + sats
+          if totalIn > maxMoney then
+            throw s!"total input satoshis {totalIn} exceeds BSV MAX_MONEY ({maxMoney})"
           inputs := inputs ++ [{
             prevTxid := txidBytes, prevVout := UInt32.ofNat vout,
             prevSatoshis := UInt64.ofNat sats, sequence := UInt32.ofNat seq
@@ -1672,6 +1717,8 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
         let mut totalOut : Nat := 0
         for item in outputsArr do
           let sats ← parseNatField item "satoshis"
+          if sats > maxMoney then
+            throw s!"output satoshis {sats} exceeds BSV MAX_MONEY ({maxMoney})"
           let spkHex ← (← item.getObjVal? "lockingScriptHex").getStr?
           let spkBytes ← do
             let nh := normalizeHex spkHex
@@ -1680,6 +1727,8 @@ def verifySpendJson (specStr : String) : SpendVerifyResult :=
               | some bs => pure bs
               | none => throw s!"invalid output lockingScriptHex: {spkHex}"
           totalOut := totalOut + sats
+          if totalOut > maxMoney then
+            throw s!"total output satoshis {totalOut} exceeds BSV MAX_MONEY ({maxMoney})"
           outputs := outputs ++ [{ satoshis := UInt64.ofNat sats, lockingScript := spkBytes }]
         let fee : Int := Int.ofNat totalIn - Int.ofNat totalOut
         if totalOut > totalIn then

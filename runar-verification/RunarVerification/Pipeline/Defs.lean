@@ -799,6 +799,11 @@ structure CompileHexSafeSlotsResult where
   constructorSlots : List Emit.ConstructorSlot
   codeSepIndexSlots : List Emit.CodeSepIndexSlot
   codePartLenSlots : List Nat
+  /-- Wave 105 (F2): Compile-time baked `_codePart` length pins `(byteOffset, expectedCodePartLen)`
+  when `exact = true` (empty when `exact = false`, where `codePartLenSlots` carries deploy-time
+  patch offsets). Used by `--verify-deployed` to reject incompatible inscriptions that lengthen
+  the code part past a baked pin. -/
+  bakedCodePartLenPins : List (Nat × Nat) := []
   deriving BEq, DecidableEq, Inhabited
 
 def compileHexSafeWithSlots (p : ANFProgram) : Except CompileError CompileHexSafeSlotsResult := do
@@ -821,7 +826,9 @@ def compileHexSafeWithSlots (p : ANFProgram) : Except CompileError CompileHexSaf
   let pLen := prologue.size
   let (exact, delta) := pinCodePartLength stack p.properties
   let rawBytes := Emit.appendBA prologue er.bytes
-  let pinSlots := if exact then [] else findCodePartLenPinOffsets rawBytes
+  let allPinOffsets := findCodePartLenPinOffsets rawBytes
+  let pinSlots := if exact then [] else allPinOffsets
+  let bakedPins := if exact then allPinOffsets.map (fun off => (off, rawBytes.size + delta)) else []
   let finalBytes := patchCodePartLenPins rawBytes delta exact
   let ctorSlots := er.constructorSlots.map fun s =>
     { s with offset := s.offset + pLen }
@@ -832,6 +839,7 @@ def compileHexSafeWithSlots (p : ANFProgram) : Except CompileError CompileHexSaf
     constructorSlots := ctorSlots
     codeSepIndexSlots := csSlots
     codePartLenSlots := pinSlots
+    bakedCodePartLenPins := bakedPins
   }
 
 def compileHexSafeWithCodeSepPatches (p : ANFProgram) :
