@@ -76,12 +76,11 @@ func TestStateByteString1B_Update(t *testing.T) {
 	if _, err := helpers.AssertOnChainState(artifact, txid, 0, map[string]interface{}{"tag": "ab"}); err != nil {
 		t.Fatalf("on-chain state: %v", err)
 	}
-	raw, err := helpers.GetRawTransaction(txid)
+	rawHex, err := helpers.GetRawTransactionHex(txid)
 	if err != nil {
 		t.Fatalf("getrawtx: %v", err)
 	}
-	hexStr, _ := raw["hex"].(string)
-	outs, err := helpers.ParseOutputsFromRawTxHex(hexStr)
+	outs, err := helpers.ParseOutputsFromRawTxHex(rawHex)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

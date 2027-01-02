@@ -1,7 +1,10 @@
 package helpers
 
 import (
+	"encoding/hex"
 	"fmt"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	runar "github.com/icellan/runar/packages/runar-go"
 )
@@ -20,25 +23,22 @@ import (
 // does not go through that computation at all, so it can catch a divergence
 // the in-memory model cannot.
 func ReadOnChainState(artifact *runar.RunarArtifact, txid string, outputIndex int) (map[string]interface{}, error) {
-	raw, err := GetRawTransaction(txid)
+	// Not the verbose form: Teranode's fails for the whole transaction when the
+	// state bytes of any output do not parse as opcodes.
+	rawHex, err := GetRawTransactionHex(txid)
 	if err != nil {
 		return nil, fmt.Errorf("ReadOnChainState: getrawtransaction %s: %w", txid, err)
 	}
-	vout, ok := raw["vout"].([]interface{})
-	if !ok || outputIndex >= len(vout) {
+	tx, err := transaction.NewTransactionFromHex(rawHex)
+	if err != nil {
+		return nil, fmt.Errorf("ReadOnChainState: parsing tx %s: %w", txid, err)
+	}
+	if outputIndex < 0 || outputIndex >= len(tx.Outputs) {
 		return nil, fmt.Errorf("ReadOnChainState: tx %s has no output %d", txid, outputIndex)
 	}
-	om, ok := vout[outputIndex].(map[string]interface{})
-	if !ok {
-		return nil, fmt.Errorf("ReadOnChainState: tx %s output %d: malformed vout entry", txid, outputIndex)
-	}
-	sp, ok := om["scriptPubKey"].(map[string]interface{})
-	if !ok {
-		return nil, fmt.Errorf("ReadOnChainState: tx %s output %d: no scriptPubKey", txid, outputIndex)
-	}
-	scriptHex, ok := sp["hex"].(string)
-	if !ok || scriptHex == "" {
-		return nil, fmt.Errorf("ReadOnChainState: tx %s output %d: no scriptPubKey hex", txid, outputIndex)
+	scriptHex := hex.EncodeToString(*tx.Outputs[outputIndex].LockingScript)
+	if scriptHex == "" {
+		return nil, fmt.Errorf("ReadOnChainState: tx %s output %d: empty locking script", txid, outputIndex)
 	}
 
 	state, err := runar.ExtractStateFromScript(artifact, scriptHex)
