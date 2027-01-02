@@ -78,9 +78,13 @@ module Runar
     # position. +ctor_param_index+ (F-0182) is the position in
     # +abi.constructor_params+ of the argument that seeds the field at deploy;
     # the compiler sets it exactly when +initial_value+ is absent.
-    StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index,
+    # +invariant+ (#244): no public method can change the field, so every
+    # continuation the contract builds carries the value over. false means "may
+    # change, or not known". It says nothing about raw or data outputs.
+    StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index, :invariant,
                             keyword_init: true) do
-      def initialize(name:, type:, index:, initial_value: nil, fixed_array: nil, ctor_param_index: nil)
+      def initialize(name:, type:, index:, initial_value: nil, fixed_array: nil, ctor_param_index: nil,
+                     invariant: false)
         super
       end
     end
@@ -249,7 +253,8 @@ module Runar
             index: sf['index'],
             initial_value: sf['initialValue'],
             fixed_array: _parse_fixed_array(sf['fixedArray']),
-            ctor_param_index: sf['ctorParamIndex']
+            ctor_param_index: sf['ctorParamIndex'],
+            invariant: sf['invariant'] == true
           )
         end
 

@@ -95,6 +95,10 @@ class StateField:
     # seeds this field at deploy. The compiler sets it exactly when
     # ``initial_value`` is absent.
     ctor_param_index: object = None
+    # #244: no public method can change this field, so every continuation the
+    # contract builds carries the value over. False means "may change, or not
+    # known". It says nothing about raw or data outputs.
+    invariant: bool = False
 
 
 @dataclass
@@ -230,6 +234,7 @@ class RunarArtifact:
                 initial_value=sf.get('initialValue'),
                 fixed_array=sf.get('fixedArray'),
                 ctor_param_index=sf.get('ctorParamIndex'),
+                invariant=sf.get('invariant') is True,
             )
             for sf in d.get('stateFields', [])
         ]

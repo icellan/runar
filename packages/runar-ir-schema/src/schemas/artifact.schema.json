@@ -322,6 +322,10 @@
           "minimum": 0,
           "description": "Position in abi.constructor.params of the argument that seeds this field at deploy (its position among the properties with no initialValue, the leaves of one FixedArray counted once). Present exactly when initialValue is absent; SDKs refuse a field with neither"
         },
+        "invariant": {
+          "const": true,
+          "description": "Present when no public method can change this field: every continuation the contract builds carries the value over. Absent when a method may change it, when that is not proven, or in an artifact older than this flag. Does not cover outputs built from caller-supplied bytes"
+        },
         "initialValue": { "$ref": "#/$defs/StateFieldInitialValue" },
         "fixedArray": { "$ref": "#/$defs/FixedArrayInfo" },
         "encoding": {

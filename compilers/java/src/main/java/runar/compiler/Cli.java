@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import runar.compiler.canonical.Jcs;
 import runar.compiler.frontend.ParserDispatch;
@@ -596,6 +597,7 @@ public final class Cli {
             // N-086: a FixedArray property's expanded scalar leaves (pass 3b)
             // are regrouped back into one `fixedArray`-tagged entry here, the
             // way every other tier's assembler does — see StateFieldRegroup.
+            Set<String> changing = InvariantState.changingProps(anf);
             List<String> stateFieldJson = new ArrayList<>();
             for (StateFieldRegroup.Grouped sf : StateFieldRegroup.run(anf.properties())) {
                 StringBuilder sb = new StringBuilder();
@@ -620,6 +622,9 @@ public final class Cli {
                     }
                     sb.append("]}");
                 }
+                // #244: no public method can change this field. Absent: not proven.
+                List<String> leaves = sf.fixedArray() != null ? sf.fixedArray().syntheticNames() : List.of(sf.name());
+                if (leaves.stream().noneMatch(changing::contains)) sb.append(", \"invariant\": true");
                 sb.append('}');
                 stateFieldJson.add(sb.toString());
             }

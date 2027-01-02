@@ -1001,6 +1001,7 @@ mod tests {
                 ctor_param_index: Some(*index as i64),
                 initial_value: None,
                 fixed_array: None,
+                invariant: false,
             })
             .collect()
     }
@@ -1024,6 +1025,7 @@ mod tests {
                 length,
                 synthetic_names: synthetic_names.into_iter().map(String::from).collect(),
             }),
+            invariant: false,
         }
     }
 
@@ -1672,6 +1674,7 @@ mod state_range_guard_tests {
             ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: None,
+            invariant: false,
         }]
     }
 
@@ -1776,6 +1779,7 @@ mod state_range_guard_tests {
                 length: 2,
                 synthetic_names: vec!["slots__0".to_string(), "slots__1".to_string()],
             }),
+            invariant: false,
         }];
         let mut values = HashMap::new();
         values.insert(

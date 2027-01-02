@@ -42,6 +42,7 @@
         "type": "PubKey",
         "index": 1,
         "ctorParamIndex": 0,
+        "invariant": true,
         "encoding": "raw",
         "byteLength": 33,
         "byteOffset": 0,

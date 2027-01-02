@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::codegen::emit::{
     CodePartLenSlot, CodeSepIndexSlot, ConstructorSlot, RawScriptSpan, SourceMapping,
 };
+use crate::invariant_state::changing_state_props;
 use crate::ir::{ANFProgram, ANFProperty, ANFSyntheticArrayLevel};
 use crate::script_code_params::{script_code_params, ScriptCodeParam, ScriptCodePath};
 
@@ -95,6 +96,10 @@ pub struct StateField {
     pub initial_value: Option<serde_json::Value>,
     #[serde(rename = "fixedArray", skip_serializing_if = "Option::is_none")]
     pub fixed_array: Option<FixedArrayAbiInfo>,
+    /// #244: no public method can change this field (see
+    /// `invariant_state`). `false` is written as an absent key: not proven.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invariant: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +366,7 @@ pub fn assemble_artifact(
         })
         .collect();
     let state_regrouped = regroup_synthetic_runs(state_entries)?;
+    let changing = changing_state_props(program);
     let state_fields: Vec<StateField> = state_regrouped
         .iter()
         .map(|e| StateField {
@@ -373,6 +379,10 @@ pub fn assemble_artifact(
                 None
             },
             initial_value: e.initial_value.clone(),
+            invariant: match &e.fixed_array {
+                Some(fa) => fa.synthetic_names.iter().all(|n| !changing.contains(n.as_str())),
+                None => !changing.contains(e.name.as_str()),
+            },
             fixed_array: e.fixed_array.clone(),
         })
         .collect();

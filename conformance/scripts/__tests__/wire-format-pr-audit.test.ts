@@ -2448,6 +2448,12 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // `deployedScriptSha256`, `hardeningTarget`, `verifierVersion`) only (kept
     // in sync across all three R-245 declarations); no locking-script,
     // constructor-slot, or codeSeparator bytes can move.
+    // 2027-01-02 (#244) — fourteen entries (user-approved) for the optional
+    // `stateFields[].invariant` metadata flag. Four replace the pr:337 entries
+    // above, spent because #244 edits the same files. Seven cover the Zig
+    // artifact writer and the six native SDK types that load the flag. Three
+    // Rust SDK files change only inside `#[cfg(test)]`. The frozen artifacts
+    // of all 94 sdk-output fixtures are the same as main except for the flag.
     const entries = loadExceptions(REPO_ROOT);
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
@@ -2456,20 +2462,30 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       },
       'packages/runar-ir-schema/src/artifact.ts': {
         expires: '2027-06-30',
-        reviewer: 'pr:337 (Wave 107, Audit F10)',
+        reviewer: 'gh:icellan',
       },
       'packages/runar-ir-schema/src/schemas/artifact.schema.json': {
         expires: '2027-06-30',
-        reviewer: 'pr:337 (Wave 107, Audit F10)',
+        reviewer: 'gh:icellan',
       },
       'packages/runar-compiler/src/ir/artifact.ts': {
         expires: '2027-06-30',
-        reviewer: 'pr:337 (Wave 107, Audit F10)',
+        reviewer: 'gh:icellan',
       },
       'packages/runar-compiler/src/artifact/assembler.ts': {
         expires: '2027-06-30',
-        reviewer: 'pr:337 (Wave 107, Audit F10)',
+        reviewer: 'gh:icellan',
       },
+      'compilers/zig/src/codegen/emit.zig': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-go/sdk_types.go': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-py/runar/sdk/types.py': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-rb/lib/runar/sdk/types.rb': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-rs/src/sdk/types.rs': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-zig/src/sdk_types.zig': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-rs/src/sdk/script_utils.rs': { expires: '2027-06-30', reviewer: 'gh:icellan' },
+      'packages/runar-rs/src/sdk/state.rs': { expires: '2027-06-30', reviewer: 'gh:icellan' },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an

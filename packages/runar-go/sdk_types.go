@@ -418,6 +418,10 @@ type StateField struct {
 	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
 	InitialValue   interface{}    `json:"initialValue,omitempty"`
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
+	// Invariant (#244): no public method can change this field, so every
+	// continuation the contract builds carries the value over. False means
+	// "may change, or not known". It says nothing about raw or data outputs.
+	Invariant bool `json:"invariant,omitempty"`
 }
 
 // UnmarshalJSON keeps the numbers of a numeric (numericArgTypes) initialValue exact, as

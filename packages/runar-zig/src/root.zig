@@ -338,6 +338,7 @@ test {
     _ = @import("sdk_n329_nonhex_ctor_arg_test.zig");
     _ = @import("sdk_n330_nonstring_ctor_arg_test.zig");
     _ = @import("sdk_f0182_state_ctor_param_index_test.zig");
+    _ = @import("sdk_i244_state_field_invariant_test.zig");
     _ = @import("sdk_f0639_extreme_values_test.zig");
     _ = @import("sdk_f0643_artifact_malformed_test.zig");
     _ = @import("sdk_f0642_allprevouts_funding_test.zig");

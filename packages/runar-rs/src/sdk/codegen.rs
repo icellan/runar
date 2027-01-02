@@ -1312,6 +1312,7 @@ mod tests {
                 index: 0,
                 ctor_param_index: Some(0),
                 initial_value: None, fixed_array: None ,
+                invariant: false,
             }]),
         );
         let output = generate_rust(&artifact);
@@ -1364,6 +1365,7 @@ mod tests {
                 index: 0,
                 ctor_param_index: Some(0),
                 initial_value: None, fixed_array: None ,
+                invariant: false,
             }]),
         );
         let output = generate_rust(&artifact);

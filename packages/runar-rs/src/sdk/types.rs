@@ -403,6 +403,11 @@ pub struct StateField {
     /// property names in declaration order.
     #[serde(default)]
     pub fixed_array: Option<FixedArrayInfo>,
+    /// #244: no public method can change this field, so every continuation
+    /// the contract builds carries the value over. `false` means "may change,
+    /// or not known". It says nothing about raw or data outputs.
+    #[serde(default)]
+    pub invariant: bool,
 }
 
 /// A constructor slot mapping parameter index to byte offset in the script.

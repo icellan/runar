@@ -575,10 +575,19 @@ public record RunarArtifact(
      * and is NOT a constructor-argument position. {@code ctorParamIndex}
      * (F-0182, nullable) is the position in {@code abi.constructor.params} of
      * the argument that seeds the field at deploy; the compiler emits it
-     * exactly when {@code initialValue} is absent.
+     * exactly when {@code initialValue} is absent. {@code invariant} (#244)
+     * means that no public method can change the field, so every continuation
+     * the contract builds carries the value over; false means "may change, or
+     * not known". It says nothing about raw or data outputs.
      */
     public record StateField(String name, String type, int index, Integer ctorParamIndex,
-                             Object initialValue, FixedArrayMeta fixedArray) {
+                             Object initialValue, FixedArrayMeta fixedArray, boolean invariant) {
+        /** A field without the {@code invariant} flag (pre-#244 shape). */
+        public StateField(String name, String type, int index, Integer ctorParamIndex,
+                          Object initialValue, FixedArrayMeta fixedArray) {
+            this(name, type, index, ctorParamIndex, initialValue, fixedArray, false);
+        }
+
         /** A field with no {@code ctorParamIndex} (pre-F-0182 shape). */
         public StateField(String name, String type, int index, Object initialValue, FixedArrayMeta fixedArray) {
             this(name, type, index, null, initialValue, fixedArray);
@@ -596,7 +605,8 @@ public record RunarArtifact(
                 Json.asInt(m.get("index")),
                 ctorParamIndexOf(name, m),
                 m.get("initialValue"),
-                fa
+                fa,
+                Boolean.TRUE.equals(m.get("invariant"))
             );
         }
 

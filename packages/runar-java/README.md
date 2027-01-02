@@ -2033,9 +2033,10 @@ public record ABIParam(String name, String type, FixedArrayMeta fixedArray) {}
 public record FixedArrayMeta(String elementType, int length, List<String> syntheticNames) {}
 // index: declaration position (ordering only). ctorParamIndex: the
 // constructor argument that seeds the field; set exactly when initialValue
-// is absent, and a field with neither is refused (F-0182).
+// is absent, and a field with neither is refused (F-0182). invariant: no
+// public method can change the field; false means "may change, or not known".
 public record StateField(String name, String type, int index, Integer ctorParamIndex,
-                         Object initialValue, FixedArrayMeta fixedArray) {}
+                         Object initialValue, FixedArrayMeta fixedArray, boolean invariant) {}
 public record ConstructorSlot(int paramIndex, int byteOffset) {}
 public record CodeSepIndexSlot(int byteOffset, int codeSepIndex) {}
 ```

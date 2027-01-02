@@ -205,6 +205,11 @@ console.log(artifact.stateFields);    // [{ name: "count", type: "bigint", index
 
 The `stateFields` array is present only for `StatefulSmartContract`. It tells the SDK which fields are mutable and their serialization order.
 
+A state field carries `"invariant": true` when no public method can change it: every continuation the contract builds carries the value over. Together with the readonly properties, these fields are the fixed terms of a deployed instance.
+
+- The flag is absent, never `false`, when a method may change the field, when the compiler cannot prove that none does, and in artifacts compiled before the flag existed. Treat an absent flag as "may change".
+- The flag covers only the contract's own continuations. An output built from caller-supplied bytes (`addRawOutput`, `addDataOutput`) can hold the same code with another value, and so can a contract that someone deploys after a method ended this one.
+
 ---
 
 ## On-Chain Lifecycle: Stateful Counter
