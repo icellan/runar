@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–108) |
+| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–112) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -109,20 +109,26 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   (all `#audit_axioms`-gated with `native_decide in TCB: false`).
 * **BIP-62 consensus hardening, full-wrapper & active-pin `compileHexSafe` (zero `hNoGates`/`hNoHoist`/`hNoPin`),
   & literal-byte/stateful/flagship corpus invariants
-  (Waves 18, 20b, 21a, 25, 27, 29, 30, 34, 35, 37, 39, 41, 42, 44b, 45, 47a, 48, 51,
+  (Waves 18, 20b, 21a, 25, 27, 29, 30, 34, 35, 37, 39, 41, 42, 44b, 45, 47a, 48, 51, 109–112,
   `Stack/CompSim/{ConsensusHardening,CleanStackParsed,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins,CompileHexSafeComplete,ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean`):**
   Proves `SCRIPT_VERIFY_MINIMALDATA` + `SCRIPT_VERIFY_CLEANSTACK` for stateless,
   dispatch, stateful, stateful-dispatch (`OP_PUSH_TX` low-S), constant-arity
-  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**105/105 = 100%**
-  of real conformance fixtures / **232/232 = 100%** of AST runs passing BOTH `cleanStack=true`
-  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **105/105**
-  certified; `pipelineConformance` splits the corpus into **54 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**, **105/105** `fullWrapper`,
-  and **105/105** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
-  tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
+  `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts.
+  **Honest template vs bound-program split (Wave 109, Audit F1/F6):** on **unbound** conformance
+  templates (`runarVerify --self-test`), `105/105` pass live byte-exact, `minimalData=105/105`,
+  and `pinAligned=105/105`, while **`fullWrapper=79/105`** and **`cleanStack=78/105`** reflect
+  only what the kernel-proved template-level predicates genuinely establish (26/27 unbound
+  parametric-ctor templates require concrete typed constructor arguments before `compileHexSafe_complete_*_acceptAgreesClean`
+  applies; `runarVerify --verify-deployed` binds concrete typed constructor arguments validated via
+  kernel-proved `ParametricCtorComplete.readonlyCtorArgValidB` + exact byte re-encoding and
+  upgrades verified instances to `bound-program-and-assembly` with `compileHexSafe_complete_*_acceptAgreesClean`).
+  `pipelineConformance` splits the corpus into **54 `direct` + 51 `parametric-ctor` + 0 `canonical-ctor`**
+  in both Fold-OFF and Fold-ON via O(1)-stack tail-recursive checkers, full-wrapper
+  `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
   active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
   (dropping `hNoPin`, proving R-095/N-051 truncated-`_codePart` rejection) with active W3 boolean /
   #180/#213 width gates and hoisted `OP_CODESEPARATOR` stripping, R-010 prologue preservation,
-  BIP-146 `NULLFAIL`, SDK splicing/state round-trip, and **56 contract-level, literal-byte, &
+  BIP-146 `NULLFAIL`, SDK splicing/state round-trip, and **56+ contract-level, literal-byte, &
   flagship security invariants** including universal HTLC, multi-method stateful counter dispatch,
   2-of-3 MultiSig/Escrow, R-122 replay-guarded active-pin covenant, Oracle + Merkle-inclusion
   settlement, RFC 8391 WOTS+ post-quantum wallet, FIPS 205 `SLH-DSA-SHA2-128s` wallet, Schnorr ZKP,
@@ -252,11 +258,42 @@ interface (0 compiler/codegen axioms):
   `.all` templates are formally proved (`compileHexSafe_complete_stateful_acceptAgreesClean_all`,
   `verifyStrict_statefulAll_sound`) and cross-checked live against `bsvs` (`--config sv`
   & `--config teranode`).
-* **Script VM model (`Stack/Eval.lean` / `runBsvConsensusBytes`) vs BSV consensus** —
-  no official formal BSV consensus spec exists to prove against; validated empirically via
-  4-way differential testing (**196/196 v2 + 21/21 strict v1** adversarial vectors +
-  **1,600+** random programs + **44/44** compiled Rúnar spend transactions) against
-  `@bsv/sdk`, Go `go-sdk v1.2.21`, and `bsv-script-lean` (`bitcoin-sv v1.2.3`).
+* **Script VM model (`Stack/Eval.lean` / `runBsvConsensusBytes` / `runBsvConsensusBytesStrict`) vs BSV consensus (Waves 110–112, Audits F3/F4/F8):**
+  No official formal BSV consensus spec exists to prove against. Our strict consensus VM
+  (`runBsvConsensusBytesStrict` + `BsvExecFlags.forBsvProfile` aligned to `bitcoin-sv v1.2.3`
+  consensus vs mempool policy profiles, `9 ≤ sig.size ≤ 73` strict DER cap, universal 65-byte
+  uncompressed SEC1 pubkey decompression `ecDecompressPubKey_uncompressed_65B_valid`, top-first
+  `OP_CHECKMULTISIG` `parseCheckMultiSigFrameWithDummyTopFirst` / `runBsvConsensusMultiSigStrict_topFirst_order_exact`,
+  and explicit `"unsupported"` status for `SIGHASH_CHRONICLE` `0x20` in `--verify-spend`) is
+  validated empirically via **measured 4-way differential agreement** (**196/196 v2 + 21/21 strict v1**
+  adversarial vectors + **1,600+** random programs + **44/44** compiled Rúnar spend transactions
+  run live per-row through `runarVerify --verify-spend` + **16/16** strict-sig & consensus-vs-policy
+  differential vectors) against `@bsv/sdk`, Go `go-sdk v1.2.21`, and `bsv-script-lean`
+  (`bitcoin-sv v1.2.3` `--config sv` & `--config teranode`). Measured differential agreement is
+  distinct from kernel-proved theorem coverage: kernel-proved strict-VM results cover
+  `compileSafe_compiledP2pkh_eq_p2pkhLock25`, `compiled_p2pkh_txBound_any_wire_spend_implies_authorized`,
+  `compiled_p2pkh_txBound_wire_spend_accepts_of_authorized_sig` (compiled `P2PKH` ANF + real `SpendingTx`),
+  and the general stateless strict-VM transfer `compileHexSafe_complete_stateless_strictBsv_acceptAgreesClean`
+  (under explicit `BsvStrictBytesAligned` witness), plus structural wire-unlock rejections
+  (`bsvWireSpend_{nonPushOnly,extraItems,dispatch_invalidSelector}_rejected`); a universal
+  arbitrary-contract wire-unlock converse beyond compiled `P2PKH` is NOT claimed.
+* **`SIGHASH_NONE` / `SIGHASH_SINGLE` & Multi-Tx Protocol Boundaries (Waves 110–111, Audits F5/F9):**
+  `ANF/WF.lean` enforces optional `ANFMethod.sigHashType` against every `checkPreimage` flag via
+  fail-closed `Option` scanning (fuel 100000) and rejects continuation contracts using `SIGHASH_NONE`;
+  non-vacuous reachability is proved in `StatefulOutputCapstones.lean`
+  (`txContextOfSpendingTx_hashOutputs_none_independent_of_outputs`, `sighashNone_terminal_wf_and_reachable`).
+  `MultiTxProtocolInvariants.lean` indexes `FtLedgerStep` / `FtLedgerTrace` directly by real
+  `tx : SpendingTx` with mandatory outpoint-uniqueness (`PoolUniqueOutpoints`), disjointness
+  (`PoolUntouchedByTx`), and fresh-txid preconditions (`ftLedgerStep_preserves_uniqueOutpoints`,
+  `ftLedgerTrace_supply_conserved`); UTXO availability, outpoint uniqueness, and external
+  fee/issuer input authenticity remain explicit trace/node-level assumptions outside Script.
+* **CLI/SDK certificate & deployment guardrails (Wave 112, Audit F10):**
+  `packages/runar-cli` stamps `abiSha256` (canonical ABI JSON SHA-256), `hardeningTarget`, and
+  `verifierVersion` onto `artifact.leanCertificate` and refuses `canonical-ctor-example`.
+  `packages/runar-sdk` `deployVerifiedContract` defaults both `requireExactLockingScript = true`
+  and `requireAbiSha256 = true` and wraps `provider.broadcast(tx)` to assert that output 0's
+  actual `lockingScript` hex matches the Lean-verified locking script before network broadcast
+  (while the production SDK runtime itself remains outside the Lean kernel).
 * **Universal model↔real-compiler equivalence** — the Lean proofs target the
   Lean executable compiler model (`Frontend/Lower.lean`, `ANF/ConstantFold.lean`,
   `Pipeline/Defs.lean`), linked to the 7 real-tier compilers by per-fixture
@@ -299,13 +336,15 @@ interface (0 compiler/codegen axioms):
   `checkPathStaticDeployedForIrTR` unconditionally (removing the prior `> 50 KB` skip) and gates
   `ok` on `staticBsvAligned != some false`, and `frontendVerify` certifies template contracts via
   universal `ParametricCtor` / `ParametricCtorComplete` (`0 canonical-ctor`).
-* **External black-box `bsv-script-lean` (`bsvs`) PR CI gate (Wave 104, `.github/workflows/ci.yml`):**
+* **External black-box `bsv-script-lean` (`bsvs`) PR CI gate (Waves 104 & 112, `.github/workflows/ci.yml`):**
   `runar-verification-cross-tier` builds/caches `bsvs` from pinned public commit
   `c349e9d9bd2319fc37cfd80bcb99da42731bc8e4` (`Calhooon/bsv-script-lean`) into `/tmp` / `~/.cache/bsvs/`
   (zero Open BSV License v5 source in MIT `runar`) and gates every PR with
   `RUNAR_REQUIRE_BSVS_ORACLE=1 ./scripts/verify-vm-differential.sh` (196/196 v2 + 21/21 strict v1)
   and `RUNAR_REQUIRE_BSVS_ORACLE=1 ./scripts/verify-bsvs-concrete-spends.sh` (44/44 compiled Rúnar
-  spend transactions under both `--config sv` and `--config teranode`).
+  spend transactions run live per-row through `runarVerify --verify-spend` + 16/16 strict-sig &
+  consensus-vs-policy differential vectors under both `--config sv` and `--config teranode` +
+  `SIGHASH_CHRONICLE` `unsupported` check).
 
 ### Real Compiler Bugs & Drifts Discovered by the Verification Campaign
 

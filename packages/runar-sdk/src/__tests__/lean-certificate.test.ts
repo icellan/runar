@@ -465,11 +465,11 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const p2pkhRes = JSON.parse(p2pkhOut);
       expect(p2pkhRes.ok).toBe(true);
       expect(p2pkhRes.assemblyMatch).toBe(true);
-      expect(p2pkhRes.verificationScope).toBe('template-and-assembly');
+      expect(p2pkhRes.verificationScope).toBe('bound-program-and-assembly');
       expect(p2pkhRes.templateVerified).toBe(true);
       expect(p2pkhRes.deployedByteMatch).toBe(true);
       expect(p2pkhRes.deployedMinimalData).toBe(true);
-      expect(p2pkhRes.theorem).toContain('parametricCtor_cf_splice_acceptAgrees');
+      expect(p2pkhRes.theorem).toContain('compileHexSafe_complete_cf_acceptAgreesClean');
       expect(p2pkhRes.theorem).toContain('sdkGetLockingScript_splits_codePart_and_state');
       expect(p2pkhRes.theorem).not.toContain('txBound_verifyOnly_capstone');
 
@@ -547,17 +547,28 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     ).rejects.toThrow(/canonical-ctor/);
 
     // 2. Default deployVerifiedContract refuses post-splice direct deployments
+    const splicedBase = makeFullCertifiedArtifact({ deployment: 'direct' });
     const splicedArtifact: RunarArtifact = {
-      ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+      ...splicedBase,
       abi: {
         constructor: { params: [{ name: 'pubKeyHash', type: 'Addr' }] },
         methods: [{ name: 'unlock', params: [], isPublic: true }],
       },
       constructorSlots: [{ paramIndex: 0, byteOffset: 2 }],
     };
+    splicedArtifact.leanCertificate = {
+      ...splicedArtifact.leanCertificate!,
+      abiSha256: computeArtifactAbiSha256(splicedArtifact.abi),
+    };
     await expect(
       deployVerifiedContract(splicedArtifact, ['11'.repeat(20)], fakeProvider, fakeSigner, { satoshis: 1000 }),
     ).rejects.toThrow(/differs from certified template/);
+
+    // 2b. Wave 112 (F10): Default deployVerifiedContract requires abiSha256
+    const missingAbiHash = makeFullCertifiedArtifact({ deployment: 'direct' });
+    await expect(
+      deployVerifiedContract(missingAbiHash, [], fakeProvider, fakeSigner, { satoshis: 1000 }),
+    ).rejects.toThrow(/abiSha256 is required/);
 
     // 3. abiSha256 binding catches tampered ABI metadata
     const baseArtifact = makeFullCertifiedArtifact({ deployment: 'direct' });
@@ -592,5 +603,50 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     const depFail = verifyDeployedLockingScript(wrongDep, []);
     expect(depFail.valid).toBe(false);
     expect(depFail.reasons.some((r) => r.includes('deployedScriptSha256'))).toBe(true);
+
+    // 6. Wave 112 (F10): deployVerifiedContract verifies actual tx output 0 locking script
+    //    before broadcasting and allows valid direct + abiSha256-bound deployment.
+    const validDeployArtifact = makeFullCertifiedArtifact({ deployment: 'direct' });
+    validDeployArtifact.leanCertificate = {
+      ...validDeployArtifact.leanCertificate!,
+      abiSha256: computeArtifactAbiSha256(validDeployArtifact.abi),
+    };
+    const broadcastSpy = vi.fn().mockResolvedValue('ab'.repeat(32));
+    const mockProvider = {
+      getFeeRate: vi.fn().mockResolvedValue(100),
+      getUtxos: vi.fn().mockResolvedValue([
+        {
+          txid: '11'.repeat(32),
+          outputIndex: 0,
+          satoshis: 50000,
+          script: `76a914${'22'.repeat(20)}88ac`,
+        },
+      ]),
+      broadcast: broadcastSpy,
+      getTransaction: vi.fn().mockResolvedValue({
+        txid: 'ab'.repeat(32),
+        version: 1,
+        inputs: [],
+        outputs: [{ satoshis: 1000, script: validDeployArtifact.script }],
+        locktime: 0,
+      }),
+    } as never;
+    const mockSigner = {
+      getAddress: vi.fn().mockResolvedValue('1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa'),
+      getPublicKey: vi.fn().mockResolvedValue(`02${'33'.repeat(32)}`),
+      sign: vi.fn().mockResolvedValue(`30440220${'11'.repeat(32)}0220${'22'.repeat(32)}41`),
+    } as never;
+    const deployed = await deployVerifiedContract(
+      validDeployArtifact,
+      [],
+      mockProvider,
+      mockSigner,
+      { satoshis: 1000 },
+    );
+    expect(deployed.txid).toBe('ab'.repeat(32));
+    expect(deployed.coverageLevel).toBe('deployed-exact');
+    expect(broadcastSpy).toHaveBeenCalledTimes(1);
+    const broadcastTx = broadcastSpy.mock.calls[0]![0];
+    expect(broadcastTx.outputs[0].lockingScript.toHex().toLowerCase()).toBe(validDeployArtifact.script);
   });
 });

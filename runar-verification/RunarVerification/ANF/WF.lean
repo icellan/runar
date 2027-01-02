@@ -387,53 +387,60 @@ private def isPrevOutScriptWitness (name : String) : Bool :=
     let suf := name.drop 15
     !suf.isEmpty && suf.all Char.isDigit
 
+/-- Wave 110 (Audit F4): Fail-closed sighash scan returning `none` if fuel is exhausted
+(NEVER silently skipping bindings beyond the fuel budget!). -/
 private def scanBindingsSighashAux (privates : List ANFMethod) :
-    Nat → Bool → List String → List ANFBinding → SighashScan → SighashScan
-  | 0, _, _, _, acc => acc
-  | _, _, _, [], acc => acc
-  | f + 1, inHelper, visiting, b :: rest, acc =>
-      let acc1 :=
+    Nat → Bool → List String → List ANFBinding → SighashScan → Option SighashScan
+  | 0, _, _, _, _ => none
+  | _, _, _, [], acc => some acc
+  | f + 1, inHelper, visiting, b :: rest, acc => do
+      let acc1 ←
         match b.value with
         | .call fn _ =>
-            { acc with
+            some { acc with
               hasHashPrevouts := acc.hasHashPrevouts || fn == "extractHashPrevouts"
               hasHashSequence := acc.hasHashSequence || fn == "extractHashSequence"
               hasHashOutputs  := acc.hasHashOutputs || fn == "extractOutputHash" || fn == "extractOutputs" }
         | .loadParam n =>
-            { acc with
+            some { acc with
               hasPrevoutScript := acc.hasPrevoutScript || isPrevOutScriptWitness n
               hasOutputAssert  := acc.hasOutputAssert || n == "_serialisedOutputs" }
         | .addOutput _ _ _ | .addRawOutput _ _ =>
-            if inHelper then acc else { acc with stateOutputs := acc.stateOutputs + 1 }
+            some (if inHelper then acc else { acc with stateOutputs := acc.stateOutputs + 1 })
         | .addDataOutput _ _ =>
-            if inHelper then acc else { acc with dataOutputs := acc.dataOutputs + 1 }
+            some (if inHelper then acc else { acc with dataOutputs := acc.dataOutputs + 1 })
         | .checkPreimage _ (some fl) _ =>
-            { acc with checkPreimageFlags := fl :: acc.checkPreimageFlags }
+            some { acc with checkPreimageFlags := fl :: acc.checkPreimageFlags }
         | .methodCall _ mName _ =>
-            if visiting.contains mName then acc
+            if visiting.contains mName then some acc
             else match privates.find? (·.name == mName) with
               | some target =>
                   scanBindingsSighashAux privates f true (mName :: visiting) target.body acc
-              | none => acc
-        | .ifVal _ t e _ =>
-            let accT := scanBindingsSighashAux privates f inHelper visiting t acc
+              | none => some acc
+        | .ifVal _ t e _ => do
+            let accT ← scanBindingsSighashAux privates f inHelper visiting t acc
             scanBindingsSighashAux privates f inHelper visiting e accT
         | .loop _ body _ _ _ =>
             scanBindingsSighashAux privates f inHelper visiting body acc
-        | _ => acc
+        | _ => some acc
       scanBindingsSighashAux privates f inHelper visiting rest acc1
 
-private def hasStateContinuationInBody : Nat → List ANFBinding → Bool
-  | 0, _ => false
-  | _, [] => false
-  | f + 1, b :: rest =>
-      let here :=
+/-- Wave 110 (Audit F4): Fail-closed continuation scan returning `none` if fuel is exhausted. -/
+private def hasStateContinuationInBody : Nat → List ANFBinding → Option Bool
+  | 0, _ => none
+  | _, [] => some false
+  | f + 1, b :: rest => do
+      let here ←
         match b.value with
-        | .updateProp _ _ | .addOutput _ _ _ | .addRawOutput _ _ | .addDataOutput _ _ => true
-        | .ifVal _ t e _ => hasStateContinuationInBody f t || hasStateContinuationInBody f e
+        | .updateProp _ _ | .addOutput _ _ _ | .addRawOutput _ _ | .addDataOutput _ _ => some true
+        | .ifVal _ t e _ => do
+            let ht ← hasStateContinuationInBody f t
+            let he ← hasStateContinuationInBody f e
+            some (ht || he)
         | .loop _ body _ _ _ => hasStateContinuationInBody f body
-        | _ => false
-      here || hasStateContinuationInBody f rest
+        | _ => some false
+      let tl ← hasStateContinuationInBody f rest
+      some (here || tl)
 
 /-- Wave 106 (F4): The exact 6 legal BSV BIP-143 sighash modes matching
 `packages/runar-compiler/src/ir/anf-required-fields.ts` (`SIGHASH_TYPES`):
@@ -464,16 +471,28 @@ def sighashModeUsageOK (stateful : Bool) (scan : SighashScan) (needsContinuation
   let _ := stateful
   validMode && acpOk && seqOk && noneOk && singleOk
 
-/-- F-0128: every `checkPreimage` with an explicit `sighashFlag` in a public method
-must respect the sighash field-usage rules. -/
+/-- F-0128 + Wave 110 (Audit F4): Fail-closed sighash usage check enforcing that:
+1. Scan fuel exhaustion fails closed (`false`, never silently skipping bindings).
+2. Every `checkPreimage` flag satisfies `sighashModeUsageOK`.
+3. When `m.sigHashType = some decl` is declared on the method ABI, `decl` is valid,
+   satisfies `sighashModeUsageOK`, AND every `checkPreimage` flag matches `decl`! -/
 def methodSighashUsageOK (p : ANFProgram) (m : ANFMethod) : Bool :=
   if !m.isPublic then true
   else
     let privates := p.methods.filter (fun q => !q.isPublic && q.name != "constructor")
-    let scan := scanBindingsSighashAux privates 1000 false [] m.body {}
-    let stateful := p.methods.any (fun q => q.isPublic && q.params.any (·.name == "txPreimage"))
-    let needsContinuation := stateful && hasStateContinuationInBody 1000 m.body
-    scan.checkPreimageFlags.all (sighashModeUsageOK stateful scan needsContinuation)
+    let fuel := 100000
+    match scanBindingsSighashAux privates fuel false [] m.body {},
+          hasStateContinuationInBody fuel m.body with
+    | some scan, some hasCont =>
+        let stateful := p.methods.any (fun q => q.isPublic && q.params.any (·.name == "txPreimage"))
+        let needsContinuation := stateful && hasCont
+        let declOk := match m.sigHashType with
+          | none => true
+          | some decl =>
+              sighashModeUsageOK stateful scan needsContinuation decl &&
+              scan.checkPreimageFlags.all (· == decl)
+        declOk && scan.checkPreimageFlags.all (sighashModeUsageOK stateful scan needsContinuation)
+    | _, _ => false
 
 /--
 The full method-level WF check: build the initial scope from contract

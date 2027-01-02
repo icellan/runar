@@ -3927,6 +3927,137 @@ theorem verifyParametric_statefulDispatchNestedCallLowS_sound
   exact parametricCtor_statefulDispatch_nestedCall_splice_acceptAgrees_lowS
     p ctorArgs sel hSelIdx Γ0 codePart sp initialAnf initialStack hVer hValid hSplit hΓ0 hOracle hEntry
 
+/-! ### Wave 109 (Audit F6): Executable Typed Constructor-Argument Validator Implying `ReadonlyCtorArgsValid` -/
+
+/-- Executable Boolean counterpart of `pushValHasValType`. -/
+def pushValHasValTypeB (pv : PushVal) (t : ValType) : Bool :=
+  match pv, t with
+  | .bigint _, .tInt => true
+  | .bool _, .tBool => true
+  | .bytes _, .tBytes => true
+  | _, _ => false
+
+theorem pushValHasValTypeB_sound (pv : PushVal) (t : ValType)
+    (h : pushValHasValTypeB pv t = true) : pushValHasValType pv t := by
+  cases pv <;> cases t <;> simp [pushValHasValTypeB, pushValHasValType] at h ⊢
+
+/-- Executable Boolean counterpart of `pushValHasExactAnfType`.
+Explicitly rejects unexpanded `.array _` and any type/value mismatch. -/
+def pushValHasExactAnfTypeB (pv : PushVal) (ty : ANFType) : Bool :=
+  match ty, pv with
+  | .bigint, .bigint _ => true
+  | .bool, .bool _ => true
+  | .addr, .bytes bs => bs.size == 20
+  | .ripemd160, .bytes bs => bs.size == 20
+  | .sha256, .bytes bs => bs.size == 32
+  | .pubKey, .bytes bs => bs.size == 33
+  | .point, .bytes bs => bs.size == 64
+  | .p256Point, .bytes bs => bs.size == 64
+  | .p384Point, .bytes bs => bs.size == 96
+  | .sig, .bytes bs => decide (2 ≤ bs.size ∧ bs.size ≤ 255)
+  | .rabinPubKey, .bytes bs => decide (2 ≤ bs.size ∧ bs.size ≤ 255)
+  | .rabinSig, .bytes bs => decide (2 ≤ bs.size ∧ bs.size ≤ 255)
+  | .byteString, .bytes bs => decide (bs.size ≤ 255)
+  | .sigHashPreimage, .bytes bs => decide (bs.size ≤ 255)
+  | _, _ => false
+
+theorem pushValHasExactAnfTypeB_sound (pv : PushVal) (ty : ANFType)
+    (h : pushValHasExactAnfTypeB pv ty = true) : pushValHasExactAnfType pv ty := by
+  cases ty <;> cases pv <;> simp [pushValHasExactAnfTypeB, pushValHasExactAnfType] at h ⊢ <;> exact h
+
+/-- Single-slot executable checker directly implying ALL 5 conjuncts of `ReadonlyCtorArgsValid`
+for a property of type `ty` (including `allowedTagsForAnfType ty`, which rejects empty/1-byte
+`SigHashPreimage` because `pushValCanonTag? (.bytes #[]) = some .bytes0AsInt ∉ [.exact]`,
+and rejects unexpanded `.array _`!). -/
+def readonlyCtorArgValidB (ty : ANFType) (pv : PushVal) : Bool :=
+  let vt := (anfTypeToValType ty).getD .tInt
+  pushValHasValTypeB pv vt &&
+  compEmittablePushValExt pv &&
+  pushValMinimalSafe pv &&
+  (match pushValCanonTag? pv with
+   | some t => (allowedTagsForAnfType ty).contains t
+   | none => false) &&
+  pushValHasExactAnfTypeB pv ty
+
+theorem readonlyCtorArgValidB_sound (ty : ANFType) (pv : PushVal)
+    (h : readonlyCtorArgValidB ty pv = true) :
+    pushValHasValType pv ((anfTypeToValType ty).getD .tInt) ∧
+    compEmittablePushValExt pv = true ∧
+    pushValMinimalSafe pv = true ∧
+    (∃ t ∈ allowedTagsForAnfType ty, pushValCanonTag? pv = some t) ∧
+    pushValHasExactAnfType pv ty := by
+  unfold readonlyCtorArgValidB at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨hVt, hEm⟩, hMin⟩, hTag⟩, hExact⟩ := h
+  refine ⟨pushValHasValTypeB_sound pv _ hVt, hEm, hMin, ?_, pushValHasExactAnfTypeB_sound pv ty hExact⟩
+  cases hT : pushValCanonTag? pv with
+  | none => rw [hT] at hTag; cases hTag
+  | some t =>
+      rw [hT] at hTag
+      exact ⟨t, List.elem_iff.mp hTag, rfl⟩
+
+/-- Whole-program executable checker for `ReadonlyCtorArgsValid`. -/
+def readonlyCtorArgsValidB (props : List ANFProperty) (ctorArgs : Nat → PushVal) : Bool :=
+  let ub := unboundCtorProps props
+  (List.range ub.length).all fun i =>
+    match ub[i]? with
+    | some pr => !pr.readonly || readonlyCtorArgValidB pr.type (ctorArgs i)
+    | none => true
+
+/-- **Wave 109 (Audit F6) Soundness Theorem:**
+Whenever `readonlyCtorArgsValidB props ctorArgs = true` (which `runarVerify --verify-deployed`
+checks per-slot directly), `ReadonlyCtorArgsValid props ctorArgs` holds unconditionally! -/
+theorem readonlyCtorArgsValidB_sound (props : List ANFProperty) (ctorArgs : Nat → PushVal)
+    (h : readonlyCtorArgsValidB props ctorArgs = true) :
+    ReadonlyCtorArgsValid props ctorArgs := by
+  intro i pr hGet hRo
+  unfold readonlyCtorArgsValidB at h
+  have hLt : i < (unboundCtorProps props).length := by
+    rcases Nat.lt_or_ge i (unboundCtorProps props).length with hLt | hGe
+    · exact hLt
+    · have hNone : (unboundCtorProps props)[i]? = none := List.getElem?_eq_none hGe
+      rw [hNone] at hGet; cases hGet
+  have hMem : i ∈ List.range (unboundCtorProps props).length := List.mem_range.mpr hLt
+  have hAll := (List.all_eq_true.mp h) i hMem
+  simp only [hGet, hRo, Bool.not_true, Bool.false_or] at hAll
+  have hSlot := readonlyCtorArgValidB_sound pr.type (ctorArgs i) hAll
+  have hVtEq : ctorValTypeAt props i = (anfTypeToValType pr.type).getD .tInt := by
+    unfold ctorValTypeAt; rw [hGet]
+  rw [hVtEq]
+  exact hSlot
+
+/-- Wave 109 (Audit F6) negative witness: empty `SigHashPreimage` (`#[]`) is PROVABLY rejected by
+BOTH `readonlyCtorArgValidB` AND `ReadonlyCtorArgsValid` because `pushValCanonTag? (.bytes #[]) = some .bytes0AsInt ∉ [.exact]`. -/
+theorem emptySigHashPreimage_not_readonlyCtorArgsValid :
+    readonlyCtorArgValidB .sigHashPreimage (.bytes ByteArray.empty) = false ∧
+    ¬ ReadonlyCtorArgsValid
+        [{ name := "pre", type := .sigHashPreimage, readonly := true, initialValue := none }]
+        (fun _ => .bytes ByteArray.empty) := by
+  refine ⟨by decide +kernel, ?_⟩
+  intro hValid
+  have h0 := hValid 0 { name := "pre", type := .sigHashPreimage, readonly := true, initialValue := none } rfl rfl
+  obtain ⟨t, hMem, hTag⟩ := h0.2.2.2.1
+  have hTagVal : pushValCanonTag? (.bytes ByteArray.empty) = some .bytes0AsInt := by decide +kernel
+  rw [hTagVal] at hTag
+  cases hTag
+  simp [allowedTagsForAnfType] at hMem
+
+/-- Wave 109 (Audit F6) negative witness: 1-byte `0x01` `SigHashPreimage` is PROVABLY rejected by
+BOTH `readonlyCtorArgValidB` AND `ReadonlyCtorArgsValid` because `pushValCanonTag? = some .bytes1AsInt ∉ [.exact]`. -/
+theorem sigHashPreimage_1b_not_readonlyCtorArgsValid :
+    readonlyCtorArgValidB .sigHashPreimage (.bytes (ByteArray.mk #[0x01])) = false ∧
+    ¬ ReadonlyCtorArgsValid
+        [{ name := "pre", type := .sigHashPreimage, readonly := true, initialValue := none }]
+        (fun _ => .bytes (ByteArray.mk #[0x01])) := by
+  refine ⟨by decide +kernel, ?_⟩
+  intro hValid
+  have h0 := hValid 0 { name := "pre", type := .sigHashPreimage, readonly := true, initialValue := none } rfl rfl
+  obtain ⟨t, hMem, hTag⟩ := h0.2.2.2.1
+  have hTagVal : pushValCanonTag? (.bytes (ByteArray.mk #[0x01])) = some .bytes1AsInt := by decide +kernel
+  rw [hTagVal] at hTag
+  cases hTag
+  simp [allowedTagsForAnfType] at hMem
+
 end ParametricFullWrapper
 
 /-! ## Section 4: Anti-Vacuity `#guard` Witness & Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
@@ -4003,6 +4134,10 @@ private def sampleUnboundWotsWallet : ANFProgram :=
 #audit_axioms verifyParametric_statefulNestedCallLowS_sound
 #audit_axioms verifyParametric_statefulDispatchLowS_sound
 #audit_axioms verifyParametric_statefulDispatchNestedCallLowS_sound
+#audit_axioms readonlyCtorArgValidB_sound
+#audit_axioms readonlyCtorArgsValidB_sound
+#audit_axioms emptySigHashPreimage_not_readonlyCtorArgsValid
+#audit_axioms sigHashPreimage_1b_not_readonlyCtorArgsValid
 
 end ParametricCtorComplete
 end CompSim

@@ -744,14 +744,13 @@ vectors `pk, sig`, residual stack `extraStack`, and sighash digest `sh` such tha
 5. `env.computeSighash 0 (sig.get! (sig.size - 1)) = some sh ∧ env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh = true`, AND
 6. `enforceCleanStack = true → extraStack = []` (proving both strict v1 clean stack AND that
    arbitrary residual `extraStack` under Chronicle v2 cannot bypass authorization)! -/
-theorem p2pkh_any_wire_spend_implies_authorized
+theorem p2pkh_lock_accept_implies_authorized
     (env : BsvConsensusEnv) (enforceCleanStack : Bool)
-    (pkh unlockBytes : ByteArray) (afterUnlock : StackState)
+    (pkh : ByteArray) (afterUnlock : StackState)
     (h20 : pkh.size = 20)
     (hPG : env.flags.postGenesis = true)
     (hStrict : env.flags.requireStrictEnc = true)
     (hCS0 : env.codeSepOffset = 0)
-    (_hUnlock : runBsvConsensusBytesStrict env unlockBytes {} = .ok afterUnlock)
     (hAccept : scriptAcceptsBsv enforceCleanStack
       (runBsvConsensusBytesStrict env (p2pkhLock25 pkh) { afterUnlock with altstack := [] }) = true) :
     ∃ (vPk vSig : Value) (pk sig sh : ByteArray) (extraStack : List Value),
@@ -924,6 +923,27 @@ theorem p2pkh_any_wire_spend_implies_authorized
                                       | cons _ _ => simp [scriptAcceptsBsv] at hAccept
                                     exact ⟨vPk, vSig, pk, sig, sh, extraStack, rfl, hPkB, hSigB, hHash, hEnc, hSH, hVfy, hCleanImp⟩
           · rw [if_neg hHashEq] at hAccept; simp [scriptAcceptsBsv] at hAccept
+
+theorem p2pkh_any_wire_spend_implies_authorized
+    (env : BsvConsensusEnv) (enforceCleanStack : Bool)
+    (pkh unlockBytes : ByteArray) (afterUnlock : StackState)
+    (h20 : pkh.size = 20)
+    (hPG : env.flags.postGenesis = true)
+    (hStrict : env.flags.requireStrictEnc = true)
+    (hCS0 : env.codeSepOffset = 0)
+    (_hUnlock : runBsvConsensusBytesStrict env unlockBytes {} = .ok afterUnlock)
+    (hAccept : scriptAcceptsBsv enforceCleanStack
+      (runBsvConsensusBytesStrict env (p2pkhLock25 pkh) { afterUnlock with altstack := [] }) = true) :
+    ∃ (vPk vSig : Value) (pk sig sh : ByteArray) (extraStack : List Value),
+      afterUnlock.stack = vPk :: vSig :: extraStack ∧
+      asBytesNum? vPk = some pk ∧
+      asBytesNum? vSig = some sig ∧
+      ANF.Eval.Crypto.hash160 pk = pkh ∧
+      checkStrictSigAndPubKeyEnc sig pk = .ok true ∧
+      env.computeSighash 0 (sig.get! (sig.size - 1)) = some sh ∧
+      env.ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh = true ∧
+      (enforceCleanStack = true → extraStack = []) :=
+  p2pkh_lock_accept_implies_authorized env enforceCleanStack pkh afterUnlock h20 hPG hStrict hCS0 hAccept
 
 private theorem checkSigPushOnlyFuel_directPush (fuel : Nat) (bs : ByteArray) (tail : List UInt8)
     (hLo : 2 ≤ bs.size) (hHi : bs.size ≤ 75)
@@ -1174,6 +1194,539 @@ theorem p2pkh_wire_spend_accepts_of_authorized_sig
     cases enforceCleanStack <;> rfl
   exact ⟨hPushOnly, hRunUnlock, hRunLock⟩
 
+/-! ## Part 3b (Wave 111B, Audit F3): Compiled `P2PKH` ANF Program → `compileSafe` / `compileHexSafe`
+→ Concrete `bsvConsensusEnvOfSpendingTx` / `bsvConsensusEnvOfUnlockScript` Forward & Converse,
+and General `compileHexSafe` → `runBsvConsensusBytesStrict` Transfer -/
+
+/-- Exact `P2PKH` public `unlock(sig: Sig, pubKey: PubKey)` ANF method matching
+`conformance/tests/basic-p2pkh/expected-ir.json`. -/
+def compiledP2pkhUnlockMethod : ANFMethod := {
+  name := "unlock"
+  params := [{ name := "sig", type := .sig }, { name := "pubKey", type := .pubKey }]
+  isPublic := true
+  body :=
+    [ .mk "t0" (.loadParam "pubKey")
+    , .mk "t1" (.call "hash160" ["t0"])
+    , .mk "t2" (.loadProp "pubKeyHash")
+    , .mk "t3" (.binOp "===" "t1" "t2" (some "bytes"))
+    , .mk "t4" (.assert "t3")
+    , .mk "t5" (.loadParam "sig")
+    , .mk "t6" (.loadParam "pubKey")
+    , .mk "t7" (.call "checkSig" ["t5", "t6"])
+    , .mk "t8" (.assert "t7") ]
+}
+
+/-- Unbound `P2PKH` template matching `conformance/tests/basic-p2pkh/expected-ir.json`. -/
+def compiledP2pkhTemplate : ANFProgram := {
+  contractName := "P2PKH"
+  properties := [{ name := "pubKeyHash", type := .addr, readonly := true, initialValue := none }]
+  methods :=
+    [ { name := "constructor"
+        params := [{ name := "pubKeyHash", type := .addr }]
+        isPublic := false
+        body :=
+          [ .mk "t0" (.loadProp "pubKeyHash")
+          , .mk "t1" (.call "super" ["t0"])
+          , .mk "t2" (.loadProp "pubKeyHash")
+          , .mk "t3" (.updateProp "pubKeyHash" "t2") ] }
+    , compiledP2pkhUnlockMethod ]
+}
+
+/-- Bound `P2PKH` ANF program with `pubKeyHash` instantiated to `pkh : ByteArray`. -/
+def compiledP2pkhProgram (pkh : ByteArray) : ANFProgram :=
+  bindReadonlyCtorProgram compiledP2pkhTemplate (fun _ => .bytes pkh)
+
+/-- **Wave 111B Compiler Exactness (`compileSafe_compiledP2pkh_eq_p2pkhLock25`, Audit F3):**
+For **EVERY** 20-byte `pkh : ByteArray`, compiling `compiledP2pkhProgram pkh` through the real
+executable compiler (`Pipeline.compileSafe`) produces **EXACTLY** the 25-byte mainnet P2PKH
+locking script `p2pkhLock25 pkh` (`76 a9 14 <20B pkh> 88 ac`)! -/
+theorem compileSafe_compiledP2pkh_eq_p2pkhLock25 (pkh : ByteArray) (h20 : pkh.size = 20) :
+    Pipeline.compileSafe (compiledP2pkhProgram pkh) = .ok (p2pkhLock25 pkh) := by
+  have hLowOps : (Lower.lowerMethod compiledP2pkhTemplate.methods
+      (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+      compiledP2pkhUnlockMethod).ops =
+      [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+       .swap, .swap, .opcode "OP_EQUAL", .opcode "OP_VERIFY",
+       .swap, .swap, .swap, .swap, .opcode "OP_CHECKSIG"] := by
+    have hProps : bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh) =
+        [{ name := "pubKeyHash", type := .addr, readonly := true, initialValue := some (.bytes pkh) }] := rfl
+    rw [hProps]
+    let ps : List ANFProperty :=
+      [{ name := "pubKeyHash", type := .addr, readonly := true, initialValue := some (.bytes pkh) }]
+    let lu : List (String × Nat) :=
+      [("t7", 8), ("t6", 7), ("t5", 7), ("pubKey", 6), ("sig", 5), ("t3", 4), ("t2", 3), ("t1", 3), ("t0", 1)]
+    let tll : List String := ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]
+    have h1 : Lower.bindingsUseDeserializeState compiledP2pkhUnlockMethod.body = false := by
+      simp only [compiledP2pkhUnlockMethod, Lower.bindingsUseDeserializeState]; rfl
+    have h2 : Lower.bindingsUseCheckPreimage compiledP2pkhUnlockMethod.body = false := by
+      simp only [compiledP2pkhUnlockMethod, Lower.bindingsUseCheckPreimage]; rfl
+    have h3 : Lower.bindingsUseCodePart compiledP2pkhUnlockMethod.body = false := by
+      simp only [compiledP2pkhUnlockMethod, Lower.bindingsUseCodePart]; rfl
+    have h4 : Lower.bindingsReadVarLenState compiledP2pkhTemplate.methods (Lower.varLenPropNames ps)
+        compiledP2pkhTemplate.methods.length compiledP2pkhUnlockMethod.body = false := by
+      simp only [compiledP2pkhTemplate, compiledP2pkhUnlockMethod, ps,
+        Lower.varLenPropNames, Lower.bindingsReadVarLenState]; rfl
+    have h5 : Lower.collectConstInts compiledP2pkhUnlockMethod.body = [] := by
+      simp only [compiledP2pkhUnlockMethod, Lower.collectConstInts]; rfl
+    have h6 : Lower.collectRawSlots compiledP2pkhUnlockMethod.body = [] := by
+      simp only [compiledP2pkhUnlockMethod, Lower.collectRawSlots, Lower.collectRawSlotsGo]; rfl
+    have h7 : Lower.arrayElemsOf compiledP2pkhUnlockMethod.body = [] := by
+      simp [compiledP2pkhUnlockMethod, Lower.arrayElemsOf]
+    have h9 : Lower.computeLastUses compiledP2pkhUnlockMethod.body = lu := by
+      simp only [compiledP2pkhUnlockMethod, lu, Lower.computeLastUses,
+        Lower.computeLastUses.go, Lower.collectRefs]; rfl
+    have h10 : Lower.extendLastUsesForHelpers compiledP2pkhTemplate.methods ps
+        compiledP2pkhUnlockMethod.body (Lower.computeLastUses compiledP2pkhUnlockMethod.body) = lu := by
+      rw [h9]
+      simp only [compiledP2pkhTemplate, compiledP2pkhUnlockMethod, ps, lu,
+        Lower.extendLastUsesForHelpers, Lower.extendLastUsesForHelpers.go]; rfl
+    have step1 : ∀ (i : Nat) (sm : Lower.StackMap) (bn : String) (v : ANFValue) (rest : List ANFBinding)
+        (ops1 : List StackOp) (sm1 : Lower.StackMap),
+        Lower.valueHasGetStateScript v = false →
+        Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget i lu [] tll [] sm bn v [] false [] [] =
+          (ops1, sm1, tll) →
+        Lower.lowerBindingsP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget i lu [] tll [] sm
+          (ANFBinding.mk bn v :: rest) [] false [] =
+          let (ops2, sm2) := Lower.lowerBindingsP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget
+            (i + 1) lu [] tll [] sm1 rest [] false []
+          (ops1 ++ ops2, sm2) := by
+      intro i sm bn v rest ops1 sm1 hgs hv
+      rw [Lower.lowerBindingsP]
+      simp only [hgs, Bool.false_eq_true, ite_false]
+      rw [hv]
+    have hNotExtHash : ("hash160" : String).startsWith "extract" = false := by decide +kernel
+    have hNotExtSig : ("checkSig" : String).startsWith "extract" = false := by decide +kernel
+    have v0 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 0 lu [] tll []
+        [some "pubKey", some "sig"] "t0" (.loadParam "pubKey") [] false [] [] =
+        ([.dup], [some "t0", some "pubKey", some "sig"], tll) := by unfold Lower.lowerValueP; rfl
+    have v1 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 1 lu [] tll []
+        [some "t0", some "pubKey", some "sig"] "t1" (.call "hash160" ["t0"]) [] false [] [] =
+        ([.opcode "OP_HASH160"], [some "t1", some "pubKey", some "sig"], tll) := by
+      unfold Lower.lowerValueP; simp only [Lower.isExtractor, hNotExtHash]; simp; exact ⟨rfl, rfl⟩
+    have v2 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 2 lu [] tll []
+        [some "t1", some "pubKey", some "sig"] "t2" (.loadProp "pubKeyHash") [] false [] [] =
+        ([.push (.bytes pkh)], [some "t2", some "t1", some "pubKey", some "sig"], tll) := by
+      unfold Lower.lowerValueP; rfl
+    have v3 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 3 lu [] tll []
+        [some "t2", some "t1", some "pubKey", some "sig"] "t3" (.binOp "===" "t1" "t2" (some "bytes")) [] false [] [] =
+        ([.swap, .swap, .opcode "OP_EQUAL"], [some "t3", some "pubKey", some "sig"], tll) := by
+      unfold Lower.lowerValueP; rfl
+    have v4 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 4 lu [] tll []
+        [some "t3", some "pubKey", some "sig"] "t4" (.assert "t3") [] false [] [] =
+        ([.opcode "OP_VERIFY"], [some "pubKey", some "sig"], tll) := by unfold Lower.lowerValueP; rfl
+    have v5 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 5 lu [] tll []
+        [some "pubKey", some "sig"] "t5" (.loadParam "sig") [] false [] [] =
+        ([.swap], [some "t5", some "pubKey"], tll) := by unfold Lower.lowerValueP; rfl
+    have v6 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 6 lu [] tll []
+        [some "t5", some "pubKey"] "t6" (.loadParam "pubKey") [] false [] [] =
+        ([.swap], [some "t6", some "t5"], tll) := by unfold Lower.lowerValueP; rfl
+    have v7 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 7 lu [] tll []
+        [some "t6", some "t5"] "t7" (.call "checkSig" ["t5", "t6"]) [] false [] [] =
+        ([.swap, .swap, .opcode "OP_CHECKSIG"], [some "t7"], tll) := by
+      unfold Lower.lowerValueP; simp only [Lower.isExtractor, hNotExtSig]; simp; exact ⟨rfl, rfl⟩
+    have v8 : Lower.lowerValueP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 8 lu [] tll []
+        [some "t7"] "t8" (.assert "t7") [] false [] [] =
+        ([.opcode "OP_VERIFY"], [], tll) := by unfold Lower.lowerValueP; rfl
+    have hStep : Lower.lowerBindingsP compiledP2pkhTemplate.methods ps Lower.defaultInlineBudget 0 lu [] tll []
+        [some "pubKey", some "sig"] compiledP2pkhUnlockMethod.body [] false [] =
+        ([.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+          .swap, .swap, .opcode "OP_EQUAL", .opcode "OP_VERIFY",
+          .swap, .swap, .swap, .swap, .opcode "OP_CHECKSIG", .opcode "OP_VERIFY"],
+         []) := by
+      dsimp only [compiledP2pkhUnlockMethod]
+      rw [step1 _ _ _ _ _ _ _ rfl v0]
+      rw [step1 _ _ _ _ _ _ _ rfl v1]
+      rw [step1 _ _ _ _ _ _ _ rfl v2]
+      rw [step1 _ _ _ _ _ _ _ rfl v3]
+      rw [step1 _ _ _ _ _ _ _ rfl v4]
+      rw [step1 _ _ _ _ _ _ _ rfl v5]
+      rw [step1 _ _ _ _ _ _ _ rfl v6]
+      rw [step1 _ _ _ _ _ _ _ rfl v7]
+      rw [step1 _ _ _ _ _ _ _ rfl v8]
+      rw [Lower.lowerBindingsP]
+      rfl
+    unfold Lower.lowerMethod Lower.lowerMethodCore Lower.shadowRenameMethod
+    dsimp only
+    rw [h1]
+    simp only [Bool.false_and, Bool.false_eq_true, ite_false]
+    rw [h2, h3, h4, h5, h6, h7, h10]
+    have hEndA : Lower.bodyEndsInAssert compiledP2pkhUnlockMethod.body = true := rfl
+    have hEndI : Lower.bodyEndsInIf compiledP2pkhUnlockMethod.body = false := rfl
+    have hTll : List.map (fun b => b.name) compiledP2pkhUnlockMethod.body = tll := rfl
+    have hInit : (List.map (fun x => some x.name) compiledP2pkhUnlockMethod.params).reverse =
+        [some "pubKey", some "sig"] := rfl
+    rw [hEndA, hEndI, hTll, hInit]
+    simp only [Bool.and_false, Bool.false_or, Bool.false_eq_true, ite_false]
+    change (let (rawOps, finalSm) := Lower.lowerBindingsP compiledP2pkhTemplate.methods ps
+              Lower.defaultInlineBudget 0 lu [] tll [] [some "pubKey", some "sig"]
+              compiledP2pkhUnlockMethod.body [] false []
+            let endsInOpVerify := match rawOps.getLast? with | some (StackOp.opcode "OP_VERIFY") => true | _ => false
+            let opsAfterAssert := if (true && endsInOpVerify) = true then rawOps.dropLast else rawOps
+            let droppedTerminalVerify := true && endsInOpVerify
+            let depthAfterBody := finalSm.length + if droppedTerminalVerify = true then 1 else 0
+            let nipCount := if (true && decide (depthAfterBody > 1)) = true then depthAfterBody - 1 else 0
+            opsAfterAssert ++ List.replicate nipCount StackOp.nip) = _
+    rw [hStep]
+    rfl
+  have hLowName : (Lower.lowerMethod compiledP2pkhTemplate.methods
+      (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+      compiledP2pkhUnlockMethod).name = "unlock" :=
+    Lower.lowerMethod_name _ _ _
+  have hPeepOps : Pipeline.peepholeMethodOps
+      [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+       .swap, .swap, .opcode "OP_EQUAL", .opcode "OP_VERIFY",
+       .swap, .swap, .swap, .swap, .opcode "OP_CHECKSIG"] =
+      [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+       .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] := by
+    unfold Pipeline.peepholeMethodOps
+    have hp1 : Peephole.peepholePassAll
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .swap, .swap, .opcode "OP_EQUAL", .opcode "OP_VERIFY",
+         .swap, .swap, .swap, .swap, .opcode "OP_CHECKSIG"] =
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] := by
+      simp [Peephole.peepholePassAll, Peephole.peepholePassAllFlat, Peephole.passAllInner15_def,
+        Peephole.passStage1_def, Peephole.passStage2_def, Peephole.passStage3_def, Peephole.passStage4_def,
+        Peephole.preprocessIfOps, Peephole.preprocessOpListReversedAux, Peephole.preprocessOp,
+        Peephole.applyDropAfterPush, Peephole.applyDupDrop, Peephole.applyDoubleSwap,
+        Peephole.applyPushPushAdd, Peephole.applyPushPushSub, Peephole.applyPushPushMul,
+        Peephole.applyOneAdd, Peephole.applyOneSub, Peephole.applyGuardedDoubleNot,
+        Peephole.applyGuardedDoubleNotAux, Peephole.applyDoubleOver, Peephole.applyDoubleDrop,
+        Peephole.applyDoubleSha256, Peephole.applyCheckMultiSigVerifyFuse, Peephole.applyZeroNumEqual,
+        Peephole.applyNumEqualVerifyFuse, Peephole.applyCheckSigVerifyFuse, Peephole.applyEqualVerifyFuse]
+    rw [hp1]
+    have hp2 : Peephole.peepholePostFold
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] =
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] := by
+      simp [Peephole.peepholePostFold, Peephole.postFoldList, Peephole.postFoldOp,
+        Peephole.applyPushOneAdd, Peephole.applyPushOneSub]
+    rw [hp2]
+    have hp3 : Peephole.peepholeChainFold
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] =
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] := by
+      simp [Peephole.peepholeChainFold, Peephole.chainFoldFixpointFlat, Peephole.chainFoldListTRgo,
+        Peephole.chainFoldOp, Peephole.applyPushAddPushAdd, Peephole.applyPushAddPushSub]
+    rw [hp3]
+    simp [Peephole.peepholeRollPickFold, Peephole.rollPickFixpointFlat, Peephole.rollPickListTRgo,
+      Peephole.rollPickOp, Peephole.applyRollPickFold, Peephole.rollPickRewriteOne,
+      Peephole.applyRot3Elim]
+  have hEncPkh : Script.Emit.encodePushVal (.bytes pkh) = ByteArray.mk #[0x14] ++ pkh := by
+    unfold Script.Emit.encodePushVal Script.Emit.encodePushBytes Script.Emit.encodePushData
+    simp only [h20]
+    rfl
+  have hEmit : Script.Emit.emitFast
+      { contractName := "P2PKH"
+        methods := [{ name := "unlock"
+                      ops := [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+                              .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"]
+                      maxStackDepth := (Lower.lowerMethod compiledP2pkhTemplate.methods
+                        (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+                        compiledP2pkhUnlockMethod).maxStackDepth
+                      needsCodeSeparator := (Lower.lowerMethod compiledP2pkhTemplate.methods
+                        (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+                        compiledP2pkhUnlockMethod).needsCodeSeparator }] } = p2pkhLock25 pkh := by
+    rw [← RunarVerification.Script.Emit.emit_eq_emitFast]
+    have hOps : Emit.emitOps
+        [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+         .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] = p2pkhLock25 pkh := by
+      rw [Emit.emitOps, Emit.emitOps, Emit.emitOps, Emit.emitOps, Emit.emitOps, Emit.emitOps]
+      simp only [Emit.emitStackOp, hEncPkh, opcodeByName?]
+      apply byteArray_eq_of_toList_eq_wuc
+      rw [p2pkhLock25_toList_wuc]
+      simp [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    simpa [Emit.emit, Emit.publicMethodsOf, Emit.isPublicStackMethod, Emit.emitMethod] using hOps
+  unfold Pipeline.compileSafe Pipeline.peepholeProgram Lower.lower compiledP2pkhProgram bindReadonlyCtorProgram
+  simp only [compiledP2pkhTemplate, List.filter]
+  change (do
+    let stack : StackProgram :=
+      { contractName := "P2PKH"
+        methods := [{ (Lower.lowerMethod compiledP2pkhTemplate.methods
+            (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+            compiledP2pkhUnlockMethod) with
+          ops := Pipeline.peepholeMethodOps (Lower.lowerMethod compiledP2pkhTemplate.methods
+            (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+            compiledP2pkhUnlockMethod).ops }] }
+    Pipeline.validateStackProgram stack
+    .ok (Script.Emit.emitFast stack)) = .ok (p2pkhLock25 pkh)
+  rw [hLowOps, hPeepOps]
+  have hNameEq : ∀ (m : StackMethod), m.name = "unlock" →
+      { m with ops := [.dup, .opcode "OP_HASH160", .push (.bytes pkh), .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"] } =
+      { name := "unlock"
+        ops := [.dup, .opcode "OP_HASH160", .push (.bytes pkh), .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"]
+        maxStackDepth := m.maxStackDepth
+        needsCodeSeparator := m.needsCodeSeparator } := by
+    intro m hm; cases m; simp only at hm; subst hm; rfl
+  rw [hNameEq _ hLowName]
+  have hVal : Pipeline.validateStackProgram
+      { contractName := "P2PKH"
+        methods := [{ name := "unlock"
+                      ops := [.dup, .opcode "OP_HASH160", .push (.bytes pkh),
+                              .opcode "OP_EQUALVERIFY", .opcode "OP_CHECKSIG"]
+                      maxStackDepth := (Lower.lowerMethod compiledP2pkhTemplate.methods
+                        (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+                        compiledP2pkhUnlockMethod).maxStackDepth
+                      needsCodeSeparator := (Lower.lowerMethod compiledP2pkhTemplate.methods
+                        (bindReadonlyCtorProps compiledP2pkhTemplate.properties (fun _ => .bytes pkh))
+                        compiledP2pkhUnlockMethod).needsCodeSeparator }] } = .ok () := by
+    have hns1 : ("OP_HASH160" : String).startsWith "OP_RUNAR_" = false := by decide +kernel
+    have hns2 : ("OP_EQUALVERIFY" : String).startsWith "OP_RUNAR_" = false := by decide +kernel
+    have hns3 : ("OP_CHECKSIG" : String).startsWith "OP_RUNAR_" = false := by decide +kernel
+    unfold Pipeline.validateStackProgram Pipeline.validateStackMethod
+    simp [Pipeline.validateStackOps, Pipeline.validateStackOp, Bind.bind, Except.bind,
+      Pure.pure, Except.pure, forIn, hns1, hns2, hns3, opcodeByName?]
+  simp only [Bind.bind, Except.bind, hVal, hEmit]
+
+/-- **Wave 111B Headline Converse on Compiled `P2PKH` + Real `SpendingTx` (`compiled_p2pkh_txBound_any_wire_spend_implies_authorized`, Audit F3):**
+Directly binds `Pipeline.compileSafe (compiledP2pkhProgram pkh) = .ok deployedBytes` to the concrete
+transaction-bound BSV consensus environments `bsvConsensusEnvOfUnlockScript` and
+`bsvConsensusEnvOfSpendingTx` (NO hand-written script, NO abstract `env`)!
+For ANY 20-byte `pkh`, ANY `SpendingTx`, ANY `inputIdx`, ANY `ecdsaVerify`, ANY `flags` with
+`postGenesis = true` and `requireStrictEnc = true`, ANY `enforceCleanStack : Bool` (strict v1 OR
+Chronicle v2), and ANY raw wire `unlockBytes`:
+If `runBsvConsensusBytesStrict unlockEnv unlockBytes {} = .ok afterUnlock` and
+`scriptAcceptsBsv enforceCleanStack (runBsvConsensusBytesStrict lockEnv deployedBytes { afterUnlock with altstack := [] }) = true`,
+THEN there exist wire stack values `vPk, vSig`, normalized bytes `pk, sig`, BIP-143 preimage `pre`,
+and residual `extraStack` such that:
+1. `deployedBytes = p2pkhLock25 pkh`,
+2. `afterUnlock.stack = vPk :: vSig :: extraStack`,
+3. `asBytesNum? vPk = some pk ∧ asBytesNum? vSig = some sig ∧ ANF.Eval.Crypto.hash160 pk = pkh`,
+4. `checkStrictSigAndPubKeyEnc sig pk = .ok true`,
+5. `serializeBip143Preimage tx inputIdx deployedBytes (sig.get! (sig.size - 1)) = some pre` AND
+   `ecdsaVerify (sig.extract 0 (sig.size - 1)) pk (ANF.Eval.Crypto.hash256 pre) = true`, AND
+6. `enforceCleanStack = true → extraStack = []`! -/
+theorem compiled_p2pkh_txBound_any_wire_spend_implies_authorized
+    (pkh unlockBytes deployedBytes : ByteArray)
+    (tx : SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (enforceCleanStack : Bool)
+    (afterUnlock : StackState)
+    (h20 : pkh.size = 20)
+    (hPG : flags.postGenesis = true)
+    (hStrict : flags.requireStrictEnc = true)
+    (hComp : Pipeline.compileSafe (compiledP2pkhProgram pkh) = .ok deployedBytes)
+    (hUnlock : runBsvConsensusBytesStrict
+      (bsvConsensusEnvOfUnlockScript tx inputIdx unlockBytes deployedBytes ecdsaVerify flags)
+      unlockBytes {} = .ok afterUnlock)
+    (hAccept : scriptAcceptsBsv enforceCleanStack
+      (runBsvConsensusBytesStrict
+        (bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)
+        deployedBytes { afterUnlock with altstack := [] }) = true) :
+    deployedBytes = p2pkhLock25 pkh ∧
+    ∃ (vPk vSig : Value) (pk sig pre : ByteArray) (extraStack : List Value),
+      afterUnlock.stack = vPk :: vSig :: extraStack ∧
+      asBytesNum? vPk = some pk ∧
+      asBytesNum? vSig = some sig ∧
+      ANF.Eval.Crypto.hash160 pk = pkh ∧
+      checkStrictSigAndPubKeyEnc sig pk = .ok true ∧
+      serializeBip143Preimage tx inputIdx deployedBytes (sig.get! (sig.size - 1)) = some pre ∧
+      ecdsaVerify (sig.extract 0 (sig.size - 1)) pk (ANF.Eval.Crypto.hash256 pre) = true ∧
+      (enforceCleanStack = true → extraStack = []) := by
+  have hEq : deployedBytes = p2pkhLock25 pkh := by
+    rw [compileSafe_compiledP2pkh_eq_p2pkhLock25 pkh h20] at hComp
+    exact (Except.ok.inj hComp).symm
+  subst hEq
+  let lockEnv := bsvConsensusEnvOfSpendingTx tx inputIdx (p2pkhLock25 pkh) ecdsaVerify flags
+  have _ := hUnlock
+  have hAuth := p2pkh_lock_accept_implies_authorized lockEnv enforceCleanStack pkh afterUnlock
+    h20 hPG hStrict rfl hAccept
+  obtain ⟨vPk, vSig, pk, sig, sh, extraStack, hStk, hPkB, hSigB, hHash, hEnc, hSH, hVfy, hClean⟩ := hAuth
+  -- Unfold `lockEnv.computeSighash 0 (sig.get! (sig.size - 1)) = some sh` to real BIP-143 preimage!
+  have hExt0 : (p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size = p2pkhLock25 pkh := by
+    apply ByteArray.ext; apply Array.ext
+    · change ((p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size).size = (p2pkhLock25 pkh).size
+      rw [ByteArray.size_extract]; omega
+    · intro i hi1 hi2
+      have hG : ((p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size)[i]'hi1 =
+          (p2pkhLock25 pkh)[0 + i]'(by
+            change i < ((p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size).size at hi1
+            rw [ByteArray.size_extract] at hi1; omega) := ByteArray.getElem_extract ..
+      simp only [Nat.zero_add] at hG
+      exact hG
+  unfold lockEnv bsvConsensusEnvOfSpendingTx at hSH hVfy
+  dsimp only at hSH hVfy
+  rw [hExt0] at hSH
+  cases hCtx : txContextOfSpendingTx tx inputIdx (p2pkhLock25 pkh) (sig.get! (sig.size - 1)) with
+  | none => rw [hCtx] at hSH; cases hSH
+  | some ctx =>
+      rw [hCtx] at hSH
+      simp only [Option.map_some, Option.some.injEq] at hSH
+      subst hSH
+      have hPreEq : serializeBip143Preimage tx inputIdx (p2pkhLock25 pkh) (sig.get! (sig.size - 1)) =
+          some (TxContext.buildPreimage ctx) := by
+        unfold serializeBip143Preimage; rw [hCtx]; rfl
+      exact ⟨rfl, vPk, vSig, pk, sig, TxContext.buildPreimage ctx, extraStack, hStk, hPkB, hSigB, hHash, hEnc, hPreEq, hVfy, hClean⟩
+
+/-- **Wave 111B Headline Forward Spendability on Compiled `P2PKH` + Real `SpendingTx`
+(`compiled_p2pkh_txBound_wire_spend_accepts_of_authorized_sig`, Audit F3):**
+Directly on `Pipeline.compileSafe (compiledP2pkhProgram pkh) = .ok deployedBytes` and the concrete
+BIP-143 transaction environments `bsvConsensusEnvOfUnlockScript` + `bsvConsensusEnvOfSpendingTx`! -/
+theorem compiled_p2pkh_txBound_wire_spend_accepts_of_authorized_sig
+    (pkh pk sig pre deployedBytes : ByteArray)
+    (tx : SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (enforceCleanStack : Bool)
+    (h20 : pkh.size = 20)
+    (hSigLo : 2 ≤ sig.size) (hSigHi : sig.size ≤ 75)
+    (hPkLo : 2 ≤ pk.size) (hPkHi : pk.size ≤ 75)
+    (hPG : flags.postGenesis = true)
+    (hStrict : flags.requireStrictEnc = true)
+    (hComp : Pipeline.compileSafe (compiledP2pkhProgram pkh) = .ok deployedBytes)
+    (hHash : ANF.Eval.Crypto.hash160 pk = pkh)
+    (hEnc : checkStrictSigAndPubKeyEnc sig pk = .ok true)
+    (hPre : serializeBip143Preimage tx inputIdx deployedBytes (sig.get! (sig.size - 1)) = some pre)
+    (hVfy : ecdsaVerify (sig.extract 0 (sig.size - 1)) pk (ANF.Eval.Crypto.hash256 pre) = true) :
+    let unlockBytes := emitDirectPush sig ++ emitDirectPush pk
+    let unlockEnv := bsvConsensusEnvOfUnlockScript tx inputIdx unlockBytes deployedBytes ecdsaVerify flags
+    let lockEnv := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    checkSigPushOnlyBytes unlockBytes = true ∧
+    runBsvConsensusBytesStrict unlockEnv unlockBytes {} =
+      .ok { stack := [.vBytes pk, .vBytes sig], altstack := [] } ∧
+    scriptAcceptsBsv enforceCleanStack
+      (runBsvConsensusBytesStrict lockEnv deployedBytes { stack := [.vBytes pk, .vBytes sig], altstack := [] }) = true := by
+  have hEq : deployedBytes = p2pkhLock25 pkh := by
+    rw [compileSafe_compiledP2pkh_eq_p2pkhLock25 pkh h20] at hComp
+    exact (Except.ok.inj hComp).symm
+  subst hEq
+  let unlockBytes := emitDirectPush sig ++ emitDirectPush pk
+  let unlockEnv := bsvConsensusEnvOfUnlockScript tx inputIdx unlockBytes (p2pkhLock25 pkh) ecdsaVerify flags
+  let lockEnv := bsvConsensusEnvOfSpendingTx tx inputIdx (p2pkhLock25 pkh) ecdsaVerify flags
+  have hExt0 : (p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size = p2pkhLock25 pkh := by
+    apply ByteArray.ext; apply Array.ext
+    · change ((p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size).size = (p2pkhLock25 pkh).size
+      rw [ByteArray.size_extract]; omega
+    · intro i hi1 hi2
+      have hG : ((p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size)[i]'hi1 =
+          (p2pkhLock25 pkh)[0 + i]'(by
+            change i < ((p2pkhLock25 pkh).extract 0 (p2pkhLock25 pkh).size).size at hi1
+            rw [ByteArray.size_extract] at hi1; omega) := ByteArray.getElem_extract ..
+      simp only [Nat.zero_add] at hG
+      exact hG
+  have hSH : lockEnv.computeSighash 0 (sig.get! (sig.size - 1)) = some (ANF.Eval.Crypto.hash256 pre) := by
+    unfold lockEnv bsvConsensusEnvOfSpendingTx
+    dsimp only; rw [hExt0]
+    unfold serializeBip143Preimage at hPre
+    cases hCtx : txContextOfSpendingTx tx inputIdx (p2pkhLock25 pkh) (sig.get! (sig.size - 1)) with
+    | none => rw [hCtx] at hPre; cases hPre
+    | some ctx =>
+        rw [hCtx] at hPre
+        simp only [Option.map_some, Option.some.injEq] at hPre
+        subst hPre; rfl
+  have hFwdLock := p2pkh_wire_spend_accepts_of_authorized_sig lockEnv enforceCleanStack
+    pkh pk sig (ANF.Eval.Crypto.hash256 pre) h20 hSigLo hSigHi hPkLo hPkHi hPG hStrict rfl hHash hEnc hSH hVfy
+  -- Unlock script contains only direct pushes (never executes OP_CHECKSIG), so its result is
+  -- identical under `unlockEnv` (independent of `computeSighash`).
+  have hRunUnlock :
+      runBsvConsensusBytesStrict unlockEnv unlockBytes {} =
+        .ok { stack := [.vBytes pk, .vBytes sig], altstack := [] } := by
+    have hUnlockList : unlockBytes.toList =
+        UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ []))) := by
+      unfold unlockBytes emitDirectPush
+      rw [RunarVerification.Script.Parse.ByteArray.toList_append,
+          RunarVerification.Script.Parse.ByteArray.toList_append,
+          RunarVerification.Script.Parse.ByteArray.toList_append]
+      simp [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    have hSL : sig.toList.length = sig.size := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+    have hPL : pk.toList.length = pk.size := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+    have hUnlockClean : codePrefixCleanForOpReturn unlockBytes.toList 0 = true := by
+      rw [hUnlockList]
+      exact cleanPrefix_directPush sig _ hSigLo hSigHi
+        (cleanPrefix_directPush pk [] hPkLo hPkHi (by simp [codePrefixCleanForOpReturn]))
+    have hUnlockSplit := splitTopLevelOpReturn_clean_self _ hUnlockClean
+    have hPkNotRP : UInt8.ofNat pk.size ≠ 0x7a ∧ UInt8.ofNat pk.size ≠ 0x79 := by
+      have hN : (UInt8.ofNat pk.size).toNat = pk.size := by change pk.size % 256 = pk.size; omega
+      constructor
+      · intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change pk.size = 122 at this; omega
+      · intro h; have := congrArg UInt8.toNat h; rw [hN] at this; change pk.size = 121 at this; omega
+    have hUnlockParse : parseScriptWithOffsets unlockBytes =
+        .ok [.leaf (.push (.bytes sig)) 0 (1 + sig.size) false false,
+             .leaf (.push (.bytes pk)) (1 + sig.size) (1 + sig.size + (pk.size + 1)) false false] := by
+      unfold parseScriptWithOffsets parseOpsSpanned
+      rw [hUnlockList]
+      have hTot : (UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ [])))).length =
+          (sig.size + pk.size) + 2 := by
+        simp [List.length_append, hSL, hPL]; omega
+      rw [hTot]
+      have hP1 := parsePushVal?_directPush sig (UInt8.ofNat pk.size :: (pk.toList ++ [])) hSigLo hSigHi
+      have hNM1 := isNonMinimalPushHead_directPush sig (UInt8.ofNat pk.size :: (pk.toList ++ [])) hSigLo hSigHi
+      have hP2 := parsePushVal?_directPush pk [] hPkLo hPkHi
+      have hNM2 := isNonMinimalPushHead_directPush pk [] hPkLo hPkHi
+      have hStep1' : parseStackOpSpannedFuel (sig.size + pk.size + 2) 0
+          (UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ [])))) =
+          .ok (.leaf (.push (.bytes sig)) 0 (1 + sig.size) false false,
+               1 + sig.size, UInt8.ofNat pk.size :: (pk.toList ++ [])) := by
+        rw [parseStackOpSpannedFuel.eq_def]
+        simp only [hP1, hNM1]
+        split
+        · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.1
+        · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.2
+        · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.1
+        · rename_i hEq; exact absurd (by injection hEq) hPkNotRP.2
+        · have hLenDiff : 0 + ((UInt8.ofNat sig.size :: (sig.toList ++ (UInt8.ofNat pk.size :: (pk.toList ++ [])))).length -
+              (UInt8.ofNat pk.size :: (pk.toList ++ [])).length) = 1 + sig.size := by
+            simp only [List.length_cons, List.length_append, List.length_nil, hSL, hPL]; omega
+          rw [hLenDiff]
+      have hStep2' : parseStackOpSpannedFuel (sig.size + pk.size + 1) (1 + sig.size)
+          (UInt8.ofNat pk.size :: (pk.toList ++ [])) =
+          .ok (.leaf (.push (.bytes pk)) (1 + sig.size) (1 + sig.size + (pk.size + 1)) false false,
+               1 + sig.size + (pk.size + 1), []) := by
+        rw [parseStackOpSpannedFuel.eq_def]
+        simp only [hP2, hNM2, List.length_append, List.length_cons, List.length_nil, hPL, Nat.sub_zero, Nat.add_zero]
+      simp only [parseOpsSpannedFuel, Bool.false_eq_true, false_and, ↓reduceIte, hStep1', hStep2']
+    unfold runBsvConsensusBytesStrict
+    have hPGU : unlockEnv.flags.postGenesis = true := hPG
+    rw [if_pos hPGU, hUnlockSplit]; dsimp only; rw [hUnlockParse]
+    simp [runBsvConsensusSpannedOpsStrictAux, isOpReturnOp, stepBsvConsensusNonIfStrict, stepNonIf, StackState.push]
+  exact ⟨hFwdLock.1, hRunUnlock, hFwdLock.2.2⟩
+
+/-- **Wave 111B General Compiler-Class Strict-VM Transfer (`compileHexSafe_complete_stateless_strictBsv_acceptAgreesClean`, Audit F3 + F5):**
+Transfers ANY stateless contract certified by `checkCompileHexCompleteCF` from `Pipeline.compileHexSafe`
+directly to **`runBsvConsensusBytesStrict (bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags)`**
+(combining `CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean` with Wave 111A's
+`runBsvConsensusBytesStrict_eq_runParsedBytes_of_aligned`)! -/
+theorem compileHexSafe_complete_stateless_strictBsv_acceptAgreesClean
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType)) (hex : String)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (tx : SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (hPG : flags.postGenesis = true)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hCF : compSimCFVerifiedB p = true)
+    (hVer : checkCompileHexCompleteCF p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : CompileHexSafeWrappers.ParamsSatisfyGates p m initialStack) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      let env := bsvConsensusEnvOfSpendingTx tx inputIdx bytes ecdsaVerify flags
+      (codePrefixCleanForOpReturn bytes.toList 0 = true →
+       BsvConsensusBytesAligned env bytes initialStack →
+       BsvStrictBytesAligned env bytes initialStack →
+       acceptAgreesClean
+         (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+         (runBsvConsensusBytesStrict env bytes initialStack)) := by
+  obtain ⟨bytes, hHex, hMin, hAcc, _⟩ :=
+    compileHexSafe_complete_cf_acceptAgreesClean p m Γ0 hex initialAnf initialStack
+      hCompileHex hCF hVer hPub hΓ0 hInv hAlt0 hT hProps hParams hGates
+  refine ⟨bytes, hHex, hMin, fun hClean hAlign hStrictAlign => ?_⟩
+  have hStrictEq := runBsvConsensusBytesStrict_eq_runParsedBytes_of_aligned
+    (bsvConsensusEnvOfSpendingTx tx inputIdx bytes ecdsaVerify flags)
+    bytes none initialStack hPG hClean hAlign hStrictAlign
+  dsimp only at hStrictEq
+  rw [hStrictEq]
+  exact hAcc
+
 /-! ## Part 4: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms splitHashOutputsEpilogue_lowerFinalAssert
@@ -1184,6 +1737,10 @@ theorem p2pkh_wire_spend_accepts_of_authorized_sig
 #audit_axioms wireStack_op1_push17_op0_normalization
 #audit_axioms p2pkh_any_wire_spend_implies_authorized
 #audit_axioms p2pkh_wire_spend_accepts_of_authorized_sig
+#audit_axioms compileSafe_compiledP2pkh_eq_p2pkhLock25
+#audit_axioms compiled_p2pkh_txBound_any_wire_spend_implies_authorized
+#audit_axioms compiled_p2pkh_txBound_wire_spend_accepts_of_authorized_sig
+#audit_axioms compileHexSafe_complete_stateless_strictBsv_acceptAgreesClean
 
 end WireUnlockConverse
 end CompSim

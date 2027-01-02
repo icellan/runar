@@ -2363,17 +2363,110 @@ theorem ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance
   · exact Or.inl ⟨h1, h2⟩
   · exact Or.inr ⟨h1, h2⟩
 
-/-- **Wave 108 Ledger-Aware `FtLedgerStep` (Audit F9):**
-Strengthens `FtPoolStep` with:
-1. Explicit `PoolUntouchedByTx` disjointness on EVERY step (proving no other transaction input
-   spends any untouched pool UTXO in `pL`, `pM`, or `pR`), AND
-2. `mergeWithFees` supporting arbitrary extra fee inputs `tx.inputs = i0 :: i1 :: feeInputs`! -/
-inductive FtLedgerStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtxo → Prop where
-  | poolStep
-      {p1 p2 : List FtUtxo} (tx : SpendingTx) (spent : List Outpoint) (untouched : List FtUtxo)
-      (hDisj : PoolUntouchedByTx tx spent untouched)
-      (hStep : FtPoolStep tokenId codePart p1 p2) :
-      FtLedgerStep tokenId codePart p1 p2
+/-- **Wave 111B (Audit F9 — Unique-Outpoint Pool Invariant):**
+Every live UTXO in the pool has a pairwise distinct outpoint (ruling out duplicate-outpoint
+double-spend illusions in the pool representation). -/
+def PoolUniqueOutpoints (pool : List FtUtxo) : Prop :=
+  pool.Pairwise (fun a b => a.outpoint ≠ b.outpoint)
+
+/-- **Wave 111B Ledger-Aware Transaction-Indexed `FtLedgerStep` (Audit F9):**
+Eliminates the legacy unlinked `poolStep` wrapper completely! Every single pool transition is
+directly indexed by its concrete `SpendingTx` (`tx`), mandates `PoolUntouchedByTx tx spent untouched`
+directly over the EXACT untouched pool slice (`pL ++ pR` or `pL ++ pM ++ pR`) and spent outpoint(s),
+enforces fresh `txidOf tx` disjointness from all surviving pool outpoints (`hFresh`), and supports
+arbitrary trailing fee inputs `tx.inputs = i0 :: i1 :: feeInputs` in `mergeWithFees`! -/
+inductive FtLedgerStep (tokenId codePart : ByteArray) :
+    SpendingTx → List FtUtxo → List FtUtxo → Prop where
+  | send
+      (pL pR : List FtUtxo) (u : FtUtxo)
+      (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext)
+      (sig to changePkh stOut : ByteArray) (outputSatoshis changeAmount : Int)
+      (hInp : tx.inputs[inputIdx]? = some inp)
+      (hOutp : inp.outpoint = u.outpoint)
+      (hDisj : PoolUntouchedByTx tx [u.outpoint] (pL ++ pR))
+      (hFresh : ∀ w ∈ pL ++ pR, w.outpoint.txid ≠ txidOf tx)
+      (hTxid : inp.prevTxid.size = 32)
+      (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+      (hSpec : ShippedFtSendSpec (shippedFungibleTokenContract tokenId).properties
+        codePart (TxContext.buildPreimage ctx) sig to changePkh outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
+      (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
+        (TxContext.buildPreimage ctx) =
+        .ok [("owner", .vBytes u.owner), ("balance", .vBigint u.balance), ("mergeBalance", .vBigint u.mergeBalance)])
+      (hOut0 : tx.outputs[0]? = some {
+        satoshis := UInt64.ofNat outputSatoshis.toNat
+        lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stOut })
+      (hOutDec : ANF.Eval.splitFixedStateFields
+        ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) stOut =
+        .ok [("owner", .vBytes to), ("balance", .vBigint (u.balance + u.mergeBalance)), ("mergeBalance", .vBigint 0)]) :
+      FtLedgerStep tokenId codePart tx
+        (pL ++ [u] ++ pR)
+        (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := to,
+                  balance := u.balance + u.mergeBalance, mergeBalance := 0, satoshis := outputSatoshis }] ++ pR)
+  | transferFull
+      (pL pR : List FtUtxo) (u : FtUtxo)
+      (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext)
+      (sig to changePkh stOut : ByteArray) (amount outputSatoshis changeAmount : Int)
+      (hInp : tx.inputs[inputIdx]? = some inp)
+      (hOutp : inp.outpoint = u.outpoint)
+      (hDisj : PoolUntouchedByTx tx [u.outpoint] (pL ++ pR))
+      (hFresh : ∀ w ∈ pL ++ pR, w.outpoint.txid ≠ txidOf tx)
+      (hTxid : inp.prevTxid.size = 32)
+      (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+      (hSpec : ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
+        codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
+      (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
+        (TxContext.buildPreimage ctx) =
+        .ok [("owner", .vBytes u.owner), ("balance", .vBigint u.balance), ("mergeBalance", .vBigint u.mergeBalance)])
+      (hFull : amount = u.balance + u.mergeBalance)
+      (hOut0 : tx.outputs[0]? = some {
+        satoshis := UInt64.ofNat outputSatoshis.toNat
+        lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stOut })
+      (hOutDec : ANF.Eval.splitFixedStateFields
+        ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) stOut =
+        .ok [("owner", .vBytes to), ("balance", .vBigint amount), ("mergeBalance", .vBigint 0)]) :
+      FtLedgerStep tokenId codePart tx
+        (pL ++ [u] ++ pR)
+        (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := to,
+                  balance := amount, mergeBalance := 0, satoshis := outputSatoshis }] ++ pR)
+  | transferSplit
+      (pL pR : List FtUtxo) (u : FtUtxo)
+      (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext)
+      (sig to changePkh stRecip stRem : ByteArray) (amount outputSatoshis changeAmount : Int)
+      (hInp : tx.inputs[inputIdx]? = some inp)
+      (hOutp : inp.outpoint = u.outpoint)
+      (hDisj : PoolUntouchedByTx tx [u.outpoint] (pL ++ pR))
+      (hFresh : ∀ w ∈ pL ++ pR, w.outpoint.txid ≠ txidOf tx)
+      (hTxid : inp.prevTxid.size = 32)
+      (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
+      (hSpec : ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
+        codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
+      (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
+        (TxContext.buildPreimage ctx) =
+        .ok [("owner", .vBytes u.owner), ("balance", .vBigint u.balance), ("mergeBalance", .vBigint u.mergeBalance)])
+      (hSplit : amount < u.balance + u.mergeBalance)
+      (hOut0 : tx.outputs[0]? = some {
+        satoshis := UInt64.ofNat outputSatoshis.toNat
+        lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stRecip })
+      (hOut1 : tx.outputs[1]? = some {
+        satoshis := UInt64.ofNat outputSatoshis.toNat
+        lockingScript := codePart ++ ByteArray.mk #[0x6a] ++ stRem })
+      (hDec0 : ANF.Eval.splitFixedStateFields
+        ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) stRecip =
+        .ok [("owner", .vBytes to), ("balance", .vBigint amount), ("mergeBalance", .vBigint 0)])
+      (hDec1 : ANF.Eval.splitFixedStateFields
+        ((shippedFungibleTokenContract tokenId).properties.filter (fun p => !p.readonly)) stRem =
+        .ok [("owner", .vBytes u.owner), ("balance", .vBigint (u.balance + u.mergeBalance - amount)), ("mergeBalance", .vBigint 0)]) :
+      FtLedgerStep tokenId codePart tx
+        (pL ++ [u] ++ pR)
+        (pL ++
+          [ { outpoint := { txid := txidOf tx, vout := 0 }, owner := to,
+              balance := amount, mergeBalance := 0, satoshis := outputSatoshis }
+          , { outpoint := { txid := txidOf tx, vout := 1 }, owner := u.owner,
+              balance := u.balance + u.mergeBalance - amount, mergeBalance := 0, satoshis := outputSatoshis } ] ++
+          pR)
   | mergeWithFees
       (pL pM pR : List FtUtxo) (u1 u2 : FtUtxo)
       (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
@@ -2383,6 +2476,7 @@ inductive FtLedgerStep (tokenId codePart : ByteArray) : List FtUtxo → List FtU
       (parentTx2 : SpendingTx) (out2 : TxOutput) (st2 : ByteArray)
       (hInputs : tx.inputs = i0 :: i1 :: feeInputs)
       (hDisj : PoolUntouchedByTx tx [u1.outpoint, u2.outpoint] (pL ++ pM ++ pR))
+      (hFresh : ∀ w ∈ pL ++ pM ++ pR, w.outpoint.txid ≠ txidOf tx)
       (hInp : tx.inputs[inputIdx]? = some inp)
       (hTx0 : i0.prevTxid.size = 32) (hTx1 : i1.prevTxid.size = 32)
       (hDist : u1.outpoint ≠ u2.outpoint)
@@ -2421,20 +2515,28 @@ inductive FtLedgerStep (tokenId codePart : ByteArray) : List FtUtxo → List FtU
       (hCodeLt : codePart.size + 50 < 2 ^ 63)
       (hTxOutLt : ∀ o ∈ tx.outputs, o.lockingScript.size < 2 ^ 64)
       (hOutCF : ∀ a, Hash256CollisionFreeAt a (serializeOutputs tx.outputs)) :
-      FtLedgerStep tokenId codePart
+      FtLedgerStep tokenId codePart tx
         (pL ++ [u1] ++ pM ++ [u2] ++ pR)
         (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := u1.owner,
                   balance := slot1, mergeBalance := slot2, satoshis := outputSatoshis }] ++ pM ++ pR)
 
-theorem ftLedgerStep_supply_conserved {tokenId codePart : ByteArray} {p1 p2 : List FtUtxo}
-    (hStep : FtLedgerStep tokenId codePart p1 p2) :
+theorem ftLedgerStep_supply_conserved {tokenId codePart : ByteArray} {tx : SpendingTx} {p1 p2 : List FtUtxo}
+    (hStep : FtLedgerStep tokenId codePart tx p1 p2) :
     poolTotalSupply p2 = poolTotalSupply p1 := by
   cases hStep with
-  | poolStep _ _ _ _ hs => exact ftPoolStep_supply_conserved hs
+  | send pL pR u _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+      simp only [poolTotalSupply_append, poolTotalSupply_singleton, FtUtxo.total]
+      omega
+  | transferFull pL pR u _ _ _ _ _ _ _ _ _ _ amount _ _ _ _ _ _ _ _ _ hFull _ _ =>
+      simp only [poolTotalSupply_append, poolTotalSupply_singleton, FtUtxo.total]
+      omega
+  | transferSplit pL pR u _ _ _ _ _ _ _ _ _ _ _ amount _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+      simp only [poolTotalSupply_append, poolTotalSupply, FtUtxo.total]
+      omega
   | mergeWithFees pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp feeInputs ctx
       sig allPrevouts otherParentTx changePkh stMerged
       otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
-      hInputs _ hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+      hInputs _ _ hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
       hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
       hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
       hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF =>
@@ -2448,15 +2550,39 @@ theorem ftLedgerStep_supply_conserved {tokenId codePart : ByteArray} {p1 p2 : Li
       simp only [poolTotalSupply_append, poolTotalSupply_singleton, FtUtxo.total]
       rcases hSlots with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> omega
 
-theorem ftLedgerStep_preserves_nonNeg {tokenId codePart : ByteArray} {p1 p2 : List FtUtxo}
-    (hStep : FtLedgerStep tokenId codePart p1 p2) (hNN : PoolAllNonNeg p1) :
+theorem ftLedgerStep_preserves_nonNeg {tokenId codePart : ByteArray} {tx : SpendingTx} {p1 p2 : List FtUtxo}
+    (hStep : FtLedgerStep tokenId codePart tx p1 p2) (hNN : PoolAllNonNeg p1) :
     PoolAllNonNeg p2 := by
   cases hStep with
-  | poolStep _ _ _ _ hs => exact ftPoolStep_preserves_nonNeg hs hNN
+  | send pL pR u _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+      intro x hx
+      have ⟨huB, huM⟩ := hNN u (by simp)
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with (hL | rfl) | hR
+      · exact hNN x (by simp [hL])
+      · dsimp only; exact ⟨by omega, Int.le_refl 0⟩
+      · exact hNN x (by simp [hR])
+  | transferFull pL pR u _ _ _ _ _ _ _ _ _ amount _ _ _ _ _ _ _ _ hSpec _ _ _ _ =>
+      intro x hx
+      have hPos : amount > 0 := hSpec.2.2.2.2.1
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with (hL | rfl) | hR
+      · exact hNN x (by simp [hL])
+      · dsimp only; exact ⟨by omega, Int.le_refl 0⟩
+      · exact hNN x (by simp [hR])
+  | transferSplit pL pR u _ _ _ _ _ _ _ _ _ _ amount _ _ _ _ _ _ _ _ hSpec _ hSplit _ _ _ _ =>
+      intro x hx
+      have hPos : amount > 0 := hSpec.2.2.2.2.1
+      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hx
+      rcases hx with (hL | (rfl | rfl)) | hR
+      · exact hNN x (by simp [hL])
+      · dsimp only; exact ⟨by omega, Int.le_refl 0⟩
+      · dsimp only; exact ⟨by omega, Int.le_refl 0⟩
+      · exact hNN x (by simp [hR])
   | mergeWithFees pL pM pR u1 u2 tx inputIdx scriptCode i0 i1 inp feeInputs ctx
       sig allPrevouts otherParentTx changePkh stMerged
       otherBalance outputSatoshis changeAmount slot1 slot2 parentTx2 out2 st2
-      hInputs _ hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
+      hInputs _ _ hInp hTx0 hTx1 hDist hLink hCtx hSpec hMatchIn hPrevCF
       hParentTxid hParentCF hP2InGe1 hP2InLe3 hP2InWF hP2OutTgt hP2OutLenLt
       hP2ScrsWF hP2Scr hP2Ser hU2Bal0 hU2BalLt hU2Mrg0 hU2MrgLt
       hOut0 hOutDec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF =>
@@ -2477,26 +2603,113 @@ theorem ftLedgerStep_preserves_nonNeg {tokenId codePart : ByteArray} {p1 p2 : Li
       · exact hNN x (by simp [hM])
       · exact hNN x (by simp [hR])
 
-/-- Arbitrary `k`-step ledger-aware chain of `FungibleToken` transactions with explicit
-disjointness (`PoolUntouchedByTx`) and arbitrary fee-paying merge inputs. -/
-inductive FtLedgerTrace (tokenId codePart : ByteArray) : Nat → List FtUtxo → List FtUtxo → Prop where
-  | refl (pool : List FtUtxo) : FtLedgerTrace tokenId codePart 0 pool pool
-  | step {k : Nat} {p0 p1 p2 : List FtUtxo}
-      (hTrace : FtLedgerTrace tokenId codePart k p0 p1)
-      (hStep : FtLedgerStep tokenId codePart p1 p2) :
-      FtLedgerTrace tokenId codePart (k + 1) p0 p2
+private theorem pairwise_replace_one {pL pR : List FtUtxo} {u v : FtUtxo}
+    (hP : PoolUniqueOutpoints (pL ++ [u] ++ pR))
+    (hFresh : ∀ w ∈ pL ++ pR, w.outpoint ≠ v.outpoint) :
+    PoolUniqueOutpoints (pL ++ [v] ++ pR) := by
+  unfold PoolUniqueOutpoints at hP ⊢
+  rw [List.pairwise_append] at hP ⊢
+  rw [List.pairwise_append] at hP ⊢
+  rcases hP with ⟨⟨hPL, _, hLU⟩, hPR, hLUR⟩
+  refine ⟨⟨hPL, List.pairwise_singleton _ _, ?_⟩, hPR, ?_⟩
+  · intro a ha b hb
+    simp only [List.mem_singleton] at hb; subst hb
+    exact hFresh a (List.mem_append_left _ ha)
+  · intro a ha b hb
+    simp only [List.mem_append, List.mem_singleton] at ha
+    rcases ha with hA | rfl
+    · exact hLUR a (List.mem_append_left _ hA) b hb
+    · intro hEq
+      exact hFresh b (List.mem_append_right _ hb) hEq.symm
 
-/-- **Wave 108 Headline Theorem (Audit F9 — Ledger-Aware `k`-Step `FungibleToken` Conservation with Fee Inputs):** -/
+/-- **Wave 111B (Audit F9 — Outpoint-Uniqueness / No-Double-Spend Preservation):**
+Every transaction-indexed `FtLedgerStep` preserves `PoolUniqueOutpoints` (no duplicate outpoints
+can ever enter the live UTXO pool)! -/
+theorem ftLedgerStep_preserves_uniqueOutpoints
+    {tokenId codePart : ByteArray} {tx : SpendingTx} {p1 p2 : List FtUtxo}
+    (hStep : FtLedgerStep tokenId codePart tx p1 p2)
+    (hUniq : PoolUniqueOutpoints p1) :
+    PoolUniqueOutpoints p2 := by
+  cases hStep with
+  | send pL pR u tx _ _ _ _ _ _ _ _ _ _ _ _ _ hFresh _ _ _ _ _ _ =>
+      exact pairwise_replace_one hUniq (fun w hw hEq => hFresh w hw (congrArg Outpoint.txid hEq))
+  | transferFull pL pR u tx _ _ _ _ _ _ _ _ _ _ _ _ _ _ hFresh _ _ _ _ _ _ _ =>
+      exact pairwise_replace_one hUniq (fun w hw hEq => hFresh w hw (congrArg Outpoint.txid hEq))
+  | transferSplit pL pR u tx _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hFresh _ _ _ _ _ _ _ _ _ =>
+      unfold PoolUniqueOutpoints at hUniq ⊢
+      rw [List.pairwise_append] at hUniq ⊢
+      rw [List.pairwise_append] at hUniq ⊢
+      rcases hUniq with ⟨⟨hPL, _, _⟩, hPR, hLUR⟩
+      refine ⟨⟨hPL, ?_, ?_⟩, hPR, ?_⟩
+      · refine List.Pairwise.cons (fun b hb => ?_) (List.pairwise_singleton _ _)
+        simp only [List.mem_singleton] at hb; subst hb
+        intro hEq; have hv := congrArg Outpoint.vout hEq; dsimp only at hv; exact absurd hv (by decide)
+      · intro a ha b hb
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+        rcases hb with rfl | rfl <;>
+          exact fun hEq => hFresh a (List.mem_append_left _ ha) (congrArg Outpoint.txid hEq)
+      · intro a ha b hb
+        simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with hA | (rfl | rfl)
+        · exact hLUR a (List.mem_append_left _ hA) b hb
+        · exact fun hEq => hFresh b (List.mem_append_right _ hb) (congrArg Outpoint.txid hEq.symm)
+        · exact fun hEq => hFresh b (List.mem_append_right _ hb) (congrArg Outpoint.txid hEq.symm)
+  | mergeWithFees pL pM pR u1 u2 tx _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      _ _ hFresh _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+      unfold PoolUniqueOutpoints at hUniq ⊢
+      -- `pL ++ [u1] ++ pM ++ [u2] ++ pR` → extract pairwise disjointness on `pL, pM, pR`
+      simp only [List.append_assoc, List.pairwise_append] at hUniq ⊢
+      rcases hUniq with ⟨hPL, ⟨_, ⟨hPM, ⟨_, hPR, _⟩, hM_u2R⟩, _⟩, hL_rest⟩
+      have hM_R : ∀ a ∈ pM, ∀ b ∈ pR, a.outpoint ≠ b.outpoint :=
+        fun a ha b hb => hM_u2R a ha b (by simp [hb])
+      have hL_M : ∀ a ∈ pL, ∀ b ∈ pM, a.outpoint ≠ b.outpoint :=
+        fun a ha b hb => hL_rest a ha b (by simp [hb])
+      have hL_R : ∀ a ∈ pL, ∀ b ∈ pR, a.outpoint ≠ b.outpoint :=
+        fun a ha b hb => hL_rest a ha b (by simp [hb])
+      refine ⟨hPL, ⟨List.pairwise_singleton _ _, ⟨hPM, hPR, hM_R⟩, ?_⟩, ?_⟩
+      · intro a ha b hb
+        simp only [List.mem_singleton] at ha; subst ha
+        simp only [List.mem_append] at hb
+        intro hEq
+        rcases hb with hBM | hBR
+        · exact hFresh b (by simp [hBM]) (congrArg Outpoint.txid hEq.symm)
+        · exact hFresh b (by simp [hBR]) (congrArg Outpoint.txid hEq.symm)
+      · intro a ha b hb
+        simp only [List.mem_append, List.mem_singleton] at hb
+        rcases hb with rfl | (hBM | hBR)
+        · intro hEq; exact hFresh a (by simp [ha]) (congrArg Outpoint.txid hEq)
+        · exact hL_M a ha b hBM
+        · exact hL_R a ha b hBR
+
+/-- Transaction-indexed arbitrary `k`-step ledger-aware chain of `FungibleToken` transactions
+recording the exact sequence `txs : List SpendingTx`, enforcing `PoolUntouchedByTx` and fresh
+`txidOf tx` on EVERY step (including fee-paying `mergeWithFees`). -/
+inductive FtLedgerTrace (tokenId codePart : ByteArray) :
+    List SpendingTx → List FtUtxo → List FtUtxo → Prop where
+  | refl (pool : List FtUtxo) : FtLedgerTrace tokenId codePart [] pool pool
+  | step {txs : List SpendingTx} {tx : SpendingTx} {p0 p1 p2 : List FtUtxo}
+      (hTrace : FtLedgerTrace tokenId codePart txs p0 p1)
+      (hStep : FtLedgerStep tokenId codePart tx p1 p2) :
+      FtLedgerTrace tokenId codePart (txs ++ [tx]) p0 p2
+
+/-- **Wave 111B Headline Theorem (Audit F9 — Transaction-Indexed Disjoint `FungibleToken` Ledger Conservation):**
+For ANY sequence of transactions `txs : List SpendingTx` evolving `pool0` to `poolK` via
+`FtLedgerTrace`:
+1. `poolTotalSupply poolK = poolTotalSupply pool0` (exact supply conservation),
+2. `PoolAllNonNeg pool0 → PoolAllNonNeg poolK` (no negative balances), AND
+3. `PoolUniqueOutpoints pool0 → PoolUniqueOutpoints poolK` (unique live outpoints preserved)! -/
 theorem ftLedgerTrace_supply_conserved
-    {tokenId codePart : ByteArray} {k : Nat} {pool0 poolK : List FtUtxo}
-    (hTrace : FtLedgerTrace tokenId codePart k pool0 poolK) :
+    {tokenId codePart : ByteArray} {txs : List SpendingTx} {pool0 poolK : List FtUtxo}
+    (hTrace : FtLedgerTrace tokenId codePart txs pool0 poolK) :
     poolTotalSupply poolK = poolTotalSupply pool0 ∧
-    (PoolAllNonNeg pool0 → PoolAllNonNeg poolK) := by
+    (PoolAllNonNeg pool0 → PoolAllNonNeg poolK) ∧
+    (PoolUniqueOutpoints pool0 → PoolUniqueOutpoints poolK) := by
   induction hTrace with
-  | refl pool => exact ⟨rfl, fun h => h⟩
+  | refl pool => exact ⟨rfl, fun h => h, fun h => h⟩
   | step _ hStep ih =>
       exact ⟨(ftLedgerStep_supply_conserved hStep).trans ih.1,
-             fun hNN => ftLedgerStep_preserves_nonNeg hStep (ih.2 hNN)⟩
+             fun hNN => ftLedgerStep_preserves_nonNeg hStep (ih.2.1 hNN),
+             fun hU => ftLedgerStep_preserves_uniqueOutpoints hStep (ih.2.2 hU)⟩
 
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
@@ -2519,11 +2732,12 @@ theorem ftLedgerTrace_supply_conserved
 #audit_axioms auctionBidTrace_strictly_increasing
 #audit_axioms auctionLifecycle_close_after_k_bids
 #audit_axioms auctionLifecycle_close_at_zero_bids
--- Wave 108 (Audit F9) zero-axiom audits:
+-- Wave 111B (Audit F9) zero-axiom audits:
 #audit_axioms serializeAllPrevouts_extract_pair_with_fees
 #audit_axioms ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance
 #audit_axioms ftLedgerStep_supply_conserved
 #audit_axioms ftLedgerStep_preserves_nonNeg
+#audit_axioms ftLedgerStep_preserves_uniqueOutpoints
 #audit_axioms ftLedgerTrace_supply_conserved
 
 end MultiTxProtocolInvariants

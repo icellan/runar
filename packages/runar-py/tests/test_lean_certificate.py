@@ -173,4 +173,5 @@ def test_build_lean_deployed_verify_spec_fixed_array() -> None:
                 assert p_proc.returncode == 0, p_proc.stdout + p_proc.stderr
                 p_res = json.loads(p_proc.stdout)
                 assert p_res['ok'] is True and p_res['templateVerified'] is True
-                assert 'parametricCtor_cf_splice_acceptAgrees' in (p_res.get('theorem') or '')
+                assert p_res.get('verificationScope') == 'bound-program-and-assembly'
+                assert 'compileHexSafe_complete_cf_acceptAgreesClean' in (p_res.get('theorem') or '')

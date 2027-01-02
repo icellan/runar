@@ -308,6 +308,7 @@ structure ANFMethod where
   params : List ANFParam
   body : List ANFBinding
   isPublic : Bool
+  sigHashType : Option Nat := none
   deriving Inhabited
 
 structure ANFProgram where

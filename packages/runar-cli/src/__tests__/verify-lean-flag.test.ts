@@ -7,6 +7,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { canonicalJsonStringify } from 'runar-ir-schema';
 import { compileCommand } from '../commands/compile.js';
 
 const P2PKH_CONTRACT = `
@@ -120,6 +121,7 @@ describe('runar compile --verify-lean', () => {
 
     const artifact = JSON.parse(fs.readFileSync(path.join(outDir, 'P2PKH.runar.json'), 'utf-8'));
     const expectedSha = crypto.createHash('sha256').update(Buffer.from(artifact.script, 'hex')).digest('hex');
+    const expectedAbiSha = crypto.createHash('sha256').update(canonicalJsonStringify(artifact.abi), 'utf8').digest('hex');
     expect(artifact.leanCertificate).toEqual({
       theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
       deployment: 'canonical-ctor',
@@ -127,6 +129,7 @@ describe('runar compile --verify-lean', () => {
       compilerAxioms: 0,
       nativeDecideInTCB: false,
       scriptSha256: expectedSha,
+      abiSha256: expectedAbiSha,
     });
   });
 
@@ -562,5 +565,70 @@ export class EcOptCheck extends SmartContract {
     });
     await compileCommand([srcPath], { output: path.join(tmpDir, 'out-w66-rej2'), verifyLean: true });
     expect(process.exitCode).toBe(1);
+  });
+
+  it('Wave 112 (F10): attaches abiSha256, hardeningTarget, verifierVersion and rejects canonical-ctor-example', async () => {
+    const srcPath = path.join(tmpDir, 'P2PKH.runar.ts');
+    const outDir = path.join(tmpDir, 'out-w112');
+    fs.writeFileSync(srcPath, P2PKH_CONTRACT, 'utf-8');
+
+    process.env['RUNAR_VERIFY_BIN'] = makeStubVerifier(tmpDir, 'stub-prov.js', {
+      schemaVersion: 2,
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      hardeningTarget: 'parametric-ctor-template',
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
+        deployment: 'parametric-ctor',
+        fold: 'fold-on',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+        hardeningTarget: 'parametric-ctor-template',
+        verifierVersion: 'runarVerify-wave112',
+      },
+      error: null,
+    });
+    await compileCommand([srcPath], { output: outDir, verifyLean: true });
+    expect(process.exitCode).toBeUndefined();
+    const artifact = JSON.parse(fs.readFileSync(path.join(outDir, 'P2PKH.runar.json'), 'utf-8'));
+    const expectedAbiSha = crypto.createHash('sha256').update(canonicalJsonStringify(artifact.abi), 'utf8').digest('hex');
+    expect(artifact.leanCertificate.abiSha256).toBe(expectedAbiSha);
+    expect(artifact.leanCertificate.hardeningTarget).toBe('parametric-ctor-template');
+    expect(artifact.leanCertificate.verifierVersion).toBe('runarVerify-wave112');
+
+    // Example-only hardeningTarget must be rejected fail-closed
+    process.exitCode = undefined;
+    process.env['RUNAR_VERIFY_BIN'] = makeStubVerifier(tmpDir, 'stub-ex-hard.js', {
+      schemaVersion: 2,
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      hardeningTarget: 'canonical-ctor-example',
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-on',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+        hardeningTarget: 'canonical-ctor-example',
+      },
+      error: null,
+    });
+    await compileCommand([srcPath], { output: path.join(tmpDir, 'out-w112-rej'), verifyLean: true });
+    expect(process.exitCode).toBe(1);
+    expect(fs.existsSync(path.join(tmpDir, 'out-w112-rej', 'P2PKH.runar.json'))).toBe(false);
   });
 });

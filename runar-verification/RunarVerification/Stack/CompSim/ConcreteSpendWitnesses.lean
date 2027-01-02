@@ -61,12 +61,11 @@ open RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone
 
 /-! ## Part 1: General secp256k1 Compressed-PubKey DER Verifier & Signer -/
 
-/-- Decompress a 33-byte SEC compressed secp256k1 public key (`0x02`/`0x03 || x`) into a
-64-byte `(x, y)` curve point via Tonelli-Shanks for `p ≡ 3 (mod 4)`:
-`y = (x³ + 7)^((p + 1) / 4) mod p`. -/
+/-- Decode a 33-byte compressed (`0x02`/`0x03 || x`, via Tonelli–Shanks `y = (x³ + 7)^((p+1)/4) mod p`)
+OR 65-byte uncompressed (`0x04 || x || y`, checking `0 ≤ x, y < FIELD_P` and `y² ≡ x³ + 7 (mod p)`)
+SEC1 secp256k1 public key into a 64-byte `(x, y)` curve point (Wave 110, Audit F4). -/
 def ecDecompressPubKeyRaw (pk : ByteArray) : Option ByteArray :=
-  if pk.size != 33 then none
-  else
+  if pk.size == 33 then
     let pfx := pk.get! 0
     if pfx != 0x02 && pfx != 0x03 then none
     else
@@ -81,6 +80,17 @@ def ecDecompressPubKeyRaw (pk : ByteArray) : Option ByteArray :=
           let isEven := (y0 % 2 == 0)
           let y := if isEven == wantEven then y0 else fieldSub 0 y0
           some (makePoint x y)
+  else if pk.size == 65 then
+    if pk.get! 0 != 0x04 then none
+    else
+      let x := beUnsignedInt (pk.extract 1 33)
+      let y := beUnsignedInt (pk.extract 33 65)
+      if x < 0 || x ≥ FIELD_P || y < 0 || y ≥ FIELD_P then none
+      else
+        let rhs := fieldAdd (fieldMul (fieldMul x x) x) 7
+        if fieldMul y y != rhs then none
+        else some (makePoint x y)
+  else none
 
 /-- Decompress any 33-byte SEC compressed secp256k1 pubkey, fast-pathing `anySPubKey`
 (`makePoint anySPubX anySPubY`) so agreement with `ecdsaVerifyDerAnyS` is definitional. -/
@@ -480,8 +490,8 @@ private theorem ecDecompressPubKeyRaw_of_parts (pk : ByteArray) (pfx : UInt8) (x
     (hSel : (if ((y0 % 2 == 0) == (pfx == 0x02)) = true then y0 else fieldSub 0 y0) = y) :
     ecDecompressPubKeyRaw pk = some (makePoint x y) := by
   unfold ecDecompressPubKeyRaw
-  have hSzNe : (pk.size != 33) = false := by rw [hSz]; rfl
-  rw [if_neg (by rw [hSzNe]; decide)]
+  have hSzEq : (pk.size == 33) = true := by rw [hSz]; rfl
+  rw [if_pos hSzEq]
   dsimp only
   rw [hPfx, if_neg (by rw [hPfxOk]; decide)]
   rw [hX]
@@ -882,12 +892,10 @@ def txTotalInputs (tx : SpendingTx) : Nat :=
 def txTotalOutputs (tx : SpendingTx) : Nat :=
   tx.outputs.foldl (fun acc out => acc + out.satoshis.toNat) 0
 
-/-- Wave 78A + Wave 96 (Audit F8): Full wire-level strict-BSV `scriptSig || scriptPubKey`
-spend check at arbitrary `inputIdx`, enforcing:
-1. Strictly positive miner fee (`txTotalInputs tx > txTotalOutputs tx`);
-2. `SCRIPT_VERIFY_SIGPUSHONLY` and BIP-62 `MINIMALDATA` on `scriptSigBytes`;
-3. Strict BIP-62 `LOW_S` (`ecdsaVerifyDerSecp256k1StrictLowS`) for `nVersion = 1` spends under
-   `bsvStrictExecFlags` + `scriptAcceptsClean` (`CLEANSTACK`). -/
+/-- Wave 78A + Wave 96 + Wave 112 (Audit F4/F8/F12): Full wire-level strict-BSV
+`scriptSig || scriptPubKey` spend check at arbitrary `inputIdx`, executing on
+`runBsvConsensusBytesStrict` with unified `BsvExecFlags.forBsvProfile` (`requireStrictEnc = true`)
+and separate `bsvConsensusEnvOfUnlockScript` / `bsvConsensusEnvOfSpendingTx` contexts! -/
 private def runConcreteBsvCheckAt (inputIdx : Nat) (tx : SpendingTx) (deployedBytes : ByteArray)
     (unlockArgs : List PushVal) (sel? : Option Nat) : Bool :=
   if !(txTotalInputs tx > txTotalOutputs tx) then false
@@ -895,13 +903,15 @@ private def runConcreteBsvCheckAt (inputIdx : Nat) (tx : SpendingTx) (deployedBy
     let scriptSigBytes := encodeSdkUnlockingScript unlockArgs sel?
     if !checkSigPushOnlyBytes scriptSigBytes || !checkMinimalDataBytes scriptSigBytes.toList then false
     else
-      let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerifyDerSecp256k1StrictLowS bsvStrictExecFlags
+      let flags := BsvExecFlags.forBsvProfile true true false 1
+      let unlockEnv := bsvConsensusEnvOfUnlockScript tx inputIdx scriptSigBytes deployedBytes ecdsaVerifyDerSecp256k1StrictLowS flags
+      let lockEnv := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerifyDerSecp256k1StrictLowS flags
       let emptyState : StackState := { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
-      match runBsvConsensusBytes env scriptSigBytes emptyState with
+      match runBsvConsensusBytesStrict unlockEnv scriptSigBytes emptyState with
       | .error _ => false
       | .ok afterUnlock =>
           let lockInit : StackState := { afterUnlock with altstack := [] }
-          scriptAcceptsClean (runBsvConsensusBytes env deployedBytes lockInit)
+          scriptAcceptsClean (runBsvConsensusBytesStrict lockEnv deployedBytes lockInit)
 
 private def runConcreteBsvCheck (tx : SpendingTx) (deployedBytes : ByteArray)
     (unlockArgs : List PushVal) (sel? : Option Nat) : Bool :=
@@ -2262,8 +2272,95 @@ private def f4AliceSig : ByteArray :=
   scriptAcceptsClean (runBsvConsensusBytes env lockBytes
     { stack := [.vBytes f4BobPub, .vBytes f4AliceSig], altstack := [] }) == false
 
+private theorem byteArray_extract_uncomp_parts (xb yb : ByteArray)
+    (hX : xb.size = 32) (hY : yb.size = 32) :
+    let pk := ByteArray.mk #[0x04] ++ (xb ++ yb)
+    pk.size = 65 ∧ pk.get! 0 = 0x04 ∧ pk.extract 1 33 = xb ∧ pk.extract 33 65 = yb := by
+  dsimp only
+  have hXY : (xb ++ yb).size = 64 := by rw [ByteArray.size_append, hX, hY]
+  have hPkSz : (ByteArray.mk #[0x04] ++ (xb ++ yb)).size = 65 := by rw [ByteArray.size_append, hXY]; rfl
+  have hGet0 : (ByteArray.mk #[0x04] ++ (xb ++ yb)).get! 0 = 0x04 := by
+    have hLt : 0 < (ByteArray.mk #[0x04] ++ (xb ++ yb)).size := by rw [hPkSz]; decide
+    have hG : (ByteArray.mk #[0x04] ++ (xb ++ yb)).get! 0 = (ByteArray.mk #[0x04] ++ (xb ++ yb))[0]'hLt := by
+      change (ByteArray.mk #[0x04] ++ (xb ++ yb)).data[0]! = (ByteArray.mk #[0x04] ++ (xb ++ yb)).data[0]'hLt
+      exact getElem!_pos _ 0 hLt
+    rw [hG, ByteArray.getElem_append_left (by decide : 0 < (ByteArray.mk #[0x04]).size)]
+    rfl
+  have hExtX : (ByteArray.mk #[0x04] ++ (xb ++ yb)).extract 1 33 = xb := by
+    apply ByteArray.ext; apply Array.ext
+    · change ((ByteArray.mk #[0x04] ++ (xb ++ yb)).extract 1 33).size = xb.size
+      rw [ByteArray.size_extract, hPkSz, hX]; rfl
+    · intro i hi1 hi2
+      have hi : i < 32 := by change i < xb.size at hi2; omega
+      change ((ByteArray.mk #[0x04] ++ (xb ++ yb)).extract 1 33)[i]'hi1 = xb[i]'hi2
+      rw [ByteArray.getElem_extract]
+      rw [ByteArray.getElem_append_right (by change 1 ≤ 1 + i; omega)]
+      have hSub : 1 + i - (ByteArray.mk #[0x04]).size = i := by change 1 + i - 1 = i; omega
+      simp only [hSub]
+      exact ByteArray.getElem_append_left (by rw [hX]; exact hi)
+  have hExtY : (ByteArray.mk #[0x04] ++ (xb ++ yb)).extract 33 65 = yb := by
+    apply ByteArray.ext; apply Array.ext
+    · change ((ByteArray.mk #[0x04] ++ (xb ++ yb)).extract 33 65).size = yb.size
+      rw [ByteArray.size_extract, hPkSz, hY]; rfl
+    · intro i hi1 hi2
+      have hi : i < 32 := by change i < yb.size at hi2; omega
+      change ((ByteArray.mk #[0x04] ++ (xb ++ yb)).extract 33 65)[i]'hi1 = yb[i]'hi2
+      rw [ByteArray.getElem_extract]
+      rw [ByteArray.getElem_append_right (by change 1 ≤ 33 + i; omega)]
+      have hSub : 33 + i - (ByteArray.mk #[0x04]).size = 32 + i := by change 33 + i - 1 = 32 + i; omega
+      simp only [hSub]
+      rw [ByteArray.getElem_append_right (by rw [hX]; omega)]
+      congr 1; rw [hX]; omega
+  exact ⟨hPkSz, hGet0, hExtX, hExtY⟩
+
+/-- **Wave 110 (Audit F4 — Universal 65-Byte Uncompressed SEC1 Public Key Soundness):**
+For **EVERY** point `(x, y)` on `secp256k1` (`0 ≤ x, y < FIELD_P` and `y² ≡ x³ + 7 (mod FIELD_P)`),
+its 65-byte uncompressed SEC1 public key `0x04 || intToBE32 x || intToBE32 y` has length 65,
+passes `isValidPubKeyEncoding`, and decodes via `ecDecompressPubKey` to `some (makePoint x y)`! -/
+theorem ecDecompressPubKey_uncompressed_65B_valid (x y : Int)
+    (hx0 : 0 ≤ x) (hxLt : x < FIELD_P)
+    (hy0 : 0 ≤ y) (hyLt : y < FIELD_P)
+    (hCurve : fieldMul y y = fieldAdd (fieldMul (fieldMul x x) x) 7) :
+    let pt := makePoint x y
+    let uncompPk := ByteArray.mk #[0x04] ++ pt
+    uncompPk.size = 65 ∧
+    isValidPubKeyEncoding uncompPk = true ∧
+    ecDecompressPubKey uncompPk = some pt := by
+  dsimp only
+  obtain ⟨hPkSz, hGet0, hExtX, hExtY⟩ :=
+    byteArray_extract_uncomp_parts (intToBE32 x) (intToBE32 y) rfl rfl
+  change (ByteArray.mk #[0x04] ++ makePoint x y).size = 65 at hPkSz
+  change (ByteArray.mk #[0x04] ++ makePoint x y).get! 0 = 0x04 at hGet0
+  change (ByteArray.mk #[0x04] ++ makePoint x y).extract 1 33 = intToBE32 x at hExtX
+  change (ByteArray.mk #[0x04] ++ makePoint x y).extract 33 65 = intToBE32 y at hExtY
+  have hValidPk : isValidPubKeyEncoding (ByteArray.mk #[0x04] ++ makePoint x y) = true := by
+    unfold isValidPubKeyEncoding
+    rw [hPkSz, hGet0]; rfl
+  have hNeAnyS : ((ByteArray.mk #[0x04] ++ makePoint x y) == anySPubKey) = false := by
+    have hSzNe : ¬((ByteArray.mk #[0x04] ++ makePoint x y).data.size = anySPubKey.data.size) := by
+      change (ByteArray.mk #[0x04] ++ makePoint x y).size ≠ anySPubKey.size
+      rw [hPkSz]; decide
+    change Array.isEqv (ByteArray.mk #[0x04] ++ makePoint x y).data anySPubKey.data (· == ·) = false
+    unfold Array.isEqv
+    rw [dif_neg hSzNe]
+  refine ⟨hPkSz, hValidPk, ?_⟩
+  unfold ecDecompressPubKey ecDecompressPubKeyRaw
+  rw [hNeAnyS]
+  simp only [Bool.false_eq_true, ↓reduceIte, hPkSz, hGet0, hExtX, hExtY,
+    beUnsignedInt_intToBE32_cw x hx0 hxLt, beUnsignedInt_intToBE32_cw y hy0 hyLt]
+  have hRange : (decide (x < 0) || decide (x ≥ FIELD_P) || decide (y < 0) || decide (y ≥ FIELD_P)) = false := by
+    have h1 : decide (x < 0) = false := decide_eq_false (by omega)
+    have h2 : decide (x ≥ FIELD_P) = false := decide_eq_false (by omega)
+    have h3 : decide (y < 0) = false := decide_eq_false (by omega)
+    have h4 : decide (y ≥ FIELD_P) = false := decide_eq_false (by omega)
+    rw [h1, h2, h3, h4]; rfl
+  have hCurveF : (fieldMul y y != fieldAdd (fieldMul (fieldMul x x) x) 7) = false := by
+    rw [hCurve]; exact bne_self_eq_false _
+  simp [hRange, hCurveF]
+
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
+#audit_axioms ecDecompressPubKey_uncompressed_65B_valid
 #audit_axioms ecdsaVerifyDerSecp256k1_anySPubKey_eq
 #audit_axioms ecdsaVerifyDerSecp256k1_anySDerSig_iff
 #audit_axioms ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForTxHash

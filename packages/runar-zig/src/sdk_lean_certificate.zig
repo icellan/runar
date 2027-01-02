@@ -770,7 +770,8 @@ test "buildLeanDeployedVerifySpecJson with FixedArray state (Wave 89)" {
         try std.testing.expect(p2pkh_ok);
         try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"ok\":true") != null);
         try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"templateVerified\":true") != null);
-        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "parametricCtor_cf_splice_acceptAgrees") != null);
+        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"verificationScope\":\"bound-program-and-assembly\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "compileHexSafe_complete_cf_acceptAgreesClean") != null);
         try std.testing.expect(std.mem.indexOf(u8, p2pkh_res.stdout, "\"staticBsvAligned\":true") != null);
     }
 }

@@ -868,6 +868,22 @@ def bsvConsensusEnvOfSpendingTx
         (fun ctx => ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx))
     codeSepOffset := 0 }
 
+/-- Wave 110 (Audit F4): Separate `BsvConsensusEnv` for evaluating an unlocking script (`scriptSig`)
+under Chronicle (`nVersion > 1` non-push `scriptSig`): per `bitcoin-sv v1.2.3` `interpreter.cpp:1471-1486`,
+`OP_CHECKSIG`/`OP_CHECKMULTISIG` inside `scriptSig` signs `unlockScript[codeSep..] ++ lockScript`. -/
+def bsvConsensusEnvOfUnlockScript
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (unlockScript fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags := {}) : BsvConsensusEnv :=
+  { flags := flags
+    ecdsaVerify := ecdsaVerify
+    computeSighash := fun byteOff sighashType =>
+      let scriptCode := unlockScript.extract byteOff unlockScript.size ++ fullLockingScript
+      (Bip143TxDerivation.txContextOfSpendingTx tx inputIdx scriptCode sighashType).map
+        (fun ctx => ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx))
+    codeSepOffset := 0 }
+
 /-- **Unified BSV Consensus Byte Interpreter (Waves 58, 61a & 66):**
 Applies post-Genesis `OP_RETURN` splitting (when `env.flags.postGenesis = true`), parses the
 resulting executable script prefix with `parseScriptWithOffsets` (preserving exact raw byte
@@ -1975,11 +1991,70 @@ def txBoundMatchMultiSigStrict (env : BsvConsensusEnv) :
             if matched then txBoundMatchMultiSigStrict env sigs pks
             else txBoundMatchMultiSigStrict env (sig :: sigs) pks
 
-/-- Wave 106 (F4 + F8): Strict `OP_CHECKMULTISIG` / `OP_CHECKMULTISIGVERIFY` enforcing
-`SCRIPT_VERIFY_STRICTENC` error propagation alongside `NULLDUMMY`, `MINIMALDATA`, and `NULLFAIL`. -/
+/-- Wave 110 (Audit F4): Decode a non-negative 4-byte-bounded Bitcoin Script integer count
+matching `bitcoin-sv v1.2.3` `CScriptNum(..., nMaxNumSize=4)` (`interpreter.cpp:1519-1536`). -/
+def asNonNegativeNatNum4? (v : Value) : Option Nat :=
+  match v with
+  | .vBigint i =>
+      if i < 0 || i > 2147483647 then none else some i.toNat
+  | .vBool false => some 0
+  | .vBool true => some 1
+  | .vBytes bs | .vOpaque bs =>
+      if bs.size > 4 then none
+      else
+        let n := Stack.decodeMinimalLE bs
+        if n < 0 then none else some n.toNat
+  | .vThis => none
+
+/-- Wave 110 (Audit F4): Top-first `OP_CHECKMULTISIG` frame parser matching `bitcoin-sv v1.2.3`
+`interpreter.cpp:1519-1564`:
+1. Enforces 4-byte `CScriptNum` ceiling on key & sig counts (`asNonNegativeNatNum4?`) and
+   pre-Genesis `n ≤ 20` limit.
+2. Preserves **top-of-stack-first** traversal order (NO `.reverse`), so `txBoundMatchMultiSigStrict`
+   visits the nearest (last-pushed) signature and public key FIRST and stops immediately on match
+   or hard encoding error in exact node order! -/
+def parseCheckMultiSigFrameWithDummyTopFirst (requireMinimal postGenesis : Bool) (s : StackState) :
+    EvalResult (List ByteArray × List ByteArray × Value × StackState) :=
+  match s.pop? with
+  | none => .error (.unsupported "OP_CHECKMULTISIG: empty stack")
+  | some (nVal, s1) =>
+      if requireMinimal && !valueIsMinimalNum nVal then
+        .error (.typeError "MINIMALDATA: non-minimal script number")
+      else
+        match asNonNegativeNatNum4? nVal with
+        | none => .error (.typeError "OP_CHECKMULTISIG expects 4-byte non-negative pubkey count")
+        | some n =>
+            if !postGenesis && n > 20 then
+              .error (.typeError "OP_CHECKMULTISIG pubkey count exceeds pre-Genesis limit (20)")
+            else
+              match popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with
+              | .error e => .error e
+              | .ok (pubkeysPop, s2) =>
+                  match s2.pop? with
+                  | none => .error (.unsupported "OP_CHECKMULTISIG: missing signature count")
+                  | some (mVal, s3) =>
+                      if requireMinimal && !valueIsMinimalNum mVal then
+                        .error (.typeError "MINIMALDATA: non-minimal script number")
+                      else
+                        match asNonNegativeNatNum4? mVal with
+                        | none => .error (.typeError "OP_CHECKMULTISIG expects 4-byte non-negative signature count")
+                        | some m =>
+                            if m > n then
+                              .error (.typeError "OP_CHECKMULTISIG signature count exceeds pubkey count")
+                            else
+                              match popBytesN "OP_CHECKMULTISIG signatures" m s3 with
+                              | .error e => .error e
+                              | .ok (sigsPop, s4) =>
+                                  match s4.pop? with
+                                  | none => .error (.unsupported "OP_CHECKMULTISIG: missing dummy")
+                                  | some (dummy, s5) => .ok (sigsPop, pubkeysPop, dummy, s5)
+
+/-- Wave 106 + Wave 110 (F4 + F8): Strict `OP_CHECKMULTISIG` / `OP_CHECKMULTISIGVERIFY` enforcing
+exact `bitcoin-sv v1.2.3` top-first traversal order, 4-byte count bounds, `SCRIPT_VERIFY_STRICTENC`
+error propagation, `NULLDUMMY`, `MINIMALDATA`, and `NULLFAIL`. -/
 def runBsvConsensusMultiSigStrict (env : BsvConsensusEnv) (verifyOnly : Bool) (s : StackState) :
     EvalResult StackState :=
-  match parseCheckMultiSigFrameWithDummy env.flags.requireMinimalNum s with
+  match parseCheckMultiSigFrameWithDummyTopFirst env.flags.requireMinimalNum env.flags.postGenesis s with
   | .error e => .error e
   | .ok (sigs, pubkeys, dummy, s') =>
       if env.flags.requireNullDummy && !isNullDummyVal dummy then
@@ -2069,9 +2144,9 @@ def runBsvConsensusSpannedOpsStrictAux (env : BsvConsensusEnv) :
       else if env.flags.postGenesis && isOpReturnOp op then
         .ok (s, { env with halted := true })
       else if env.flags.requireMinimalNum && nonMinDepth then
-        .error (.typeError "MINIMALDATA: non-minimal depth push for OP_PICK/OP_ROLL")
+        .error (.typeError "MINIMALDATA: non-minimal script number")
       else if env.flags.requireMinimalPush && nonMinPush then
-        .error (.typeError "MINIMALDATA: non-minimal pushdata opcode")
+        .error (.typeError "MINIMALDATA: non-minimal pushdata")
       else
         match stepBsvConsensusNonIfStrict env op s with
         | .error e => .error e
@@ -2091,7 +2166,7 @@ def runBsvConsensusSpannedOpsStrictAux (env : BsvConsensusEnv) :
               .error (.typeError "MINIMALIF: non-minimal OP_IF condition")
             else
               match asBool? v with
-              | none => .error (.typeError "OP_IF non-bool")
+              | none => .error (.typeError "OP_IF: non-bool condition")
               | some true =>
                   match runBsvConsensusSpannedOpsStrictAux env thn s' with
                   | .error e => .error e
@@ -2174,8 +2249,337 @@ theorem opNum2Bin_rejects_over_int32_max (env : BsvConsensusEnv)
   unfold runBsvConsensusOpcodeStrict
   simp [hEra, hNoMin, asNum?, asInt?]
 
+/-- Wave 110 (Audit F4): Concrete proof that `runBsvConsensusMultiSigStrict` traverses pubkeys
+TOP-FIRST (matching `bitcoin-sv v1.2.3` `interpreter.cpp:1538-1633`):
+- With stack `[n=2, goodKey (top), badKey (bottom), m=1, validSig, dummy=0]`, the nearest key
+  `goodKey` matches `validSig` and exits immediately with `.ok [true]` BEFORE reaching `badKey`.
+- With stack `[n=2, badKey (top), goodKey (bottom), m=1, validSig, dummy=0]`, the nearest key
+  `badKey` is checked FIRST and aborts with `STRICTENC: invalid public key encoding`. -/
+theorem runBsvConsensusMultiSigStrict_topFirst_order_exact :
+    let goodKey := ByteArray.mk (#[0x02] ++ Array.replicate 32 0x11)
+    let badKey  := ByteArray.mk #[0x99, 0x88]
+    let validDerSig := ByteArray.mk #[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x41]
+    let env : BsvConsensusEnv :=
+      { flags := BsvExecFlags.forBsvProfile true true false 1
+        ecdsaVerify := fun _ pk _ => pk.size == 33
+        computeSighash := fun _ _ => some (ByteArray.mk (Array.replicate 32 0xaa)) }
+    let stkGoodTop : List Value :=
+      [.vBigint 2, .vBytes goodKey, .vBytes badKey, .vBigint 1, .vBytes validDerSig, .vBigint 0]
+    let stkBadTop : List Value :=
+      [.vBigint 2, .vBytes badKey, .vBytes goodKey, .vBigint 1, .vBytes validDerSig, .vBigint 0]
+    runBsvConsensusMultiSigStrict env false { stack := stkGoodTop } = .ok { stack := [.vBool true] } ∧
+    runBsvConsensusMultiSigStrict env false { stack := stkBadTop } =
+      .error (.typeError "STRICTENC: invalid public key encoding") := by
+  dsimp only
+  have hPkGood : isValidPubKeyEncoding (ByteArray.mk (#[0x02] ++ Array.replicate 32 0x11)) = true := by
+    decide +kernel
+  have hPkBad : isValidPubKeyEncoding (ByteArray.mk #[0x99, 0x88]) = false := by
+    decide +kernel
+  have hGoodSz : (ByteArray.mk (#[0x02] ++ Array.replicate 32 0x11)).size = 33 := by
+    decide +kernel
+  have hDer : isValidDerSigEncoding
+      ((ByteArray.mk #[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x41]).extract 0 8) = true := by
+    decide +kernel
+  have hChkGood : checkStrictSigAndPubKeyEnc
+      (ByteArray.mk #[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x41])
+      (ByteArray.mk (#[0x02] ++ Array.replicate 32 0x11)) = .ok true := by
+    unfold checkStrictSigAndPubKeyEnc
+    have hSz9 : (ByteArray.mk #[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x41]).size = 9 := rfl
+    have hLast : (ByteArray.mk #[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x41]).get! 8 = 0x41 := rfl
+    simp [hPkGood, hSz9, hLast, hDer]
+    rfl
+  constructor
+  · unfold runBsvConsensusMultiSigStrict parseCheckMultiSigFrameWithDummyTopFirst
+      txBoundMatchMultiSigStrict
+    simp [BsvExecFlags.forBsvProfile, valueIsMinimalNum, asNonNegativeNatNum4?, popBytesN,
+      StackState.pop?, asBytes?, isNullDummyVal, hChkGood, hGoodSz,
+      txBoundMatchMultiSigStrict, StackState.push]
+  · unfold runBsvConsensusMultiSigStrict parseCheckMultiSigFrameWithDummyTopFirst
+      txBoundMatchMultiSigStrict checkStrictSigAndPubKeyEnc
+    simp [BsvExecFlags.forBsvProfile, valueIsMinimalNum, asNonNegativeNatNum4?, popBytesN,
+      StackState.pop?, asBytes?, isNullDummyVal, hPkBad]
+
+/-- Wave 110 (Audit F4): 5-byte multisig count (`> 4`-byte `CScriptNum`) is PROVABLY rejected
+by `parseCheckMultiSigFrameWithDummyTopFirst`. -/
+theorem parseCheckMultiSigFrameWithDummyTopFirst_rejects_5byte_count :
+    let bigCount := ByteArray.mk #[0x01, 0x00, 0x00, 0x00, 0x01]
+    (parseCheckMultiSigFrameWithDummyTopFirst false true { stack := [.vBytes bigCount] }).isOk = false := by
+  decide +kernel
+
+/-! ### Wave 111A (Audit F3 + F5): General Strict-VM Transfer Theorem (`runBsvConsensusBytesStrict` ↔ `runBsvConsensusBytes` ↔ `runParsedBytes`)
+
+Connects the compiler-proof evaluator (`runBsvConsensusBytes` / `runParsedBytes`) directly to the
+strict node evaluator (`runBsvConsensusBytesStrict`) executed by `runarVerify --verify-spend`! -/
+
+/-- Exact per-opcode condition under which `runBsvConsensusOpcodeStrict env op s = runBsvConsensusOpcode env op s`. -/
+def BsvStrictOpcodeAligned (env : BsvConsensusEnv) (op : String) (s : StackState) : Prop :=
+  runBsvConsensusOpcodeStrict env op s = runBsvConsensusOpcode env op s
+
+/-- For any non-sig opcode on a Chronicle UTXO (`utxoChronicleEra = true`) whose `OP_NUM2BIN`
+target size is within `bitcoin-sv v1.2.3`'s 32-bit ceiling, `BsvStrictOpcodeAligned` holds
+automatically! -/
+theorem bsvStrictOpcodeAligned_of_nonSig
+    (env : BsvConsensusEnv) (op : String) (s : StackState)
+    (hEra : (op == "OP_2MUL" || op == "OP_2DIV") = true → env.flags.utxoChronicleEra = true)
+    (hNotSig : op ≠ "OP_CHECKSIG" ∧ op ≠ "OP_CHECKSIGVERIFY" ∧
+               op ≠ "OP_CHECKMULTISIG" ∧ op ≠ "OP_CHECKMULTISIGVERIFY")
+    (hNum2Bin : op = "OP_NUM2BIN" →
+      match s.stack with
+      | sz :: _ :: _ => match asNum? sz with | some t => t ≤ 2147483647 | none => True
+      | _ => True) :
+    BsvStrictOpcodeAligned env op s := by
+  unfold BsvStrictOpcodeAligned runBsvConsensusOpcodeStrict runBsvConsensusOpcode
+  have hEraGuard : (!env.flags.utxoChronicleEra && (op == "OP_2MUL" || op == "OP_2DIV")) = false := by
+    cases hOp2 : (op == "OP_2MUL" || op == "OP_2DIV") with
+    | false => simp
+    | true => rw [hEra hOp2]; rfl
+  simp only [hEraGuard, Bool.false_eq_true, ↓reduceIte]
+  by_cases hMin : (env.flags.requireMinimalNum && !topNumericOperandsMinimal (numericOperandCount op) s.stack) = true
+  · simp [hMin]
+  · simp only [hMin, Bool.false_eq_true, ↓reduceIte]
+    have h1 : (op == "OP_CHECKSIG") = false := beq_false_of_ne hNotSig.1
+    have h2 : (op == "OP_CHECKSIGVERIFY") = false := beq_false_of_ne hNotSig.2.1
+    have h3 : (op == "OP_CHECKMULTISIG") = false := beq_false_of_ne hNotSig.2.2.1
+    have h4 : (op == "OP_CHECKMULTISIGVERIFY") = false := beq_false_of_ne hNotSig.2.2.2
+    simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
+    by_cases hN2B : op = "OP_NUM2BIN"
+    · subst hN2B
+      simp only [beq_self_eq_true, ↓reduceIte]
+      have hBound := hNum2Bin rfl
+      cases hStk : s.stack with
+      | nil => rfl
+      | cons sz rest =>
+          cases rest with
+          | nil => rfl
+          | cons d rest' =>
+              rw [hStk] at hBound
+              dsimp only at hBound ⊢
+              cases hA : asNum? sz with
+              | none => rfl
+              | some t =>
+                  rw [hA] at hBound
+                  have hNotGt : ¬(t > 2147483647) := by omega
+                  simp [hNotGt]
+    · have hN2BF : (op == "OP_NUM2BIN") = false := beq_false_of_ne hN2B
+      simp [hN2BF]
+
+/-- Trace-level strict-VM alignment along the spanned execution trace of `sops`. -/
+def BsvStrictSpannedTraceAligned (env : BsvConsensusEnv) : List SpannedOp → StackState → Prop
+  | [], _ => True
+  | .leaf op _ endOff nonMinDepth nonMinPush :: rest, s =>
+      if env.halted then True
+      else if env.flags.postGenesis && isOpReturnOp op then True
+      else if env.flags.requireMinimalNum && nonMinDepth then True
+      else if env.flags.requireMinimalPush && nonMinPush then True
+      else
+        (match op with | .opcode code => BsvStrictOpcodeAligned env code s | _ => True) ∧
+        (match stepBsvConsensusNonIf env op s with
+         | .error _ => True
+         | .ok s1 =>
+             let env1 := match op with
+               | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
+               | _ => env
+             BsvStrictSpannedTraceAligned env1 rest s1)
+  | .ifOp thnB els? _ _ :: rest, s =>
+      if env.halted then True
+      else
+        match s.pop? with
+        | none => True
+        | some (condVal, s') =>
+            if env.flags.requireMinimalIf && !isMinimalIfVal condVal then True
+            else
+              match asBool? condVal with
+              | none => True
+              | some true =>
+                  BsvStrictSpannedTraceAligned env thnB s' ∧
+                  (match runBsvConsensusSpannedOpsAux env thnB s' with
+                   | .error _ => True
+                   | .ok (s'', env'') =>
+                       if env''.halted then True else BsvStrictSpannedTraceAligned env'' rest s'')
+              | some false =>
+                  match els? with
+                  | none => BsvStrictSpannedTraceAligned env rest s'
+                  | some elsB =>
+                      BsvStrictSpannedTraceAligned env elsB s' ∧
+                      (match runBsvConsensusSpannedOpsAux env elsB s' with
+                       | .error _ => True
+                       | .ok (s'', env'') =>
+                           if env''.halted then True else BsvStrictSpannedTraceAligned env'' rest s'')
+termination_by sops _ => sizeOf sops
+decreasing_by
+  all_goals
+    simp_wf
+    omega
+
+/-- **Wave 111A Strict-VM Spanned-Op Transfer Theorem:**
+Whenever `BsvStrictSpannedTraceAligned env sops s` holds, `runBsvConsensusSpannedOpsStrictAux`
+and `runBsvConsensusSpannedOpsAux` produce the **EXACT SAME** result `(StackState × BsvConsensusEnv)`! -/
+theorem runBsvConsensusSpannedOpsStrictAux_eq_aux
+    (env : BsvConsensusEnv) (sops : List SpannedOp) (s : StackState)
+    (hAlign : BsvStrictSpannedTraceAligned env sops s) :
+    runBsvConsensusSpannedOpsStrictAux env sops s = runBsvConsensusSpannedOpsAux env sops s := by
+  suffices h : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp) (s : StackState),
+      sizeOf sops ≤ n →
+      BsvStrictSpannedTraceAligned env sops s →
+      runBsvConsensusSpannedOpsStrictAux env sops s = runBsvConsensusSpannedOpsAux env sops s from
+    h (sizeOf sops) env sops s (Nat.le_refl _) hAlign
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env sops s hSz hA
+  cases sops with
+  | nil =>
+      rw [runBsvConsensusSpannedOpsStrictAux.eq_def, runBsvConsensusSpannedOpsAux.eq_def]
+  | cons hd rest =>
+      have hRestLt : sizeOf rest < n := by
+        simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases hd with
+      | leaf op startOff endOff nonMinDepth nonMinPush =>
+          rw [runBsvConsensusSpannedOpsStrictAux.eq_def, runBsvConsensusSpannedOpsAux.eq_def]
+          unfold BsvStrictSpannedTraceAligned at hA
+          by_cases hH : env.halted = true
+          · simp [hH]
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hA ⊢
+            by_cases hRet : (env.flags.postGenesis && isOpReturnOp op) = true
+            · simp [hRet]
+            · simp only [hRet, Bool.false_eq_true, ↓reduceIte] at hA ⊢
+              by_cases hMinD : (env.flags.requireMinimalNum && nonMinDepth) = true
+              · simp [hMinD]
+              · simp only [hMinD, Bool.false_eq_true, ↓reduceIte] at hA ⊢
+                by_cases hMinP : (env.flags.requireMinimalPush && nonMinPush) = true
+                · simp [hMinP]
+                · simp only [hMinP, Bool.false_eq_true, ↓reduceIte] at hA ⊢
+                  obtain ⟨hOpA, hRestA⟩ := hA
+                  have hStepEq : stepBsvConsensusNonIfStrict env op s = stepBsvConsensusNonIf env op s := by
+                    cases op with
+                    | opcode code => exact hOpA
+                    | _ => rfl
+                  rw [hStepEq]
+                  cases hS1 : stepBsvConsensusNonIf env op s with
+                  | error e => rfl
+                  | ok s1 =>
+                      rw [hS1] at hRestA
+                      exact ih _ hRestLt _ rest s1 (Nat.le_refl _) hRestA
+      | ifOp thnB els? startOff endOff =>
+          have hThnLt : sizeOf thnB < n := by
+            simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          rw [runBsvConsensusSpannedOpsStrictAux.eq_def, runBsvConsensusSpannedOpsAux.eq_def]
+          unfold BsvStrictSpannedTraceAligned at hA
+          by_cases hH : env.halted = true
+          · simp [hH]
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hA ⊢
+            cases hPop : s.pop? with
+            | none => rfl
+            | some pair =>
+                rcases pair with ⟨condVal, s'⟩
+                rw [hPop] at hA
+                dsimp only at hA ⊢
+                by_cases hMinIf : (env.flags.requireMinimalIf && !isMinimalIfVal condVal) = true
+                · simp [hMinIf]
+                · simp only [hMinIf] at hA ⊢
+                  cases hB : asBool? condVal with
+                  | none => simp
+                  | some b =>
+                      simp only [hB] at hA ⊢
+                      cases b with
+                      | true =>
+                          dsimp only at hA ⊢
+                          obtain ⟨hThnA, hAfterA⟩ := hA
+                          have hThnEq := ih _ hThnLt env thnB s' (Nat.le_refl _) hThnA
+                          rw [hThnEq]
+                          cases hR : runBsvConsensusSpannedOpsAux env thnB s' with
+                          | error e => rfl
+                          | ok pair2 =>
+                              rcases pair2 with ⟨s'', env''⟩
+                              rw [hR] at hAfterA
+                              by_cases hH2 : env''.halted = true
+                              · simp [hH2]
+                              · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hAfterA ⊢
+                                exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+                      | false =>
+                          dsimp only at hA ⊢
+                          cases els? with
+                          | none =>
+                              exact ih _ hRestLt env rest s' (Nat.le_refl _) hA
+                          | some elsB =>
+                              dsimp only at hA ⊢
+                              have hElsLt : sizeOf elsB < n := by
+                                simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                              obtain ⟨hElsA, hAfterA⟩ := hA
+                              have hElsEq := ih _ hElsLt env elsB s' (Nat.le_refl _) hElsA
+                              rw [hElsEq]
+                              cases hR : runBsvConsensusSpannedOpsAux env elsB s' with
+                              | error e => rfl
+                              | ok pair2 =>
+                                  rcases pair2 with ⟨s'', env''⟩
+                                  rw [hR] at hAfterA
+                                  by_cases hH2 : env''.halted = true
+                                  · simp [hH2]
+                                  · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hAfterA ⊢
+                                    exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+
+/-- Byte-level strict-VM alignment predicate. -/
+def BsvStrictBytesAligned (env : BsvConsensusEnv) (codeBytes : ByteArray) (s : StackState) : Prop :=
+  ∀ sops, parseScriptWithOffsets codeBytes = .ok sops →
+    BsvStrictSpannedTraceAligned { env with halted := false } sops s
+
+/-- **Wave 111A Byte-Level Transfer Theorem (`runBsvConsensusBytesStrict` = `runBsvConsensusBytes`):** -/
+theorem runBsvConsensusBytesStrict_eq_runBsvConsensusBytes_of_aligned
+    (env : BsvConsensusEnv) (codeBytes : ByteArray) (stateTail? : Option ByteArray) (s : StackState)
+    (hPG : env.flags.postGenesis = true)
+    (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hStrictA : BsvStrictBytesAligned env codeBytes s) :
+    let fullBytes :=
+      match stateTail? with
+      | none => codeBytes
+      | some stTail => codeBytes ++ ByteArray.mk #[0x6a] ++ stTail
+    runBsvConsensusBytesStrict env fullBytes s = runBsvConsensusBytes env fullBytes s := by
+  have hSplit :
+      (splitTopLevelOpReturn (match stateTail? with
+        | none => codeBytes
+        | some stTail => codeBytes ++ ByteArray.mk #[0x6a] ++ stTail)).1 = codeBytes := by
+    cases stateTail? with
+    | none => rw [splitTopLevelOpReturn_clean_self codeBytes hClean]
+    | some stTail => rw [splitTopLevelOpReturn_append_opReturn codeBytes stTail hClean]
+  dsimp only
+  unfold runBsvConsensusBytesStrict runBsvConsensusBytes runBsvConsensusSpannedOps
+  simp only [hPG, ↓reduceIte, hSplit]
+  cases hParse : parseScriptWithOffsets codeBytes with
+  | error _ => rfl
+  | ok sops =>
+      dsimp only
+      rw [runBsvConsensusSpannedOpsStrictAux_eq_aux { env with halted := false } sops s (hStrictA sops hParse)]
+      cases runBsvConsensusSpannedOpsAux { env with halted := false } sops s <;> rfl
+
+/-- **Wave 111A Headline End-to-End Compiler-to-Strict-VM Transfer Theorem (Audit F3 + F5):**
+Directly equates `runBsvConsensusBytesStrict` (the exact evaluator executed by `runarVerify --verify-spend`)
+with `Pipeline.Soundness.runParsedBytes` on deployed `codeBytes ++ [0x6a ++ stateTail?]`,
+unifying the compiler proof chain and the strict spend verifier into ONE shared VM! -/
+theorem runBsvConsensusBytesStrict_eq_runParsedBytes_of_aligned
+    (env : BsvConsensusEnv) (codeBytes : ByteArray) (stateTail? : Option ByteArray) (s : StackState)
+    (hPG : env.flags.postGenesis = true)
+    (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true)
+    (hAlign : BsvConsensusBytesAligned env codeBytes s)
+    (hStrictA : BsvStrictBytesAligned env codeBytes s) :
+    let fullBytes :=
+      match stateTail? with
+      | none => codeBytes
+      | some stTail => codeBytes ++ ByteArray.mk #[0x6a] ++ stTail
+    runBsvConsensusBytesStrict env fullBytes s =
+      Pipeline.Soundness.runParsedBytes codeBytes s := by
+  dsimp only
+  have h1 := runBsvConsensusBytesStrict_eq_runBsvConsensusBytes_of_aligned env codeBytes stateTail? s hPG hClean hStrictA
+  dsimp only at h1
+  rw [h1]
+  exact runBsvConsensusBytes_eq_runParsedBytes_of_aligned env codeBytes stateTail? s hPG hClean hAlign
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
+#audit_axioms bsvStrictOpcodeAligned_of_nonSig
+#audit_axioms runBsvConsensusSpannedOpsStrictAux_eq_aux
+#audit_axioms runBsvConsensusBytesStrict_eq_runBsvConsensusBytes_of_aligned
+#audit_axioms runBsvConsensusBytesStrict_eq_runParsedBytes_of_aligned
+#audit_axioms runBsvConsensusMultiSigStrict_topFirst_order_exact
+#audit_axioms parseCheckMultiSigFrameWithDummyTopFirst_rejects_5byte_count
 #audit_axioms runBsvConsensusOpcodeStrict_checkSig_op0_empty_no_oracle_fallback
 #audit_axioms runBsvConsensusOpcodeStrict_2mul_rejected_preChronicle_utxo
 #audit_axioms parseCheckMultiSigFrameWithDummy_accepts_count_17_vBytes

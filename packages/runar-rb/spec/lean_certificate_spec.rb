@@ -146,7 +146,8 @@ RSpec.describe Runar::SDK::LeanCertificateVerifier do
           pres = JSON.parse(pout)
           expect(pres['ok']).to be(true)
           expect(pres['templateVerified']).to be(true)
-          expect(pres['theorem']).to include('parametricCtor_cf_splice_acceptAgrees')
+          expect(pres['verificationScope']).to eq('bound-program-and-assembly')
+          expect(pres['theorem']).to include('compileHexSafe_complete_cf_acceptAgreesClean')
         end
       end
     end

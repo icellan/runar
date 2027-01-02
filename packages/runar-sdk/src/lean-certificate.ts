@@ -448,6 +448,20 @@ export function createVerifiedContract(
  * caller explicitly opts into `{ requireExactLockingScript: false }` (or
  * `{ allowStatefulOpReturnSuffix: true }` for direct stateful prefix matches).
  */
+/**
+ * Fail-closed deployment helper: verifies the artifact's Lean 4 proof certificate
+ * AND the exact `RunarContract` instance's final `getLockingScript()` immediately
+ * before requesting funding UTXOs, signing, or broadcasting any transaction (no
+ * post-check re-instantiation or inscription mutation window — Wave 60, R6).
+ *
+ * Wave 107 / Wave 112 (audit finding F10):
+ * - `requireExactLockingScript` defaults to `true` (rejecting template-only or
+ *   post-splice certificates by default unless explicitly opted out).
+ * - `requireAbiSha256` defaults to `true` (binding ABI method names/types/sighash
+ *   metadata against post-certification tampering unless explicitly opted out).
+ * - Intercepts `provider.broadcast(tx)` before network transmission and asserts
+ *   that `tx.outputs[0].lockingScript` matches `dep.finalLockingScript` byte-for-byte!
+ */
 export async function deployVerifiedContract(
   artifact: RunarArtifact,
   constructorArgs: unknown[],
@@ -465,6 +479,7 @@ export async function deployVerifiedContract(
   const effectiveOptions: VerifyLeanCertificateOptions = {
     ...certOptions,
     requireExactLockingScript: certOptions.requireExactLockingScript ?? true,
+    requireAbiSha256: certOptions.requireAbiSha256 ?? true,
   };
   const certificate = assertValidLeanCertificate(artifact, {
     ...effectiveOptions,
@@ -472,10 +487,22 @@ export async function deployVerifiedContract(
   });
   const contract = new RunarContract(artifact, constructorArgs);
   const dep = verifyContractInstance(contract, effectiveOptions);
-  if (!dep.valid || !dep.certificate || !dep.coverageLevel) {
+  if (!dep.valid || !dep.certificate || !dep.coverageLevel || !dep.finalLockingScript) {
     throw new Error(`Invalid Lean 4 deployment certificate: ${dep.reasons.join('; ')}`);
   }
-  const { txid, tx } = await contract.deploy(provider, signer, deployOptions);
+  const expectedLockHex = dep.finalLockingScript;
+  const guardedProvider: Provider = Object.assign(Object.create(provider), {
+    async broadcast(tx: Parameters<Provider['broadcast']>[0]): Promise<string> {
+      const out0Hex = tx?.outputs?.[0]?.lockingScript?.toHex?.()?.toLowerCase();
+      if (out0Hex !== expectedLockHex) {
+        throw new Error(
+          `Invalid Lean 4 deployment transaction: output 0 locking script (${out0Hex ?? 'missing'}) does not match verified locking script (${expectedLockHex})`,
+        );
+      }
+      return provider.broadcast(tx);
+    },
+  });
+  const { txid, tx } = await contract.deploy(guardedProvider, signer, deployOptions);
   return { contract, txid, tx, certificate, coverageLevel: dep.coverageLevel };
 }
 
