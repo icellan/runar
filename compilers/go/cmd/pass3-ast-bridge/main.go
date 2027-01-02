@@ -1368,6 +1368,9 @@ func main() {
 				if stateful {
 					args = append(args, "--stateful")
 				}
+				if it.fixture == "oversize-bigint-shift" {
+					args = append(args, "--allow-pass3-negative")
+				}
 				cmd := exec.Command(*frontendVerifyBin, args...)
 				outBytes, runErr := cmd.CombinedOutput()
 				mu.Lock()

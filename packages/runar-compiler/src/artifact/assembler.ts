@@ -263,6 +263,10 @@ export interface LeanCertificate {
   compilerAxioms: number;
   nativeDecideInTCB: boolean;
   scriptSha256?: string;
+  abiSha256?: string;
+  deployedScriptSha256?: string;
+  hardeningTarget?: 'program' | 'parametric-ctor-template' | 'canonical-ctor-example';
+  verifierVersion?: string;
 }
 
 export interface RunarArtifact {

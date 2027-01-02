@@ -24,6 +24,22 @@
       "expires": "2027-06-30",
       "sha256": "712e70817c23fc32a0184bb7acbc7b9630d18e7f06ecb91539ac2256017b2c74",
       "reviewer": "pr:337 (Wave 107, Audit F10)"
+    },
+    {
+      "path": "packages/runar-compiler/src/ir/artifact.ts",
+      "reason": "Wave 107 (Audit F10, R-245 sync): mirrors the four OPTIONAL LeanCertificate provenance fields (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) in the compiler IR type declaration to keep all three artifact interfaces in sync. Zero runtime or emitted-byte changes; evidenced by r245-artifact-definition-sync.test.ts and 105/106 pipelineGolden byte-exactness.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "0fb5eec10ccd0416ec0fc41c5dfc89921b3806980dbd56ea8644b0ea7dcea501",
+      "reviewer": "pr:337 (Wave 107, Audit F10)"
+    },
+    {
+      "path": "packages/runar-compiler/src/artifact/assembler.ts",
+      "reason": "Wave 107 (Audit F10, R-245 sync): mirrors the four OPTIONAL LeanCertificate provenance fields (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) in the assembler type declaration to keep all three artifact interfaces in sync. Zero runtime or emitted-byte changes; evidenced by r245-artifact-definition-sync.test.ts and 105/106 pipelineGolden byte-exactness.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "363a3feae5de328705c32b4f89b12003db56e1d2490bf6762465a70b547e2052",
+      "reviewer": "pr:337 (Wave 107, Audit F10)"
     }
   ]
 }
