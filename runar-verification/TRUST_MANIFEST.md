@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–104) |
+| Lean compiler warnings | 0 | Across all tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`, enforced in PR CI, Waves 87/90/93–108) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -2160,25 +2160,32 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   The remaining empirical trust link is that the 7 real-tier compiler
   implementations emit the same Bitcoin Script bytes as the verified Lean
   compiler model — checked per-fixture by golden
-  parity (`tests/PipelineGolden.lean`, currently 94/106 byte-exact), 7-tier cross-compiler parity
+  parity (`tests/PipelineGolden.lean`, currently 105/106 byte-exact), 7-tier cross-compiler parity
   (`conformance/runner/runner.ts`), **232/232** TS Pass-3 AST → Lean byte-exact
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
 * **VM-model differential assurance.** `Stack/Eval/Defs.lean` and
-  `runBsvConsensusBytes` / `scriptAcceptsBsv` are checked against `@bsv/sdk`
+  `runBsvConsensusBytesStrict` / `runBsvConsensusBytes` / `scriptAcceptsBsv` are checked against `@bsv/sdk`
   `Spend`, Go `go-sdk v1.2.21`, and `bsv-script-lean` (`bitcoin-sv v1.2.3`
   `--config sv` & `--config teranode`) via **196/196 v2 + 21/21 strict v1**
   hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`,
   including Wave 95 `OP_BIN2NUM` on `.vBool`, `SIGPUSHONLY`, and Chronicle v2
-  `NULLFAIL`/`NULLDUMMY` relaxation), **37/37** compiled Rúnar spend
+  `NULLFAIL`/`NULLDUMMY` relaxation, and Wave 106 `BsvExecFlags.forBsvProfile`
+  `utxoChronicleEra` / `requireStrictEnc` / `OP_NUM2BIN` 32-bit cap / wire
+  `asBytesNum?` `OP_CHECKSIG*` with zero `authBackend` fallback), **44/44** compiled Rúnar spend
   transactions (`scripts/verify-bsvs-concrete-spends.sh`), and randomized
   programs across **16** adversarial opcode families
-  (`scripts/fuzz-vm-differential.sh`), with 0 unexpected drifts. Waves 58–97
-  (`Stack/CompSim/{BsvConsensusLifting,BsvConsensusStatic,VerifierSoundness,PreDeserializeEntry,StatefulOutputCapstones,DeployedLockingScriptCapstone,ParametricCtorComplete,BindingVariantAllProof}.lean`)
-  wire the unified BSV consensus VM (`runBsvConsensusBytes` / `scriptAcceptsBsv`)
+  (`scripts/fuzz-vm-differential.sh`), with 0 unexpected drifts. Waves 58–108
+  (`Stack/CompSim/{BsvConsensusLifting,BsvConsensusStatic,VerifierSoundness,PreDeserializeEntry,StatefulOutputCapstones,DeployedLockingScriptCapstone,ParametricCtorComplete,BindingVariantAllProof,WireUnlockConverse,MultiTxProtocolInvariants}.lean`)
+  wire the unified BSV consensus VM (`runBsvConsensusBytesStrict` / `runBsvConsensusBytes` / `scriptAcceptsBsv`)
   and path-sensitive static BSV lifting directly into the complete, parametric,
-  and SDK deployed capstones (all 0 compiler axioms, 0 `sorry`,
-  `native_decide in TCB: false`).
+  and SDK deployed capstones — closing all 12 findings (`F1`–`F12`) of the
+  `d425d1c7` external verification audit across Waves 105–108 (all 0 compiler
+  axioms, 0 `sorry`, `native_decide in TCB: false`, 0 warnings):
+  - **Wave 105 (`F2, F5, F6, F7, F11, F12`):** `bakedCodePartLenPins` & post-inscription pin fail-closed check (`sdkBakedPinsHonoured_rejects_nonempty_inscription`); refactored `BsvConsensusStatic` removing whole-stack `.any → .minNum` retry and proving relaxed soundness (`bsvConsensusBytesAligned_of_pathStatic_deployed_for`); `≤ 255`-byte `ParametricCtor` domain bounds + unused readonly ctor validation + `slotsRes.bytes == tplBytes`; `RabinSig`/`RabinPubKey` 8-byte LE numeric state round-trip (`sdkDecodeStateVal?_sdkEncodeStateVal`); `MAX_MONEY` pre-`UInt64.ofNat` + null/duplicate outpoint rejection + `"scope":"selected-input-structural"` in `--verify-spend`; hardened `verify-bsvs-concrete-spends.cts`.
+  - **Wave 106 (`F4, F8`):** strict DER positive/non-empty/minimal-padding integer validation (`isValidDerIntBytes_reverse_encodeMinimalLE_pos`); all 6 legal BSV sighash modes `{0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3}`; unified `BsvExecFlags.forBsvProfile` + `txBoundCheckSigStrict` + `runBsvConsensusBytesStrict` (wired into `runarVerify --verify-spend` & `vmOracle`, gating `OP_2MUL`/`OP_2DIV` on `utxoChronicleEra`, enforcing 32-bit `OP_NUM2BIN` ceiling and wire `asBytesNum?` with zero `authBackend` fallback).
+  - **Wave 107 (`F1, F10`):** all 9 kernel-checked `ParametricStrictVerifyKind` selector soundness theorems (`verifyParametric_*_sound`), honest `cleanStackTheorem` / `hardeningTarget` / `methodTheorems` reporting in `runarVerify`, fold-OFF `ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS` + removal of `bindCanonicalCtorProps` clean-stack fallback + explicit `--allow-pass3-negative` flag in `frontendVerify`, schema/SDK provenance fields (`abiSha256`, `deployedScriptSha256`, `hardeningTarget`, `verifierVersion`), and `deployVerifiedContract` defaulting `requireExactLockingScript = true`.
+  - **Wave 108 (`F3, F9`):** wire-level representation normalization (`wireStack_op1_push17_op0_normalization`), arbitrary-wire-spend P2PKH authorization converse (`p2pkh_any_wire_spend_implies_authorized`) & forward spendability (`p2pkh_wire_spend_accepts_of_authorized_sig`) directly on `runBsvConsensusBytesStrict`; single-method `SIGHASH_SINGLE` (`compileHexSafe_complete_stateful_txBound_exactOutput_single_lowS`) & `SIGHASH_NONE` (`txContextOfSpendingTx_hashOutputs_none`, `compileHexSafe_complete_stateful_txBound_outputs_none_commits_zero_lowS`); and fee-input-aware, disjoint-pool ledger FT conservation (`PoolUntouchedByTx`, `serializeAllPrevouts_extract_pair_with_fees`, `ftMergeSpec_with_feeInputs_derives_slots_and_otherBalance`, `FtLedgerStep`, `ftLedgerTrace_supply_conserved`).
 
 ## Policy
 

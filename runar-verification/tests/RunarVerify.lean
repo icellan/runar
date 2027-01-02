@@ -20,6 +20,8 @@ import RunarVerification.Stack.CompSim.ParametricCtorStateful
 import RunarVerification.Stack.CompSim.ParametricCtorComplete
 import RunarVerification.Stack.CompSim.BindingVariantAllProof
 import RunarVerification.Stack.CompSim.WireUnlockConverse
+import RunarVerification.Stack.CompSim.StatefulOutputCapstones
+import RunarVerification.Stack.CompSim.MultiTxProtocolInvariants
 import RunarVerification.Stack.CompSim.FtMultiByteMerge
 import RunarVerification.Stack.CompSim.LargeScriptCheckers
 
@@ -311,6 +313,13 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_nonPushOnly_rejected
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_extraItems_rejected_of_pathStatic
   let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.bsvWireSpend_dispatch_invalidSelector_rejected
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.wireStack_op1_push17_op0_normalization
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.p2pkh_any_wire_spend_implies_authorized
+  let _ := @RunarVerification.Stack.CompSim.WireUnlockConverse.p2pkh_wire_spend_accepts_of_authorized_sig
+  let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.txContextOfSpendingTx_hashOutputs_none
+  let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.compileHexSafe_complete_stateful_txBound_exactOutput_single_lowS
+  let _ := @RunarVerification.Stack.CompSim.StatefulOutputCapstones.compileHexSafe_complete_stateful_txBound_outputs_none_commits_zero_lowS
+  let _ := @RunarVerification.Stack.CompSim.MultiTxProtocolInvariants.ftLedgerTrace_supply_conserved
   let _ := @RunarVerification.Stack.CompSim.FtMultiByteMerge.parseCompanionParentTxOutput0MultiByte_serializeSpendingTx
   let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.checkMinimalDataBytesTR_eq
   let _ := @RunarVerification.Stack.CompSim.LargeScriptCheckers.codePrefixCleanForOpReturnTR_eq
