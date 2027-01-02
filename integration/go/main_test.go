@@ -51,5 +51,9 @@ func TestMain(m *testing.M) {
 		}
 	}
 
-	os.Exit(m.Run())
+	code := m.Run()
+	if code != 0 {
+		helpers.ReportDeadNode(os.Stderr)
+	}
+	os.Exit(code)
 }

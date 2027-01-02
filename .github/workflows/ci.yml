@@ -2110,6 +2110,16 @@ jobs:
       - name: All end-to-end PriceBet examples
         run: pnpm run e2e:all
 
+      - name: Regtest node state and log
+        # Runs before the stop step removes the container. Exit 137 or oom=true
+        # is a kill, 139 a segfault, 134 an abort, 0 a shutdown.
+        if: failure()
+        run: |
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' runar-integration-regtest || true
+          docker logs --tail 300 runar-integration-regtest || true
+          sudo dmesg | grep -iE 'oom|killed process|segfault|bitcoin' | tail -20 || true
+          df -h / || true
+
       - name: Stop mock BRC-100 wallet
         if: always()
         run: cd integration/mock-wallet && ./mock-wallet.sh stop

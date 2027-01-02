@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -132,8 +133,16 @@ func RPCCall(method string, params ...interface{}) (json.RawMessage, error) {
 	return rpcResp.Result, nil
 }
 
-// Mine generates n blocks on the regtest node.
+// mineMu keeps one generate in flight. Parallel tests each mine when they
+// finish, and SV Node answers overlapping calls by building competing blocks on
+// one tip and discarding the losers, for the whole suite's single node.
+var mineMu sync.Mutex
+
+// Mine generates n blocks on the regtest node. Safe for parallel tests: calls
+// run one at a time.
 func Mine(n int) error {
+	mineMu.Lock()
+	defer mineMu.Unlock()
 	if IsTeranode() {
 		return mineTeranode(n)
 	}
