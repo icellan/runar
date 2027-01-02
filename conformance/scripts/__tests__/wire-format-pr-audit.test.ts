@@ -2439,11 +2439,25 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // 2026-12-31 — two entries deleted (user-approved), the bip143.rb (F-0321)
     // and signer.rs (F-0074) entries of 2026-12-20. Main has both files as this
     // branch has them, so the entries suppressed nothing.
+    // 2027-01-02 — two entries added, pr:337 (Wave 107, Audit F10):
+    // `packages/runar-ir-schema/src/artifact.ts` and
+    // `packages/runar-ir-schema/src/schemas/artifact.schema.json` add four
+    // OPTIONAL `LeanCertificate` provenance fields (`abiSha256`,
+    // `deployedScriptSha256`, `hardeningTarget`, `verifierVersion`) only; no
+    // locking-script, constructor-slot, or codeSeparator bytes can move.
     const entries = loadExceptions(REPO_ROOT);
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
         expires: '2027-06-24',
         reviewer: 'fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)',
+      },
+      'packages/runar-ir-schema/src/artifact.ts': {
+        expires: '2027-06-30',
+        reviewer: 'pr:337 (Wave 107, Audit F10)',
+      },
+      'packages/runar-ir-schema/src/schemas/artifact.schema.json': {
+        expires: '2027-06-30',
+        reviewer: 'pr:337 (Wave 107, Audit F10)',
       },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());

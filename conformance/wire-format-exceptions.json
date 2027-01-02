@@ -8,6 +8,22 @@
       "expires": "2027-06-24",
       "sha256": "da2205d84d7c5f69c03acad60f526fe828b31fb7f6606d4d666238fe4d775c90",
       "reviewer": "fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)"
+    },
+    {
+      "path": "packages/runar-ir-schema/src/artifact.ts",
+      "reason": "Wave 107 (Audit F10): adds four OPTIONAL LeanCertificate provenance fields (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) to the TypeScript interface only. Zero changes to script, constructorSlots, codeSeparatorIndex/Indices, stateFields, or any emitted Bitcoin Script / artifact wire bytes; evidenced by runar-ir-schema tests (181/181) and 105/106 pipelineGolden byte-exactness.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "73d66bba093400089b81c3a32028b01d05ffe39c22fc4d54306b1372190a6307",
+      "reviewer": "pr:337 (Wave 107, Audit F10)"
+    },
+    {
+      "path": "packages/runar-ir-schema/src/schemas/artifact.schema.json",
+      "reason": "Wave 107 (Audit F10): adds the four matching OPTIONAL LeanCertificate JSON-schema properties (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) with strict validation patterns. Zero changes to script, constructorSlots, codeSeparatorIndex/Indices, stateFields, or any emitted Bitcoin Script / artifact wire bytes; evidenced by runar-ir-schema tests (181/181) and 105/106 pipelineGolden byte-exactness.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "712e70817c23fc32a0184bb7acbc7b9630d18e7f06ecb91539ac2256017b2c74",
+      "reviewer": "pr:337 (Wave 107, Audit F10)"
     }
   ]
 }
