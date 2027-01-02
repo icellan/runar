@@ -11,35 +11,115 @@
     },
     {
       "path": "packages/runar-ir-schema/src/artifact.ts",
-      "reason": "Wave 107 (Audit F10): adds four OPTIONAL LeanCertificate provenance fields (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) to the TypeScript interface only. Zero changes to script, constructorSlots, codeSeparatorIndex/Indices, stateFields, or any emitted Bitcoin Script / artifact wire bytes; evidenced by runar-ir-schema tests (181/181) and 105/106 pipelineGolden byte-exactness.",
+      "reason": "#244: declares the optional stateFields[].invariant flag in the artifact type. No script, slot, separator or state-serialization byte changes: the frozen artifacts of all 94 sdk-output fixtures are identical to main except for the added flag.",
       "date": "2027-01-02",
       "expires": "2027-06-30",
-      "sha256": "73d66bba093400089b81c3a32028b01d05ffe39c22fc4d54306b1372190a6307",
-      "reviewer": "pr:337 (Wave 107, Audit F10)"
+      "sha256": "69ffd69b29bc9f48a0e29256b0756924caf27a2af6605a5e33244c568ddc1fcc",
+      "reviewer": "gh:icellan"
     },
     {
       "path": "packages/runar-ir-schema/src/schemas/artifact.schema.json",
-      "reason": "Wave 107 (Audit F10): adds the four matching OPTIONAL LeanCertificate JSON-schema properties (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) with strict validation patterns. Zero changes to script, constructorSlots, codeSeparatorIndex/Indices, stateFields, or any emitted Bitcoin Script / artifact wire bytes; evidenced by runar-ir-schema tests (181/181) and 105/106 pipelineGolden byte-exactness.",
+      "reason": "#244: allows the optional stateFields[].invariant flag (only the value true) in the artifact schema. No script, slot, separator or state-serialization byte changes: the frozen artifacts of all 94 sdk-output fixtures are identical to main except for the added flag.",
       "date": "2027-01-02",
       "expires": "2027-06-30",
-      "sha256": "712e70817c23fc32a0184bb7acbc7b9630d18e7f06ecb91539ac2256017b2c74",
-      "reviewer": "pr:337 (Wave 107, Audit F10)"
+      "sha256": "42c1d3165ee27ae92ea51d12be0f1e53db36819fa2540512250c7c17bfe8e493",
+      "reviewer": "gh:icellan"
     },
     {
       "path": "packages/runar-compiler/src/ir/artifact.ts",
-      "reason": "Wave 107 (Audit F10, R-245 sync): mirrors the four OPTIONAL LeanCertificate provenance fields (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) in the compiler IR type declaration to keep all three artifact interfaces in sync. Zero runtime or emitted-byte changes; evidenced by r245-artifact-definition-sync.test.ts and 105/106 pipelineGolden byte-exactness.",
+      "reason": "#244: declares the optional stateFields[].invariant flag in the compiler's artifact type (R-245 sync). No script, slot, separator or state-serialization byte changes: the frozen artifacts of all 94 sdk-output fixtures are identical to main except for the added flag.",
       "date": "2027-01-02",
       "expires": "2027-06-30",
-      "sha256": "0fb5eec10ccd0416ec0fc41c5dfc89921b3806980dbd56ea8644b0ea7dcea501",
-      "reviewer": "pr:337 (Wave 107, Audit F10)"
+      "sha256": "19dc47343129a50ddc987aa0f7a6f415646d8e99157d32abb639eea564c5ccd2",
+      "reviewer": "gh:icellan"
     },
     {
       "path": "packages/runar-compiler/src/artifact/assembler.ts",
-      "reason": "Wave 107 (Audit F10, R-245 sync): mirrors the four OPTIONAL LeanCertificate provenance fields (abiSha256, deployedScriptSha256, hardeningTarget, verifierVersion) in the assembler type declaration to keep all three artifact interfaces in sync. Zero runtime or emitted-byte changes; evidenced by r245-artifact-definition-sync.test.ts and 105/106 pipelineGolden byte-exactness.",
+      "reason": "#244: sets the optional stateFields[].invariant metadata flag, computed from the final ANF. No script, slot, separator or state-serialization byte changes: the frozen artifacts of all 94 sdk-output fixtures are identical to main except for the added flag.",
       "date": "2027-01-02",
       "expires": "2027-06-30",
-      "sha256": "363a3feae5de328705c32b4f89b12003db56e1d2490bf6762465a70b547e2052",
-      "reviewer": "pr:337 (Wave 107, Audit F10)"
+      "sha256": "2840764df8059255bc73ba76e35778a40afa0dda65e6d50a4785b9790d4c535b",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/zig/src/codegen/emit.zig",
+      "reason": "#244: writes the optional stateFields[].invariant metadata flag into the artifact JSON, as the other six tiers do. Script emission is untouched. Compared across tiers by conformance/negatives/i244-invariant-state-parity.test.ts.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "7ba4a64fab1b3425328e20b7b2e29a2c292793a7d5ca3032d0c10de2345b4241",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-go/sdk_types.go",
+      "reason": "#244: loads the optional stateFields[].invariant flag into the StateField type. No code path that builds a script, state section or transaction reads it. Covered by this SDK's i244 state_field_invariant test.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "5165dfe4536da0c1b4cd290fc88e1284ba97dbc07bcd3dd1418644ffc3a0f9c4",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java",
+      "reason": "#244: loads the optional stateFields[].invariant flag into the StateField type. No code path that builds a script, state section or transaction reads it. Covered by this SDK's i244 state_field_invariant test.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "33c2bbf1c09295b12b277e8c6d07e1d3866fb6e4343948c1e65880861010c4e9",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-py/runar/sdk/types.py",
+      "reason": "#244: loads the optional stateFields[].invariant flag into the StateField type. No code path that builds a script, state section or transaction reads it. Covered by this SDK's i244 state_field_invariant test.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "97685bfb127d5e3d250717dc511dee9cdc5b07b072fd188bad7f23dcc96fea10",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rb/lib/runar/sdk/types.rb",
+      "reason": "#244: loads the optional stateFields[].invariant flag into the StateField type. No code path that builds a script, state section or transaction reads it. Covered by this SDK's i244 state_field_invariant test.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "c36faf015ba9fd86eee985d9e605b7e8d683e2f9483239835c6e6b6bfba3ca0f",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/types.rs",
+      "reason": "#244: loads the optional stateFields[].invariant flag into the StateField type. No code path that builds a script, state section or transaction reads it. Covered by this SDK's i244 state_field_invariant test.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "03864750d6416495cedb4c043973a1a1cd7c941f393acfa4d1ddbbc18c602aa1",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_types.zig",
+      "reason": "#244: loads the optional stateFields[].invariant flag into the StateField type. No code path that builds a script, state section or transaction reads it. Covered by this SDK's i244 state_field_invariant test.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "eb6a57c42d726c1aa4730325cffc964a9346a4037672eac5706a6df8075a4a61",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/contract.rs",
+      "reason": "#244: adds `invariant: false` to StateField literals inside the #[cfg(test)] module so it compiles with the new field. No production code in this file changes.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "9618f2c619217d834aacc702056571190fb064e8ac4cbfd6c16321398caf2d50",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/script_utils.rs",
+      "reason": "#244: adds `invariant: false` to StateField literals inside the #[cfg(test)] module so it compiles with the new field. No production code in this file changes.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "c37269bf6f7ed744dd2fcf22eda1c0fcfedd935df7f58e54b8c64a5e5479bbe5",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/state.rs",
+      "reason": "#244: adds `invariant: false` to StateField literals inside the #[cfg(test)] module so it compiles with the new field. No production code in this file changes.",
+      "date": "2027-01-02",
+      "expires": "2027-06-30",
+      "sha256": "3236d330fbdc6dbe0fd1470b087cffe22601b2549ac0bcd0cbe07fbfa0555e3c",
+      "reviewer": "gh:icellan"
     }
   ]
 }
