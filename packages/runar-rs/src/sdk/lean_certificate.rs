@@ -941,8 +941,9 @@ mod tests {
                     assert!(
                         p_stdout.contains("\"ok\":true")
                             && p_stdout.contains("\"templateVerified\":true")
-                            && p_stdout.contains("parametricCtor_cf_splice_acceptAgrees"),
-                        "expected parametric-ctor cert: {p_stdout}"
+                            && p_stdout.contains("\"verificationScope\":\"bound-program-and-assembly\"")
+                            && p_stdout.contains("compileHexSafe_complete_cf_acceptAgreesClean"),
+                        "expected bound-program-and-assembly cert: {p_stdout}"
                     );
                 }
                 let _ = std::fs::remove_dir_all(&tmp);

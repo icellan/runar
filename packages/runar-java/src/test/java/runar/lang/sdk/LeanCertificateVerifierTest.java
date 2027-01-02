@@ -189,7 +189,8 @@ class LeanCertificateVerifierTest {
                     assertEquals(0, pp.waitFor(), pOut);
                     assertTrue(
                         pOut.contains("\"ok\":true") && pOut.contains("\"templateVerified\":true")
-                            && pOut.contains("parametricCtor_cf_splice_acceptAgrees"),
+                            && pOut.contains("\"verificationScope\":\"bound-program-and-assembly\"")
+                            && pOut.contains("compileHexSafe_complete_cf_acceptAgreesClean"),
                         pOut
                     );
                 }

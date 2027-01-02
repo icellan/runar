@@ -216,8 +216,8 @@ func TestBuildLeanDeployedVerifySpecWave89(t *testing.T) {
 			if pErr != nil {
 				t.Fatalf("runarVerify --verify-deployed P2PKH failed: %v\n%s", pErr, string(pOut))
 			}
-			if !strings.Contains(string(pOut), `"ok":true`) || !strings.Contains(string(pOut), `"templateVerified":true`) || !strings.Contains(string(pOut), `parametricCtor_cf_splice_acceptAgrees`) {
-				t.Fatalf("expected certified parametric-ctor on P2PKH, got %s", string(pOut))
+			if !strings.Contains(string(pOut), `"ok":true`) || !strings.Contains(string(pOut), `"templateVerified":true`) || !strings.Contains(string(pOut), `"verificationScope":"bound-program-and-assembly"`) || !strings.Contains(string(pOut), `compileHexSafe_complete_cf_acceptAgreesClean`) {
+				t.Fatalf("expected certified bound-program-and-assembly on P2PKH, got %s", string(pOut))
 			}
 		}
 	}

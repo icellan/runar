@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { InputLimits } from 'runar-ir-schema';
+import { InputLimits, canonicalJsonStringify } from 'runar-ir-schema';
 import { InputTooLargeError, readBoundedFile } from '../input-bounds.js';
 
 interface CompileOptions {
@@ -38,6 +38,7 @@ interface LeanVerifyOutput {
   activePinAligned?: boolean;
   cleanStackTheorem?: string | null;
   fullWrapperTheorem?: string | null;
+  hardeningTarget?: string;
   methodTheorems?: Array<{ method: string; theorem: string; armKind: string }>;
   compiledBytes: number;
   certificate: {
@@ -47,6 +48,8 @@ interface LeanVerifyOutput {
     compilerAxioms: number;
     nativeDecideInTCB: boolean;
     wrapperTheorem?: string;
+    hardeningTarget?: string;
+    verifierVersion?: string;
   } | null;
   error: string | null;
 }
@@ -99,6 +102,10 @@ function validateStrictLeanVerifyOutput(
   }
   if (leanRes.certificate.compilerAxioms !== 0 || leanRes.certificate.nativeDecideInTCB !== false) {
     return 'unexpected trust-base parameters in Lean certificate';
+  }
+  const hardTarget = leanRes.certificate.hardeningTarget ?? leanRes.hardeningTarget;
+  if (hardTarget === 'canonical-ctor-example') {
+    return 'Lean hardeningTarget is "canonical-ctor-example" (example-only hardening is forbidden)';
   }
   return null;
 }
@@ -211,6 +218,44 @@ export function locateRunarVerifyBin(
 /** Compute lowercase hex SHA-256 of the raw locking-script bytes. */
 function computeScriptSha256(scriptHex: string): string {
   return crypto.createHash('sha256').update(Buffer.from(scriptHex, 'hex')).digest('hex');
+}
+
+/** Wave 112 (Audit F10): Compute lowercase hex SHA-256 of canonical ABI JSON (matching `runar-sdk`'s `computeArtifactAbiSha256`). */
+function computeAbiSha256(abi: unknown): string {
+  return crypto.createHash('sha256').update(canonicalJsonStringify(abi), 'utf8').digest('hex');
+}
+
+/** Wave 112 (Audit F10): Assemble the provenance-bound `leanCertificate` object attached to compiled artifacts. */
+function buildArtifactLeanCertificate(
+  leanRes: LeanVerifyOutput,
+  scriptHex: string,
+  abi?: unknown,
+): NonNullable<LeanVerifyOutput['certificate']> & {
+  scriptSha256: string;
+  abiSha256?: string;
+  hardeningTarget?: string;
+  verifierVersion?: string;
+} {
+  const cert: NonNullable<LeanVerifyOutput['certificate']> & {
+    scriptSha256: string;
+    abiSha256?: string;
+    hardeningTarget?: string;
+    verifierVersion?: string;
+  } = {
+    ...leanRes.certificate!,
+    scriptSha256: computeScriptSha256(scriptHex),
+  };
+  if (abi !== undefined) {
+    cert.abiSha256 = computeAbiSha256(abi);
+  }
+  const hardTarget = leanRes.certificate?.hardeningTarget ?? leanRes.hardeningTarget;
+  if (typeof hardTarget === 'string' && hardTarget.length > 0) {
+    cert.hardeningTarget = hardTarget;
+  }
+  if (typeof leanRes.certificate?.verifierVersion === 'string' && leanRes.certificate.verifierVersion.length > 0) {
+    cert.verifierVersion = leanRes.certificate.verifierVersion;
+  }
+  return cert;
 }
 
 /** Invoke Lean's `runarVerify` binary to certify `(rawAnf, scriptHex)` in Fold-OFF/ON and
@@ -559,10 +604,7 @@ export async function compileCommand(
         process.exitCode = 1;
         return;
       }
-      fromIrCertificate = {
-        ...leanRes.certificate!,
-        scriptSha256: computeScriptSha256(result.scriptHex),
-      };
+      fromIrCertificate = buildArtifactLeanCertificate(leanRes, result.scriptHex);
       const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
       if (options.hex) {
         console.error(certMsg);
@@ -800,10 +842,7 @@ export async function compileCommand(
         errorCount++;
         continue;
       }
-      artifact.leanCertificate = {
-        ...leanRes.certificate!,
-        scriptSha256: computeScriptSha256(scriptHex),
-      };
+      artifact.leanCertificate = buildArtifactLeanCertificate(leanRes, scriptHex, artifact['abi']);
       const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
       if (options.hex) {
         console.error(certMsg);

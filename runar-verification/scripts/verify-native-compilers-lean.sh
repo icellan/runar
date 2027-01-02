@@ -31,7 +31,7 @@ FIXTURES=(
   "if-without-else:IfWithoutElse"
   "bounded-loop:BoundedLoop"
   "arithmetic:Arithmetic"
-  "bitwise-ops:BitwiseOps"
+  "boolean-logic:BooleanLogic"
   "sha256-compress:Sha256CompressTest"
 )
 
@@ -191,7 +191,7 @@ fi
 # (`escrow`, `auction`) MUST withhold `fullWrapper=false` and `cleanStack=false` while reporting
 # `templateCertified=true` (never overclaiming wrapper/clean-stack coverage!).
 echo "=== [F1 Honesty Check] Unbound parametric templates withhold unsupported wrapper/cleanStack claims ==="
-for tpl in escrow auction; do
+for tpl in escrow auction bitwise-ops; do
   set +e
   raw_json="$("${BIN}" --json "${ROOT_DIR}/conformance/tests/${tpl}/expected-ir.json" "${ROOT_DIR}/conformance/tests/${tpl}/expected-script.hex" 2>/dev/null | tail -n 1)"
   rc=$?
